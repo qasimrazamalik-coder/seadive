@@ -33,7 +33,7 @@ pub fn tools() -> Value {
         },
         {
             "name": "screen_act",
-            "description": "Run commands on the user's computer, one per line, through the local safety gate. Screen: click X Y [\"label\"] | click #ID | double_click X Y | right_click X Y | move X Y | drag X1 Y1 X2 Y2 | type \"text\" [enter] | press ctrl+t | scroll up|down N [at X Y] | open \"url or app\" | wait MS. Browser (works on the DOM, exact): browser_open \"url\" | browser_read | browser_click \"[N] or text\" | browser_type \"[N]\" \"text\" [enter] | browser_back. Files and shell: run \"command\" | write_file \"path\" \"content\" | read_file \"path\" | list \"path\" | mkdir \"path\" | move_file \"a\" \"b\" | delete \"path\" (to the trash). X Y are pixels of the latest screen_observe image. Sign-in: type_secret \"name\" [enter] | type_otp \"name\" [enter] | type_otp \"sms\" | new_password \"name\" | save_totp \"name\" \"key\". Values come from the user's encrypted vault, only for the site or app they belong to, or the person is asked; you never see them. Risky and critical actions ask the person at the computer, not you.",
+            "description": "Run commands on the user's computer, one per line, through the local safety gate. Screen: click X Y [\"label\"] | click #ID | double_click X Y | right_click X Y | move X Y | drag X1 Y1 X2 Y2 | type \"text\" [enter] | press ctrl+t | scroll up|down N [at X Y] | open \"url or app\" | wait MS. Browser (works on the DOM, exact): browser_open \"url\" | browser_read | browser_click \"[N] or text\" | browser_type \"[N]\" \"text\" [enter] | browser_back. See and edit: read_text [X Y W H] (OCR of the screen or a region) | clipboard_get | clipboard_set \"text\". Files and shell: run \"command\" | write_file \"path\" \"content\" | read_file \"path\" | list \"path\" | mkdir \"path\" | move_file \"a\" \"b\" | delete \"path\" (to the trash). X Y are pixels of the latest screen_observe image. Sign-in: type_secret \"name\" [enter] | type_otp \"name\" [enter] | type_otp \"sms\" | new_password \"name\" | save_totp \"name\" \"key\". Values come from the user's encrypted vault, only for the site or app they belong to, or the person is asked; you never see them. Risky and critical actions ask the person at the computer, not you.",
             "inputSchema": {"type": "object", "required": ["commands"], "properties": {
                 "commands": {"type": "string", "description": "Command lines separated by newlines."},
                 "screenshot_after": {"type": "boolean", "description": "Return a fresh screenshot after the last command (default true)."}
@@ -155,6 +155,11 @@ impl Server {
                         last_label = e.label_of(e.last_observation().as_deref(), &cmd);
                     }
                     report.push(format!("{} -> {:?}: {}", o.line, o.status, o.message));
+                    // Output the caller has to read: shell results, files, page text, screen text, clipboard.
+                    if let Some(out) = &o.output {
+                        let clipped: String = out.chars().take(8000).collect();
+                        report.push(clipped);
+                    }
                     if matches!(o.status, Status::Interrupted | Status::Denied | Status::Failed) {
                         report.push("stopped here; the remaining commands did not run".into());
                         break;

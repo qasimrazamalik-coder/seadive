@@ -1,6 +1,6 @@
 ---
 name: seadive
-description: See and control this computer (or a connected Android phone) through SeaDive - click, type, scroll, open apps, drive the browser by page element, run shell commands, create and edit files, and type passwords only through the user's own prompt. Use when a task needs the screen, a desktop app, a web page in a real browser, or file and terminal work on the user's machine.
+description: See and control this computer (or a connected Android phone) through SeaDive - click, type, scroll, open apps, drive the browser by page element, run shell commands, create and edit files, read text on screen, and sign in with the user's encrypted vault (values never reach you). Use when a task needs the screen, a desktop app, a web page in a real browser, or file and terminal work on the user's machine.
 ---
 
 # SeaDive: eyes and hands on the user's computer

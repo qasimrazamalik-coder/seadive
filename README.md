@@ -46,7 +46,7 @@ seadive run "open github.com and search for computer use agents"
 
 | | |
 |---|---|
-| **Use any app** | Clicks, double and right clicks, drags, typing, shortcuts and scrolling. On Windows every button and field gets a number drawn on the screenshot, so the model writes `click #7` instead of guessing pixels. |
+| **Use any app** | Clicks, double and right clicks, drags, typing, shortcuts and scrolling. On Windows (UI Automation), Linux (AT-SPI: GTK, Qt, Firefox, Chrome, LibreOffice…) and Android every button and field gets a number drawn on the screenshot, so the model writes `click #7` instead of guessing pixels. |
 | **Drive the browser exactly** | Chrome, Edge, Brave or Chromium are driven through the DevTools protocol. `browser_read` lists every link, button and field as `[N]` and returns the page text. Clicks are real mouse events, so React and other framework sites respond as they would to a person. |
 | **Code and work with files** | It can run commands (PowerShell on Windows, sh elsewhere) and read their output. It can create, read, move and list files and folders, and build, test, `git commit` and `gh repo create` a project. Deleting always goes to the Recycle Bin or Trash. |
 | **Keep going** | There is no step limit. Each model gets retries, then the next fallback model takes over. If you touch the mouse it waits for you to finish, then carries on. |
@@ -307,14 +307,15 @@ flowchart LR
 
 ### Measured
 
-These were measured on Linux X11 (Xvfb) at 1920x1080 with 2 CPU cores, release build, `seadive bench --n 30`:
+Measured on Linux X11 (Xvfb) at 1280x800 with 2 CPU cores, release build, `seadive bench --n 30`, with a GTK app open:
 
 | | p50 | p95 |
 |---|---:|---:|
-| Screen capture | 8 ms | 10 ms |
-| Change signature + SIMD resize to 1280x720 + numbered boxes + JPEG | 11 ms | 16 ms |
-| Whole observation | 21 ms | 26 ms |
-| Instant command match | 0.01 ms | |
+| Screen capture | 3 ms | 5 ms |
+| Accessibility tree (numbered controls, AT-SPI) | 5 ms | 7 ms |
+| Change signature + resize + numbered boxes + JPEG | 6 ms | 8 ms |
+| Whole observation | 15.5 ms | 19.3 ms |
+| Instant command match | 0.013 ms | |
 
 The model's own time dominates every other step. Run `seadive bench --model` on your machine to time your GPU's first token. These are SeaDive's own numbers on one machine, not a comparison with other products.
 
@@ -326,7 +327,7 @@ The model's own time dominates every other step. Run `seadive bench --model` on 
 
 - **The vault's Windows Hello, DPAPI, fingerprint and phone-code paths have not run on real hardware.** Filling saved values, binding them to sites and apps, authenticator codes, unlocking with your own check or a spoken passphrase, and refusing wrong sites are tested on Linux, the simulated app and headless Chrome.
 - **Real-hardware testing so far is Linux X11 only.** The Windows code (UI Automation, capture, SendInput, the Recycle Bin, PowerShell dialogs) and the macOS code compile in CI but have not run on a real machine yet. Android control is unit-tested against real `uiautomator` output but has not driven a phone yet.
-- **Numbered controls on Windows and Android only.** On macOS and Linux the model targets pixels; macOS AX and Linux AT-SPI are next.
+- **No numbered controls on macOS yet** (AX is next); there the model targets pixels. On Linux they come from AT-SPI, which needs the accessibility bus that GNOME, KDE and most desktops start. Set `SEADIVE_NO_ATSPI=1` to turn it off.
 - **Multi-monitor capture on Windows and macOS has not run on real screens yet** (it type-checks against the same library). On Linux X11 it always sees the whole desktop. Wayland needs an X11 session or XWayland.
 - **`seadive listen` is tested with a recorded WAV file and a stand-in speech server, not with a real microphone or a real Whisper model yet.**
 - **The overlay draws on Linux X11, where its look and click-through are tested.** The Windows version type-checks against the Windows API but has not run on Windows yet. macOS has no overlay yet.
@@ -338,7 +339,7 @@ The model's own time dominates every other step. Run `seadive bench --model` on 
 
 - Realtime voice-and-screen mode (Gemini Live, OpenAI Realtime)
 - Wayland capture and input
-- Numbered controls on macOS (AX) and Linux (AT-SPI)
+- Numbered controls on macOS (AX)
 - DXGI Desktop Duplication capture on Windows
 - Blink and head-turn liveness check for webcam face unlock
 - macOS overlay

@@ -255,6 +255,8 @@ pub mod native {
         cap: capture::Backend,
         #[cfg(target_os = "windows")]
         uia: Option<a11y::Uia>,
+        #[cfg(target_os = "linux")]
+        atspi: Option<atspi_tree::Tree>,
     }
 
     impl Native {
@@ -274,6 +276,8 @@ pub mod native {
                 cap: capture::Backend::new()?,
                 #[cfg(target_os = "windows")]
                 uia: a11y::Uia::new().ok(),
+                #[cfg(target_os = "linux")]
+                atspi: if std::env::var_os("SEADIVE_NO_ATSPI").is_some() { None } else { atspi_tree::Tree::new().ok() },
             })
         }
     }
@@ -342,6 +346,11 @@ pub mod native {
             #[cfg(target_os = "windows")]
             if let Some(u) = self.uia.as_ref() {
                 return u.foreground(limit);
+            }
+            #[cfg(target_os = "linux")]
+            if let Some(t) = self.atspi.as_ref() {
+                let title = self.cap.active_title();
+                return t.foreground(limit, title.as_deref());
             }
             let _ = limit;
             Ok(Vec::new())
@@ -583,6 +592,136 @@ pub mod native {
             }
             pub fn active_title(&self) -> Option<String> {
                 None
+            }
+        }
+    }
+
+    // ------------------------------------------------------- Linux AT-SPI ---
+
+    /// The controls of the focused window from the Linux accessibility bus
+    /// (GTK, Qt, Firefox, Chrome, LibreOffice and most desktop apps).
+    #[cfg(target_os = "linux")]
+    pub mod atspi_tree {
+        use super::super::Element;
+        use anyhow::{anyhow, Result};
+        use atspi::proxy::accessible::{AccessibleProxy, ObjectRefExt};
+        use atspi::proxy::proxy_ext::ProxyExt;
+        use atspi::{CoordType, Role, State};
+        use std::time::{Duration, Instant};
+
+        pub struct Tree {
+            rt: tokio::runtime::Runtime,
+            conn: atspi::AccessibilityConnection,
+        }
+
+        fn kind(r: Role) -> Option<&'static str> {
+            Some(match r {
+                Role::Button | Role::PushButtonMenu | Role::ToggleButton => "button",
+                Role::CheckBox | Role::CheckMenuItem => "checkbox",
+                Role::RadioButton | Role::RadioMenuItem => "radio",
+                Role::Entry | Role::PasswordText | Role::Text | Role::Terminal | Role::Autocomplete => "edit",
+                Role::ComboBox => "combobox",
+                Role::Link => "link",
+                Role::MenuItem => "menuitem",
+                Role::PageTab => "tab",
+                Role::ListItem | Role::TreeItem => "item",
+                Role::Slider | Role::SpinButton => "slider",
+                _ => return None,
+            })
+        }
+
+        impl Tree {
+            pub fn new() -> Result<Self> {
+                let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+                let conn = rt
+                    .block_on(async {
+                        tokio::time::timeout(Duration::from_secs(2), atspi::AccessibilityConnection::new()).await
+                    })
+                    .map_err(|_| anyhow!("the accessibility bus did not answer"))?
+                    .map_err(|e| anyhow!("accessibility bus: {e}"))?;
+                Ok(Self { rt, conn })
+            }
+
+            /// Interactive controls of the active window (or the one titled `title`).
+            pub fn foreground(&self, limit: usize, title: Option<&str>) -> Result<Vec<Element>> {
+                let conn = self.conn.connection();
+                let fut = async {
+                    let root = self.conn.root_accessible_on_registry().await?;
+                    let mut frames: Vec<(AccessibleProxy<'_>, bool, bool)> = vec![];
+                    for app in root.get_children().await.unwrap_or_default() {
+                        let Ok(app) = app.into_accessible_proxy(conn).await else { continue };
+                        for f in app.get_children().await.unwrap_or_default() {
+                            let Ok(f) = f.into_accessible_proxy(conn).await else { continue };
+                            let st = f.get_state().await.unwrap_or_default();
+                            if !st.contains(State::Showing) {
+                                continue;
+                            }
+                            let named = match title {
+                                Some(t) => f.name().await.map(|n| !n.is_empty() && t.contains(&n)).unwrap_or(false),
+                                None => false,
+                            };
+                            frames.push((f, st.contains(State::Active), named));
+                        }
+                    }
+                    // The active window, else the one with the focused title, else the newest.
+                    let pick = frames
+                        .iter()
+                        .position(|f| f.1)
+                        .or_else(|| frames.iter().position(|f| f.2))
+                        .or_else(|| frames.len().checked_sub(1));
+                    let Some(i) = pick else { return Ok::<_, anyhow::Error>(vec![]) };
+                    let frame = frames.swap_remove(i).0;
+                    let t0 = Instant::now();
+                    let mut out = vec![];
+                    let mut queue = std::collections::VecDeque::from([(frame, 0u32)]);
+                    let mut visited = 0;
+                    while let Some((a, depth)) = queue.pop_front() {
+                        visited += 1;
+                        if out.len() >= limit || visited > limit * 15 || t0.elapsed() > Duration::from_millis(700) {
+                            break;
+                        }
+                        let st = a.get_state().await.unwrap_or_default();
+                        if depth > 0 && !st.contains(State::Showing) {
+                            continue;
+                        }
+                        let role = a.get_role().await.unwrap_or(Role::Invalid);
+                        if let Some(k) = kind(role) {
+                            if let Ok(c) = a.proxies().await {
+                                if let Ok(comp) = c.component().await {
+                                    if let Ok((x, y, w, h)) = comp.get_extents(CoordType::Screen).await {
+                                        if w > 2 && h > 2 {
+                                            let mut name = a.name().await.unwrap_or_default();
+                                            if name.is_empty() {
+                                                name = a.description().await.unwrap_or_default();
+                                            }
+                                            out.push(Element {
+                                                id: out.len() + 1,
+                                                role: k.into(),
+                                                name: name.chars().take(80).collect(),
+                                                x,
+                                                y,
+                                                w,
+                                                h,
+                                                enabled: st.contains(State::Sensitive) || st.contains(State::Enabled),
+                                            });
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if depth < 25 {
+                            for ch in a.get_children().await.unwrap_or_default() {
+                                if let Ok(p) = ch.into_accessible_proxy(conn).await {
+                                    queue.push_back((p, depth + 1));
+                                }
+                            }
+                        }
+                    }
+                    Ok(out)
+                };
+                self.rt
+                    .block_on(async { tokio::time::timeout(Duration::from_secs(2), fut).await })
+                    .map_err(|_| anyhow!("accessibility tree timed out"))?
             }
         }
     }

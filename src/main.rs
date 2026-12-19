@@ -898,7 +898,10 @@ async fn doctor(cfg: Config) -> Result<()> {
         Err(err) => println!("{} capture failed after {} ms: {err:#}", ok(false), t.elapsed().as_millis()),
     }
     let cur = e.desk.run(|d| d.cursor()).await;
-    println!("{} input: pointer at {:?}", ok(cur.is_ok()), cur.map_err(|x| x.to_string()));
+    match &cur {
+        Ok((x, y)) => println!("{} input: pointer at {x},{y}", ok(true)),
+        Err(e) => println!("{} input: {e}", ok(false)),
+    }
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
     let g = e.guard.available.load(std::sync::atomic::Ordering::SeqCst);
     println!(
@@ -927,7 +930,63 @@ async fn doctor(cfg: Config) -> Result<()> {
     }
     println!("{} voice: tts {}, stt {}", ok(true), cfg.tts, cfg.stt.as_deref().unwrap_or("not set"));
     println!("{} timing logs: {}", ok(true), cfg.log_dir().display());
+    println!("{} data folder: {}", ok(true), Config::data_dir().display());
+    let vault = cfg.vault_path();
+    match seadive::vault::Vault::load(&vault) {
+        Ok(v) => println!(
+            "{} vault: {} (unlock: {}{})",
+            ok(true),
+            vault.display(),
+            cfg.vault_unlock.join(", "),
+            if v.has_device_unlock() { "" } else { "; device unlock off" }
+        ),
+        Err(_) => println!("-   vault: none yet (seadive vault init)"),
+    }
+    match seadive::memory::Memory::load(&cfg.memory_dir()) {
+        Ok(m) => println!("{} memory: {}", ok(true), m.stats()),
+        Err(e) => println!("{} memory: {e}", ok(false)),
+    }
+    println!("{} schedules: {}", ok(true), seadive::schedule::load().len());
+    println!(
+        "{} screen text (OCR): {}",
+        ok(true),
+        if which("tesseract") {
+            "tesseract"
+        } else if cfg!(windows) {
+            "Windows OCR"
+        } else if cfg!(target_os = "macos") {
+            "Apple Vision"
+        } else {
+            "missing: install tesseract-ocr"
+        }
+    );
+    println!(
+        "{} video: {}",
+        ok(seadive::record::has_ffmpeg()),
+        if seadive::record::has_ffmpeg() {
+            "ffmpeg found"
+        } else {
+            "ffmpeg missing (recordings are saved as pictures)"
+        }
+    );
+    {
+        use cpal::traits::HostTrait;
+        let mic = cpal::default_host().default_input_device().is_some();
+        println!(
+            "{} microphone: {}",
+            if mic { ok(true) } else { "-  ".to_string() },
+            if mic { "found" } else { "none (seadive listen needs one)" }
+        );
+    }
     Ok(())
+}
+
+fn which(exe: &str) -> bool {
+    let sep = if cfg!(windows) { ';' } else { ':' };
+    std::env::var("PATH").unwrap_or_default().split(sep).any(|d| {
+        let p = std::path::Path::new(d);
+        p.join(exe).is_file() || p.join(format!("{exe}.exe")).is_file()
+    })
 }
 
 async fn bench(cfg: Config, n: usize, model: bool) -> Result<()> {
@@ -1116,6 +1175,9 @@ async fn demo(mut cfg: Config) -> Result<()> {
     cfg.max_steps = 6;
     cfg.settle_timeout_ms = 200;
     cfg.device = "fake".into();
+    // The demo teaches nothing and leaves no trace in your memory.
+    cfg.memory = false;
+    cfg.record_tasks = false;
     eprintln!("{}", paint("1", "demo: a simulated app and a scripted model, nothing touches your real screen"));
     let e = engine(cfg, Confirmer::Terminal, false)?;
     let script = vec![
