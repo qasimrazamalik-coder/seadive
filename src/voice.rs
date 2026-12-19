@@ -29,6 +29,11 @@ impl Speaker {
         !matches!(self.engine.as_str(), "" | "off" | "none")
     }
 
+    /// Whether something is being said right now.
+    pub fn is_speaking(&self) -> bool {
+        self.current.lock().unwrap().as_mut().is_some_and(|c| matches!(c.try_wait(), Ok(None)))
+    }
+
     /// Stops whatever is being said.
     pub fn stop(&self) {
         if let Some(mut c) = self.current.lock().unwrap().take() {
@@ -201,6 +206,21 @@ fn play_wav(path: &std::path::Path) -> Result<Child> {
 /// or whisper.cpp's OpenAI mode on your GPU. `spec` is `openai:<model>` or
 /// `compat:<model>@<base url>`.
 pub async fn transcribe(spec: &str, audio: &std::path::Path, language: Option<&str>) -> Result<String> {
+    // whisper.cpp's own server: `whispercpp@http://127.0.0.1:8080` (GPU builds run fully local).
+    if let Some(base) = spec.strip_prefix("whispercpp@") {
+        let bytes = tokio::fs::read(audio).await.with_context(|| format!("reading {}", audio.display()))?;
+        let mut form = reqwest::multipart::Form::new()
+            .text("response_format", "json")
+            .text("temperature", "0.0")
+            .part("file", reqwest::multipart::Part::bytes(bytes).file_name("audio.wav"));
+        if let Some(l) = language {
+            form = form.text("language", l.to_string());
+        }
+        let url = format!("{}/inference", base.trim_end_matches('/'));
+        let v: serde_json::Value =
+            reqwest::Client::new().post(url).multipart(form).send().await?.error_for_status()?.json().await?;
+        return v["text"].as_str().map(|s| s.trim().to_string()).ok_or_else(|| anyhow!("no text from whisper.cpp"));
+    }
     let (vendor, rest) =
         spec.split_once(':').ok_or_else(|| anyhow!("stt must be openai:<model> or compat:<model>@<url>"))?;
     let (model, base, key) = match vendor {

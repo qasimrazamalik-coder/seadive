@@ -266,7 +266,7 @@ pre { margin: 6px 0 0; padding: 10px; max-height: 260px; overflow: auto; border-
   <div class="field"><label>Mode</label><div class="seg" id="seg-mode">
     <button data-v="drive">Drive</button><button data-v="guide">Guide</button><button data-v="dry-run">Dry run</button></div></div>
   <div class="field"><label for="f-lang">Reply language</label><input id="f-lang" placeholder="English, Roman Urdu, Urdu…"></div>
-  <div class="field"><label for="f-mic">Voice input language</label><select id="f-mic"><option value="en-US">English</option><option value="ur-PK">Urdu</option><option value="ar-AE">Arabic</option></select></div>
+  <div class="field"><label for="f-mic">Voice input language</label><select id="f-mic"><option value="en-US">English</option><option value="ur-PK">Urdu</option><option value="hi-IN">Hindi</option><option value="pa-PK">Punjabi</option><option value="ar-SA">Arabic</option><option value="fa-IR">Persian</option><option value="ps-AF">Pashto</option><option value="bn-BD">Bengali</option><option value="ta-IN">Tamil</option><option value="te-IN">Telugu</option><option value="mr-IN">Marathi</option><option value="gu-IN">Gujarati</option><option value="zh-CN">Chinese (Mandarin)</option><option value="zh-HK">Cantonese</option><option value="ja-JP">Japanese</option><option value="ko-KR">Korean</option><option value="es-ES">Spanish</option><option value="es-MX">Spanish (Mexico)</option><option value="pt-BR">Portuguese (Brazil)</option><option value="pt-PT">Portuguese</option><option value="fr-FR">French</option><option value="de-DE">German</option><option value="it-IT">Italian</option><option value="nl-NL">Dutch</option><option value="ru-RU">Russian</option><option value="uk-UA">Ukrainian</option><option value="pl-PL">Polish</option><option value="tr-TR">Turkish</option><option value="el-GR">Greek</option><option value="he-IL">Hebrew</option><option value="sv-SE">Swedish</option><option value="no-NO">Norwegian</option><option value="da-DK">Danish</option><option value="fi-FI">Finnish</option><option value="cs-CZ">Czech</option><option value="hu-HU">Hungarian</option><option value="ro-RO">Romanian</option><option value="id-ID">Indonesian</option><option value="ms-MY">Malay</option><option value="th-TH">Thai</option><option value="vi-VN">Vietnamese</option><option value="fil-PH">Filipino</option><option value="sw-KE">Swahili</option><option value="am-ET">Amharic</option><option value="en-GB">English (UK)</option><option value="en-IN">English (India)</option></select><small>The browser mic uses this language. With a Whisper server (stt), any of 99 languages is detected by itself.</small></div>
   <div class="field"><label><input type="checkbox" id="f-handsfree" style="width:auto;margin-right:8px">Hands-free</label><small>Questions and passphrase requests are read out and answered by voice: say "yes" / "haan" or "no" / "nahi", or say your vault passphrase. Spoken words can be overheard; use it where you are alone.</small></div>
   <div class="field"><label for="f-voice">Reading voice</label><select id="f-voice"></select><small>Voices come from this browser; Edge and Chrome have natural ones.</small></div>
   <div class="row" style="margin: 6px 0 24px"><button class="btn primary" id="save">Save</button></div>
@@ -325,8 +325,13 @@ pre { margin: 6px 0 0; padding: 10px; max-height: 260px; overflow: auto; border-
     speechSynthesis.cancel();
     const u = new SpeechSynthesisUtterance(text);
     const want = store.get('seadive.voice', '');
-    const urdu = /[\u0600-\u06FF]/.test(text);
-    u.voice = voices().find(v => v.name === want) || voices().find(v => urdu ? v.lang.startsWith('ur') : /natural|neural|google/i.test(v.name) && v.lang.startsWith('en')) || null;
+    // Pick a voice for the language of the text: its script first, then the mic language.
+    const scripts = [[/[\u0600-\u06FF]/, ['ur', 'ar', 'fa']], [/[\u0900-\u097F]/, ['hi', 'mr']], [/[\u4E00-\u9FFF]/, ['zh']], [/[\u3040-\u30FF]/, ['ja']], [/[\uAC00-\uD7AF]/, ['ko']], [/[\u0400-\u04FF]/, ['ru', 'uk']], [/[\u0E00-\u0E7F]/, ['th']], [/[\u0590-\u05FF]/, ['he']], [/[\u0370-\u03FF]/, ['el']]];
+    const hit = scripts.find(([re]) => re.test(text));
+    const wanted = hit ? hit[1] : [store.get('seadive.mic', 'en-US').split('-')[0]];
+    const byLang = (vs) => vs.find(v => wanted.some(l => v.lang.toLowerCase().startsWith(l)) && /natural|neural|google|online/i.test(v.name)) || vs.find(v => wanted.some(l => v.lang.toLowerCase().startsWith(l)));
+    u.voice = voices().find(v => v.name === want && (!hit || wanted.some(l => v.lang.toLowerCase().startsWith(l)))) || byLang(voices()) || null;
+    if (u.voice) u.lang = u.voice.lang;
     u.rate = 1.03;
     u.onend = u.onerror = () => done();
     setTimeout(done, 15000);
@@ -428,6 +433,18 @@ pre { margin: 6px 0 0; padding: 10px; max-height: 260px; overflow: auto; border-
   setTimeout(() => setWake(store.get('seadive.wake', '0') === '1'), 600);
   $('f-wake').onchange = () => { setWake($('f-wake').checked); toast($('f-wake').checked ? 'Say "Hey SeaDive" and your task' : 'Not listening'); };
   $('f-handsfree').onchange = () => store.set('seadive.handsfree', $('f-handsfree').checked ? '1' : '0');
+
+  // ---------- suggestions ----------
+  const suggest = (text) => {
+    const t = $('toast'); t.innerHTML = '';
+    t.appendChild(el('span', null, '💡 ' + text + ' '));
+    const go = el('button', 'btn primary', 'Do it'); go.style.marginLeft = '10px';
+    go.onclick = () => { t.classList.remove('show'); input.value = text; grow(); send(); };
+    const no = el('button', 'btn', 'Not now'); no.style.marginLeft = '6px'; no.onclick = () => t.classList.remove('show');
+    t.appendChild(go); t.appendChild(no); t.classList.add('show');
+    clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('show'), 20000);
+    say(text);
+  };
 
   // ---------- composer ----------
   const input = $('input');
@@ -592,6 +609,7 @@ pre { margin: 6px 0 0; padding: 10px; max-height: 260px; overflow: auto; border-
       else if (e.type === 'task_state') onState(e);
       else if (e.type === 'prompt') openPrompt(e);
       else if (e.type === 'prompt_closed' && e.id === promptId) closePrompt();
+      else if (e.type === 'suggestion') suggest(e.text);
     };
   }
 

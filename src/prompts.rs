@@ -50,6 +50,11 @@ browser_click "[N]"       or a CSS selector, or the visible text of a link or bu
 browser_type "[N]" "text" [enter]
 browser_back
 
+SEE AND EDIT MORE
+read_text [X Y W H]       read all the text on the screen, or in a region, exactly (OCR); use it for small print, tables, code, error messages
+clipboard_get             read the clipboard, e.g. after press ctrl+c to copy a selection
+clipboard_set "text"      put text on the clipboard, then press ctrl+v to paste a long text at once
+
 SIGN-IN (values come from the user's encrypted vault; you never see them)
 type_secret "name" [enter]   types the saved password or PIN called name (e.g. "github") into the focused field; if none is saved, the user is asked
 type_otp "name" [enter]      types the current authenticator code saved as name; type_otp "sms" types the code just sent to the user's phone or email

@@ -119,11 +119,23 @@ pub async fn run(
     tx: &mpsc::UnboundedSender<Event>,
 ) -> Outcome {
     let mut done_lines = Vec::new();
+    if engine.cfg().record_tasks {
+        *engine.filming.lock().unwrap() = Some(Vec::new());
+    }
     let out = run_inner(engine, planners, decider, task, opts, task_id, tx, &mut done_lines).await;
     engine.audit.record(
         "task",
         serde_json::json!({"id": task_id, "task": task, "state": format!("{:?}", out.state).to_lowercase(), "summary": out.summary, "steps": out.steps, "ms": out.ms}),
     );
+    let frames = engine.filming.lock().unwrap().take();
+    if let Some(frames) = frames.filter(|f| f.len() > 1) {
+        let name = format!("{}-{}", chrono::Local::now().format("%Y%m%d-%H%M%S"), task_id);
+        match tokio::task::spawn_blocking(move || crate::record::task_video(&frames, &name)).await {
+            Ok(Ok(p)) => emit(tx, Event::Status { text: format!("task video: {}", p.display()) }),
+            Ok(Err(e)) => tracing::warn!("task video: {e}"),
+            Err(e) => tracing::warn!("task video: {e}"),
+        }
+    }
     // A task the model finished teaches the next similar one.
     if out.state == State::Done && out.steps > 0 && !done_lines.is_empty() {
         engine.learn(task, done_lines).await;
@@ -492,6 +504,8 @@ async fn one_turn(
                     | Cmd::ReadFile { .. }
                     | Cmd::ListDir { .. }
                     | Cmd::BrowserRead
+                    | Cmd::ReadText { .. }
+                    | Cmd::ClipboardGet
                     | Cmd::BrowserOpen { .. }
                     | Cmd::BrowserClick { .. }
                     | Cmd::BrowserBack

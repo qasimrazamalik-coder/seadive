@@ -133,6 +133,24 @@ enum Command {
         #[command(subcommand)]
         action: MemoryCmd,
     },
+    /// Always-on voice: say "Hey SeaDive, ..." and your task. Uses your microphone and the stt server.
+    Listen {
+        /// Listen to a WAV file instead of the microphone (for testing).
+        #[arg(long)]
+        file: Option<PathBuf>,
+    },
+    /// Look at the screen once and suggest something SeaDive could do.
+    Suggest,
+    /// Film the screen to a video: `seadive record --seconds 30`.
+    Record {
+        #[arg(long, default_value_t = 10.0)]
+        seconds: f64,
+        #[arg(long, default_value_t = 15)]
+        fps: u32,
+        /// Defaults to the recordings folder in the data folder.
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
     /// Every action SeaDive took. Saved values never appear in it.
     Audit {
         /// Day to show, YYYY-MM-DD. Default today.
@@ -741,6 +759,7 @@ async fn main() -> Result<()> {
             let token = saved_token()?;
             let e = engine(cfg, Confirmer::Dialog, true)?;
             tokio::spawn(seadive::schedule::run_forever(e.clone()));
+            tokio::spawn(seadive::suggest::run_forever(e.clone()));
             seadive::api::serve(e, &bind, token, phone, true).await?;
         }
         Command::Serve { bind, token, allow_remote } => {
@@ -759,11 +778,43 @@ async fn main() -> Result<()> {
             let e = engine(cfg, Confirmer::Dialog, true)?;
             eprintln!("SeaDive daemon: {} scheduled task(s).", seadive::schedule::load().len());
             tokio::spawn(seadive::schedule::run_forever(e.clone()));
+            tokio::spawn(seadive::suggest::run_forever(e.clone()));
             seadive::api::serve(e, &bind, token, false, false).await?;
         }
         Command::Schedule { action } => schedule_cmd(action)?,
         Command::Memory { action } => memory_cmd(&cfg, action)?,
         Command::Audit { day, verify, last } => audit_cmd(&cfg, day, verify, last)?,
+        Command::Listen { file } => {
+            let e = engine(cfg, Confirmer::Dialog, true)?;
+            if file.is_none() {
+                eprintln!("Listening. Say \"Hey SeaDive\" and your task; say \"stop\" to stop a task. Ctrl+C quits.");
+            }
+            let e2 = e.clone();
+            tokio::spawn(async move {
+                if tokio::signal::ctrl_c().await.is_ok() {
+                    e2.guard.request_stop();
+                    std::process::exit(0);
+                }
+            });
+            seadive::listen::run(e, file, |t| eprintln!("heard: {t}")).await?;
+        }
+        Command::Suggest => {
+            let p = planner(&cfg, None)?;
+            let e = engine(cfg, Confirmer::Deny, false)?;
+            match seadive::suggest::once(&e, &p).await? {
+                Some(s) => println!("{s}"),
+                None => println!("Nothing to suggest right now."),
+            }
+        }
+        Command::Record { seconds, fps, out } => {
+            let out = out.unwrap_or_else(|| {
+                seadive::record::dir().join(format!("screen-{}.mp4", chrono::Local::now().format("%Y%m%d-%H%M%S")))
+            });
+            let e = engine(cfg, Confirmer::Deny, false)?;
+            eprintln!("Recording {seconds} s at {fps} fps... (Esc twice or Ctrl+C stops)");
+            let p = seadive::record::record_screen(&e, seconds, fps, &out).await?;
+            println!("{}", p.display());
+        }
         Command::Doctor => doctor(cfg).await?,
         Command::Bench { n, model } => bench(cfg, n, model).await?,
         Command::Connect { client, apply } => connect(&client, apply)?,

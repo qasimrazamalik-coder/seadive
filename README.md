@@ -53,6 +53,9 @@ seadive run "open github.com and search for computer use agents"
 | **Sign in with no hands** | An encrypted vault holds your passwords, PINs and authenticator keys. After one check (Windows Hello face or fingerprint, a Linux fingerprint reader, your own face or voice check, or a spoken passphrase) SeaDive types them and makes the 6-digit 2FA codes itself. It can also read codes texted to your Android phone, create strong passwords at sign-up and set up 2FA. Each value only goes to the site or app it belongs to, and the model never sees it. |
 | **Ask before what matters** | Payments and destructive commands always ask "Are you sure?". You can answer by voice ("yes" / "haan", "no" / "nahi"). |
 | **Talk** | Ask by voice in English or Urdu. It answers out loud with your OS voice, Piper (offline neural), Kokoro on your GPU, or OpenAI. |
+| **See more, edit more** | `read_text` reads every word on the screen, or in one area, exactly. It uses OCR: Windows' built-in OCR, Apple Vision on Mac, or Tesseract. `clipboard_get` / `clipboard_set` copy and paste whole texts at once. An overlay ring shows where it is about to click. |
+| **Record** | `seadive record --seconds 30` films the screen to MP4. With `record_tasks = true`, every task is saved as a short video. |
+| **Suggest** | With `suggest_every_min = 15`, it looks at your screen now and then and offers one thing it could do, like "Fix the error on line 12". The offer has a **Do it** button. It only offers; nothing runs until you tap it. |
 | **Work beside you** | With `background = true`, SeaDive works only in its own hidden browser, files and the shell, and never moves your mouse. You keep using the computer while it works. |
 | **Every screen** | `monitor = "all"` sees and uses every monitor as one desktop; a number picks one. |
 | **Remember and learn** | Notes about you (typed, or imported from ChatGPT, Claude and GitHub) and the steps of finished tasks make the next similar task faster. |
@@ -225,6 +228,19 @@ What to know:
 
 ## Voice
 
+**"Hey SeaDive", fully local:** run a Whisper server on your GPU, point `stt` at it, then start listening:
+
+```sh
+# whisper.cpp built with CUDA: whisper-server -m ggml-large-v3-turbo.bin --port 8080
+seadive config            # set stt = "whispercpp@http://127.0.0.1:8080"
+seadive listen            # say "Hey SeaDive, open my email". Say "stop" or "ruk jao" to stop a task.
+```
+
+- Any OpenAI-compatible Whisper server works too, e.g. `stt = "compat:Systran/faster-whisper-small@http://127.0.0.1:8000/v1"`.
+- Whisper understands about 99 languages and detects which one you speak, so tasks can be given in Urdu, Arabic, Hindi, Chinese, Spanish and the rest.
+- The app's mic offers 46 languages, and replies are read in a voice that matches the reply's language.
+- Talking while SeaDive speaks cuts it off.
+
 - Say "bol ke batao", "sunao" or "tell me out loud", or pass `--speak`, and answers are read out.
 - **Hey SeaDive:** in the app, turn on **Always listening**. Then say "Hey SeaDive, …" and your task, with no hands. Talking while it speaks cuts it off.
 - In the app, the mic uses your browser's speech recognition (Chrome or Edge, English or Urdu). Browsers without it send audio to your `stt` server, for example a local faster-whisper.
@@ -244,6 +260,7 @@ Screen   click X Y ["label"] | click #N | double_click | right_click | move | dr
          type "text" [enter] | press ctrl+t | scroll down 5 | open "url, file or app" | wait 500
 Sign-in  type_secret "name" [enter] | type_otp "name" [enter] | type_otp "sms" | new_password "name" | save_totp "name" "key"
 Browser  browser_open "url" | browser_read | browser_click "[N]" | browser_type "[N]" "text" [enter] | browser_back
+See      read_text [X Y W H] | clipboard_get | clipboard_set "text"
 Files    run "command" | write_file "path" "content" | read_file | list | mkdir | move_file | delete
 Talk     say "…" | answer "…" | ask "…" | done "…"
 ```
@@ -311,19 +328,20 @@ The model's own time dominates every other step. Run `seadive bench --model` on 
 - **Real-hardware testing so far is Linux X11 only.** The Windows code (UI Automation, capture, SendInput, the Recycle Bin, PowerShell dialogs) and the macOS code compile in CI but have not run on a real machine yet. Android control is unit-tested against real `uiautomator` output but has not driven a phone yet.
 - **Numbered controls on Windows and Android only.** On macOS and Linux the model targets pixels; macOS AX and Linux AT-SPI are next.
 - **Multi-monitor capture on Windows and macOS has not run on real screens yet** (it type-checks against the same library). On Linux X11 it always sees the whole desktop. Wayland needs an X11 session or XWayland.
-- **"Hey SeaDive" runs in the browser app** (Chrome or Edge speech recognition), so the app page must be open. A native always-on listener is next.
+- **`seadive listen` is tested with a recorded WAV file and a stand-in speech server, not with a real microphone or a real Whisper model yet.**
+- **The overlay draws on Linux X11, where its look and click-through are tested.** The Windows version type-checks against the Windows API but has not run on Windows yet. macOS has no overlay yet.
 - **iPhones can't be controlled** (an iOS restriction); the web app works on them as a remote.
 - **The stop guard samples input every 12 ms.** A key tapped faster than that can be missed, but normal presses are caught.
 - **Accuracy depends on the model.** Small local models miss more than large ones. Numbered controls and DOM-level browser commands help most.
 
 ## Roadmap
 
+- Realtime voice-and-screen mode (Gemini Live, OpenAI Realtime)
+- Wayland capture and input
+- Numbered controls on macOS (AX) and Linux (AT-SPI)
 - DXGI Desktop Duplication capture on Windows
-- macOS AX and Linux AT-SPI accessibility trees
-- Native push-to-talk and wake word with local Whisper on the GPU
 - Blink and head-turn liveness check for webcam face unlock
-- A click-through overlay showing where it will act
-- Realtime voice-and-screen models
+- macOS overlay
 - A public task benchmark with success rates per model
 - A native Android companion app
 

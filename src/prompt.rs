@@ -50,6 +50,7 @@ pub enum UiEvent {
     TaskState { task_id: String, task: String, state: String, result: String },
     Prompt { id: String, kind: &'static str, text: String },
     PromptClosed { id: String },
+    Suggestion { text: String },
 }
 
 pub enum Answer {

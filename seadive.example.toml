@@ -113,3 +113,15 @@ memory_notes = 6
 # memory_github = "qasimrazamalik-coder/seadive-memory"
 # Every action in data/audit/<day>.jsonl; `seadive audit --verify` checks it.
 audit = true
+
+# ---- seeing, recording, suggesting -----------------------------------------------
+# Tesseract languages for read_text (Windows and macOS use their own OCR): "eng+urd+ara"
+ocr_languages = ""
+# Keep a short video of every task in data/recordings (needs ffmpeg).
+record_tasks = false
+# Every N minutes, look at the screen and offer one suggestion in the app. 0 = never.
+suggest_every_min = 0
+# A ring shows where SeaDive is about to click (Windows and Linux X11).
+overlay = true
+# For `seadive listen`: a local Whisper server, e.g.
+# stt = "whispercpp@http://127.0.0.1:8080"

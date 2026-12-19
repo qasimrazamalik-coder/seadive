@@ -105,6 +105,16 @@ pub enum Cmd {
         name: String,
         key: String,
     },
+    /// Read the text on the screen (or a region of it) with OCR.
+    ReadText {
+        region: Option<(i32, i32, i32, i32)>,
+    },
+    /// Read what is on the clipboard.
+    ClipboardGet,
+    /// Put text on the clipboard.
+    ClipboardSet {
+        text: String,
+    },
     /// Run a shell command (PowerShell on Windows, sh elsewhere) and read its output.
     Shell {
         command: String,
@@ -180,6 +190,9 @@ impl Cmd {
                 | Cmd::Delete { .. }
                 | Cmd::MoveFile { .. }
                 | Cmd::BrowserOpen { .. }
+                | Cmd::ReadText { .. }
+                | Cmd::ClipboardGet
+                | Cmd::ClipboardSet { .. }
                 | Cmd::BrowserRead
                 | Cmd::BrowserClick { .. }
                 | Cmd::BrowserType { .. }
@@ -298,6 +311,10 @@ impl fmt::Display for Cmd {
             }
             // The key stays out of logs and the timeline.
             Cmd::SaveTotp { name, .. } => write!(f, "save_totp {} \"***\"", quote(name)),
+            Cmd::ReadText { region: None } => write!(f, "read_text"),
+            Cmd::ReadText { region: Some((x, y, w, h)) } => write!(f, "read_text {x} {y} {w} {h}"),
+            Cmd::ClipboardGet => write!(f, "clipboard_get"),
+            Cmd::ClipboardSet { text } => write!(f, "clipboard_set {}", quote(text)),
             Cmd::Shell { command } => write!(f, "run {}", quote_raw(command)),
             Cmd::WriteFile { path, content } => write!(f, "write_file {} {}", quote(path), quote(content)),
             Cmd::ReadFile { path } => write!(f, "read_file {}", quote(path)),
@@ -584,6 +601,19 @@ pub fn parse_line(raw: &str) -> Result<Option<Cmd>> {
             let key = unescape(&a.need_str("key")?);
             Cmd::SaveTotp { name, key }
         }
+        "read_text" | "ocr" | "read_screen" => {
+            let mut nums = vec![];
+            while let Some(n) = a.number() {
+                nums.push(n as i32);
+            }
+            match nums.as_slice() {
+                [] => Cmd::ReadText { region: None },
+                [x, y, w, h] => Cmd::ReadText { region: Some((*x, *y, *w, *h)) },
+                _ => bail!("read_text takes no numbers, or X Y W H"),
+            }
+        }
+        "clipboard_get" | "get_clipboard" | "read_clipboard" => Cmd::ClipboardGet,
+        "clipboard_set" | "set_clipboard" | "copy_text" => Cmd::ClipboardSet { text: a.text_esc()? },
         "run" | "shell" | "exec" | "cmd" | "powershell" => Cmd::Shell { command: a.text()? },
         "write_file" | "create_file" | "save_file" => {
             let path = path_arg(&a.need_str("path")?);

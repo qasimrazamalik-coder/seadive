@@ -101,6 +101,8 @@ pub struct Engine {
     vault: tokio::sync::Mutex<Option<Vault>>,
     pub audit: crate::audit::Audit,
     memory: tokio::sync::Mutex<Option<crate::memory::Memory>>,
+    /// Frames of the task being recorded, when `record_tasks` is on.
+    pub filming: Mutex<Option<Vec<Vec<u8>>>>,
     last: Mutex<Option<Arc<Observation>>>,
     pub tasks: Mutex<HashMap<String, TaskRecord>>,
     seq: AtomicU64,
@@ -122,6 +124,7 @@ impl Engine {
         Arc::new(Self {
             audit,
             memory: tokio::sync::Mutex::new(None),
+            filming: Mutex::new(None),
             cfg: RwLock::new(cfg),
             desk,
             guard,
@@ -210,6 +213,11 @@ impl Engine {
         })
         .await??;
         let obs = Arc::new(obs);
+        if let Some(frames) = self.filming.lock().unwrap().as_mut() {
+            if frames.len() < 600 {
+                frames.push(obs.jpeg.clone());
+            }
+        }
         *self.last.lock().unwrap() = Some(obs.clone());
         Ok(obs)
     }
@@ -459,6 +467,16 @@ impl Engine {
             }
         }
 
+        // Show where it is about to act; gone before the action itself.
+        if cfg.overlay && matches!(self.desk.backend, "x11" | "windows") {
+            if let (Some((x, y)), Cmd::Click { .. } | Cmd::Drag { .. }) = (point, cmd) {
+                let what = label
+                    .clone()
+                    .map(|l| format!("{} {l}", line.split_whitespace().next().unwrap_or("")))
+                    .unwrap_or_else(|| line.clone());
+                let _ = tokio::task::spawn_blocking(move || crate::overlay::flash(x, y, &what, 220)).await;
+            }
+        }
         let before = obs.sig.clone();
         let t = Instant::now();
         let c = cmd.clone();
@@ -593,7 +611,10 @@ impl Engine {
             settle_ms: 0,
             output,
         };
-        let read_only = matches!(cmd, Cmd::ReadFile { .. } | Cmd::ListDir { .. } | Cmd::BrowserRead);
+        let read_only = matches!(
+            cmd,
+            Cmd::ReadFile { .. } | Cmd::ListDir { .. } | Cmd::BrowserRead | Cmd::ReadText { .. } | Cmd::ClipboardGet
+        );
 
         // Browser targets are located first, so the safety check sees what will be clicked.
         let mut located = None;
@@ -631,27 +652,60 @@ impl Engine {
                 }
             }
         }
-        let res: Result<String> = match cmd.clone() {
-            Cmd::Shell { command } => tools::shell(&command, &base, cfg.shell_timeout_s).await,
-            Cmd::WriteFile { path: p, content } => tools::write_file(&path(&p), &content),
-            Cmd::ReadFile { path: p } => tools::read_file(&path(&p)),
-            Cmd::ListDir { path: p } => tools::list_dir(&path(&p)),
-            Cmd::MakeDir { path: p } => tools::make_dir(&path(&p)),
-            Cmd::Delete { path: p } => tools::trash(&path(&p)),
-            Cmd::MoveFile { from, to } => tools::move_path(&path(&from), &path(&to)),
-            Cmd::BrowserOpen { url } => self.with_browser(cfg, async move |b| b.open(&url).await).await,
-            Cmd::BrowserRead => self.with_browser(cfg, async move |b| b.read(5000).await).await,
-            Cmd::BrowserBack => self.with_browser(cfg, async move |b| b.back().await).await,
-            Cmd::BrowserClick { .. } => {
-                let at = located.clone().unwrap();
-                self.with_browser(cfg, async move |b| b.click(&at).await).await
-            }
-            Cmd::BrowserType { text, enter, .. } => {
-                let at = located.clone().unwrap();
-                self.with_browser(cfg, async move |b| b.type_into(&at, &text, enter).await).await
-            }
-            _ => Err(anyhow!("not a tool command")),
-        };
+        let res: Result<String> =
+            match cmd.clone() {
+                Cmd::Shell { command } => tools::shell(&command, &base, cfg.shell_timeout_s).await,
+                Cmd::WriteFile { path: p, content } => tools::write_file(&path(&p), &content),
+                Cmd::ReadFile { path: p } => tools::read_file(&path(&p)),
+                Cmd::ListDir { path: p } => tools::list_dir(&path(&p)),
+                Cmd::MakeDir { path: p } => tools::make_dir(&path(&p)),
+                Cmd::Delete { path: p } => tools::trash(&path(&p)),
+                Cmd::MoveFile { from, to } => tools::move_path(&path(&from), &path(&to)),
+                Cmd::BrowserOpen { url } => self.with_browser(cfg, async move |b| b.open(&url).await).await,
+                Cmd::BrowserRead => self.with_browser(cfg, async move |b| b.read(5000).await).await,
+                Cmd::BrowserBack => self.with_browser(cfg, async move |b| b.back().await).await,
+                Cmd::BrowserClick { .. } => {
+                    let at = located.clone().unwrap();
+                    self.with_browser(cfg, async move |b| b.click(&at).await).await
+                }
+                Cmd::BrowserType { text, enter, .. } => {
+                    let at = located.clone().unwrap();
+                    self.with_browser(cfg, async move |b| b.type_into(&at, &text, enter).await).await
+                }
+                Cmd::ReadText { region } => self.read_text(cfg, region).await,
+                Cmd::ClipboardGet => tokio::task::spawn_blocking(|| {
+                    arboard::Clipboard::new()
+                        .and_then(|mut c| c.get_text())
+                        .map(|t| {
+                            if t.is_empty() {
+                                "(the clipboard is empty)".to_string()
+                            } else {
+                                format!("clipboard:\n{t}")
+                            }
+                        })
+                        .map_err(|e| anyhow!("clipboard: {e}"))
+                })
+                .await
+                .unwrap_or_else(|e| Err(anyhow!("{e}"))),
+                Cmd::ClipboardSet { text } => {
+                    let n = text.chars().count();
+                    tokio::task::spawn_blocking(move || {
+                        let mut c = arboard::Clipboard::new().map_err(|e| anyhow!("clipboard: {e}"))?;
+                        c.set_text(text).map_err(|e| anyhow!("clipboard: {e}"))?;
+                        // On Linux the clipboard lives in this process: keep it a moment
+                        // so a paste right after still finds it.
+                        std::thread::spawn(move || {
+                            std::thread::sleep(Duration::from_secs(30));
+                            drop(c);
+                        });
+                        Ok::<_, anyhow::Error>(())
+                    })
+                    .await
+                    .unwrap_or_else(|e| Err(anyhow!("{e}")))
+                    .map(|_| format!("put {n} characters on the clipboard"))
+                }
+                _ => Err(anyhow!("not a tool command")),
+            };
         match res {
             Ok(text) => {
                 // Long results go to the model as output; the timeline shows the first line.
@@ -1192,5 +1246,38 @@ impl Engine {
     /// Forgets the loaded memory so the next task reads it fresh (after a CLI import).
     pub async fn reload_memory(&self) {
         *self.memory.lock().await = None;
+    }
+}
+
+impl Engine {
+    /// Reads the text of the screen (or a region in model coordinates) with OCR.
+    async fn read_text(&self, cfg: &Config, region: Option<(i32, i32, i32, i32)>) -> Result<String> {
+        let img = if cfg.background {
+            let bytes = self.with_browser(cfg, async move |b| b.screenshot().await).await?;
+            image::load_from_memory(&bytes)?.to_rgba8()
+        } else {
+            let cap = self.desk.run(|d| d.capture()).await?;
+            let mut img = cap.img;
+            let obs = match (region, self.last_observation()) {
+                (Some(_), None) => self.observe(ObserveOpts { elements: false, marks: false }).await.ok(),
+                (_, o) => o,
+            };
+            if let (Some((x, y, w, h)), Some(obs)) = (region, obs) {
+                let a = self.resolve(&obs, &Target::Point { x: x as f32, y: y as f32 }, (0, 0))?;
+                let b = self.resolve(&obs, &Target::Point { x: (x + w) as f32, y: (y + h) as f32 }, (0, 0))?;
+                let (ox, oy) = cap.origin;
+                let (x0, y0) = ((a.0 - ox).max(0) as u32, (a.1 - oy).max(0) as u32);
+                let (x1, y1) =
+                    (((b.0 - ox).max(0) as u32).min(img.width()), ((b.1 - oy).max(0) as u32).min(img.height()));
+                if x1 <= x0 + 4 || y1 <= y0 + 4 {
+                    bail!("that region is empty");
+                }
+                img = image::imageops::crop_imm(&img, x0, y0, x1 - x0, y1 - y0).to_image();
+            }
+            img
+        };
+        let langs = cfg.ocr_languages.clone();
+        let text = crate::ocr::read(&img, &langs).await?;
+        Ok(if text.is_empty() { "no text found there".into() } else { format!("text on the screen:\n{text}") })
     }
 }

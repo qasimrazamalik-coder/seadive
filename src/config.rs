@@ -46,6 +46,15 @@ pub struct Config {
     /// Work in the background: SeaDive uses only its own hidden browser, files
     /// and the shell, never your mouse and keyboard, so you keep using the computer.
     pub background: bool,
+    /// Languages for reading text on the screen with Tesseract, e.g. "eng+urd+ara".
+    /// Windows and macOS use their own OCR, which follows your system languages.
+    pub ocr_languages: String,
+    /// Save a video of every task (needs ffmpeg) in the recordings folder.
+    pub record_tasks: bool,
+    /// Every this many minutes, look at the screen and offer one suggestion. 0 = never.
+    pub suggest_every_min: u64,
+    /// Show where SeaDive is about to click on the screen.
+    pub overlay: bool,
     /// Which screen it sees and uses: "primary", "all" (every monitor as one
     /// desktop) or a number. On Linux X11 it always sees the whole desktop.
     pub monitor: String,
@@ -122,6 +131,10 @@ impl Default for Config {
             browser_port: 9333,
             browser_headless: false,
             browser_path: None,
+            ocr_languages: String::new(),
+            record_tasks: false,
+            suggest_every_min: 0,
+            overlay: true,
             background: false,
             monitor: "primary".into(),
             max_width: 1280,
