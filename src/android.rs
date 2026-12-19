@@ -81,6 +81,51 @@ impl Android {
     }
 }
 
+/// Texts of the phone's recent messages and notifications, newest first where
+/// the phone says so. Reads the SMS inbox when the shell may, and always the
+/// notification list (which also has codes from WhatsApp, email and apps).
+pub fn phone_texts(serial: Option<&str>) -> Result<Vec<String>> {
+    let adb = std::env::var("SEADIVE_ADB").unwrap_or_else(|_| "adb".into());
+    let run = |args: &[&str]| -> Option<String> {
+        let mut c = Command::new(&adb);
+        if let Some(s) = serial {
+            c.args(["-s", s]);
+        }
+        let out = c.args(args).output().ok()?;
+        out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+    };
+    let mut texts = vec![];
+    let since = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64 - 15 * 60 * 1000)
+        .unwrap_or(0);
+    if let Some(out) = run(&[
+        "shell",
+        &format!("content query --uri content://sms/inbox --projection body:date --where \"date>{since}\" --sort \"date DESC\""),
+    ]) {
+        texts.extend(parse_sms_rows(&out));
+    }
+    let out = run(&["shell", "dumpsys notification --noredact"])
+        .ok_or_else(|| anyhow!("could not read the phone's notifications: is it connected with adb?"))?;
+    texts.extend(parse_notification_texts(&out));
+    Ok(texts)
+}
+
+pub fn parse_sms_rows(out: &str) -> Vec<String> {
+    out.lines()
+        .filter_map(|l| {
+            l.split_once("body=").map(|(_, b)| b.rsplit_once(", date=").map(|(b, _)| b).unwrap_or(b).to_string())
+        })
+        .collect()
+}
+
+pub fn parse_notification_texts(out: &str) -> Vec<String> {
+    static RE: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+        Regex::new(r"(?m)(?:android\.(?:text|bigText|title)|tickerText)=(?:String \()?(.+?)\)?\s*$").unwrap()
+    });
+    RE.captures_iter(out).map(|c| c[1].to_string()).filter(|t| t != "null").collect()
+}
+
 pub fn parse_wm_size(out: &str) -> Option<(i32, i32)> {
     // "Physical size: 1080x2400" and maybe "Override size: 720x1600"; the override wins.
     let re = Regex::new(r"(\d+)x(\d+)").ok()?;
@@ -398,6 +443,15 @@ mod tests {
         );
         assert_eq!(android_target("Settings").unwrap(), OpenTarget::Package("com.android.settings".into()));
         assert!(android_target("my cool app").is_err());
+    }
+
+    #[test]
+    fn finds_codes_on_the_phone() {
+        let sms = "Row: 0 body=Your verification code is 731904, date=1766170000000\nRow: 1 body=hello, date=1";
+        assert_eq!(parse_sms_rows(sms), vec!["Your verification code is 731904", "hello"]);
+        let dump = "  extras={\n      android.title=String (Google)\n      android.text=String (G-482913 is your Google verification code.)\n      android.subText=null\n";
+        let t = parse_notification_texts(dump);
+        assert!(t.iter().any(|x| crate::vault::code_in_text(x).as_deref() == Some("482913")), "{t:?}");
     }
 
     #[test]

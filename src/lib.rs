@@ -33,6 +33,8 @@ pub mod provider;
 pub mod safety;
 pub mod timing;
 pub mod tools;
+pub mod unlock;
+pub mod vault;
 pub mod voice;
 
 /// Milliseconds since the Unix epoch.

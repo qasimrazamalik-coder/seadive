@@ -125,8 +125,9 @@ pub fn assess(cmd: &Cmd, label: Option<&str>) -> Risk {
             }
             Risk::Safe
         }
-        // The person types the secret themselves; asking them is the confirmation.
-        Cmd::TypeSecret { .. } => Risk::Safe,
+        // Saved values only go to the site or app they belong to (checked in the
+        // engine), and the model never sees them; otherwise the person types them.
+        Cmd::TypeSecret { .. } | Cmd::TypeOtp { .. } | Cmd::NewPassword { .. } | Cmd::SaveTotp { .. } => Risk::Safe,
         Cmd::Press { chord } => {
             let c = chord.to_ascii_lowercase();
             let critical = ["shift+delete", "ctrl+alt+delete", "cmd+shift+delete", "cmd+opt+esc"];

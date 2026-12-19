@@ -60,6 +60,10 @@ pub trait Desktop {
     fn chord(&mut self, keys: &[String]) -> Result<()>;
     fn type_text(&mut self, text: &str) -> Result<()>;
     fn cursor(&mut self) -> Result<(i32, i32)>;
+    /// Title of the window that has the keyboard focus, when the OS tells.
+    fn window_title(&mut self) -> Option<String> {
+        None
+    }
     fn open(&mut self, target: &str) -> Result<()> {
         open_with_os(target)
     }
@@ -342,6 +346,9 @@ pub mod native {
             let _ = limit;
             Ok(Vec::new())
         }
+        fn window_title(&mut self) -> Option<String> {
+            self.cap.active_title().filter(|t| !t.trim().is_empty())
+        }
         fn move_to(&mut self, x: i32, y: i32) -> Result<()> {
             self.enigo.move_mouse(x, y, Coordinate::Abs).map_err(|e| anyhow!("move: {e}"))
         }
@@ -449,6 +456,31 @@ pub mod native {
                 let img = RgbaImage::from_raw(w, h, rgba).ok_or_else(|| anyhow!("bad frame size"))?;
                 Ok(Capture { img, origin: (0, 0) })
             }
+
+            /// `_NET_ACTIVE_WINDOW`, then its `_NET_WM_NAME` (or `WM_NAME`).
+            pub fn active_title(&self) -> Option<String> {
+                use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _};
+                let atom = |n: &str| self.conn.intern_atom(false, n.as_bytes()).ok()?.reply().ok().map(|r| r.atom);
+                let active = atom("_NET_ACTIVE_WINDOW")?;
+                let r = self.conn.get_property(false, self.root, active, AtomEnum::WINDOW, 0, 1).ok()?.reply().ok()?;
+                let win = r.value32()?.next()?;
+                if win == 0 {
+                    return None;
+                }
+                let utf8 = atom("UTF8_STRING")?;
+                let name = atom("_NET_WM_NAME")?;
+                let r = self.conn.get_property(false, win, name, utf8, 0, 1024).ok()?.reply().ok()?;
+                if !r.value.is_empty() {
+                    return Some(String::from_utf8_lossy(&r.value).into_owned());
+                }
+                let r = self
+                    .conn
+                    .get_property(false, win, AtomEnum::WM_NAME, AtomEnum::STRING, 0, 1024)
+                    .ok()?
+                    .reply()
+                    .ok()?;
+                Some(String::from_utf8_lossy(&r.value).into_owned())
+            }
         }
     }
 
@@ -482,6 +514,29 @@ pub mod native {
                 let origin = (self.monitor.x().unwrap_or(0), self.monitor.y().unwrap_or(0));
                 Ok(Capture { img, origin })
             }
+
+            #[cfg(target_os = "windows")]
+            pub fn active_title(&self) -> Option<String> {
+                use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowTextW};
+                let mut buf = [0u16; 512];
+                let n = unsafe {
+                    let hwnd = GetForegroundWindow();
+                    if hwnd.is_null() {
+                        return None;
+                    }
+                    GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32)
+                };
+                (n > 0).then(|| String::from_utf16_lossy(&buf[..n as usize]))
+            }
+
+            #[cfg(target_os = "macos")]
+            pub fn active_title(&self) -> Option<String> {
+                let out = std::process::Command::new("osascript")
+                    .args(["-e", "tell application \"System Events\" to get name of first application process whose frontmost is true"])
+                    .output()
+                    .ok()?;
+                out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+            }
         }
     }
 
@@ -497,6 +552,9 @@ pub mod native {
             }
             pub fn grab(&mut self) -> Result<Capture> {
                 bail!("screen capture is not supported on this OS")
+            }
+            pub fn active_title(&self) -> Option<String> {
+                None
             }
         }
     }
@@ -658,6 +716,9 @@ pub mod fake {
     impl Desktop for Fake {
         fn name(&self) -> &'static str {
             "fake"
+        }
+        fn window_title(&mut self) -> Option<String> {
+            Some("SeaDive Test App".into())
         }
         fn capture(&mut self) -> Result<Capture> {
             let mut img = RgbaImage::from_pixel(self.w, self.h, Rgba([245, 246, 248, 255]));

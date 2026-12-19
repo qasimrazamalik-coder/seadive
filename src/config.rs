@@ -69,6 +69,22 @@ pub struct Config {
     pub api_bind: String,
     /// Where timing logs go. Defaults to the platform data folder.
     pub log_dir: Option<PathBuf>,
+    /// The vault file. Defaults to vault.sdv in the data folder.
+    pub vault_path: Option<PathBuf>,
+    /// How SeaDive proves it is you before opening the vault, tried in order:
+    /// `windows-hello` (face or fingerprint), `fingerprint` (Linux fprintd),
+    /// `command` (your face or voice check, see `vault_unlock_command`),
+    /// `passphrase` (typed or spoken in the web app).
+    pub vault_unlock: Vec<String>,
+    /// A command that checks it is you and exits 0 when it is, e.g. a face
+    /// check with your webcam or a speaker check on your voice.
+    pub vault_unlock_command: Option<String>,
+    /// How long the vault stays open after one check. 0 = until SeaDive exits.
+    pub vault_unlock_minutes: u64,
+    /// Type saved values into matching sites and apps with no question.
+    pub vault_auto_fill: bool,
+    /// A saved value with no site or app yet: ask before typing it.
+    pub vault_ask_unbound: bool,
 }
 
 impl Default for Config {
@@ -104,6 +120,12 @@ impl Default for Config {
             reply_language: "English".into(),
             api_bind: "127.0.0.1:8770".into(),
             log_dir: None,
+            vault_path: None,
+            vault_unlock: vec!["windows-hello".into(), "fingerprint".into(), "command".into(), "passphrase".into()],
+            vault_unlock_command: None,
+            vault_unlock_minutes: 60,
+            vault_auto_fill: true,
+            vault_ask_unbound: true,
         }
     }
 }
@@ -155,6 +177,15 @@ impl Config {
         if let Some(m) = var("SEADIVE_MODE").and_then(|v| v.parse().ok()) {
             self.mode = m;
         }
+        if let Some(v) = var("SEADIVE_VAULT") {
+            self.vault_path = Some(PathBuf::from(v));
+        }
+        if let Some(v) = var("SEADIVE_VAULT_UNLOCK") {
+            self.vault_unlock = v.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+        }
+        if let Some(v) = var("SEADIVE_VAULT_UNLOCK_COMMAND") {
+            self.vault_unlock_command = Some(v);
+        }
         if let Some(a) = var("SEADIVE_AUTONOMY").and_then(|v| v.parse().ok()) {
             self.autonomy = a;
         }
@@ -170,6 +201,10 @@ impl Config {
 
     pub fn data_dir() -> PathBuf {
         dirs::data_local_dir().unwrap_or_else(|| PathBuf::from(".")).join("seadive")
+    }
+
+    pub fn vault_path(&self) -> PathBuf {
+        self.vault_path.clone().unwrap_or_else(crate::vault::Vault::default_path)
     }
 
     pub fn log_dir(&self) -> PathBuf {

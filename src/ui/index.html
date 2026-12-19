@@ -239,7 +239,7 @@ pre { margin: 6px 0 0; padding: 10px; max-height: 260px; overflow: auto; border-
   <p id="prompt-text"></p>
   <input id="prompt-secret" type="password" autocomplete="off" placeholder="Type it here">
   <p class="note" id="prompt-note"></p>
-  <div class="row"><button class="btn" id="prompt-no">Cancel</button><button class="btn primary" id="prompt-yes">Allow</button></div>
+  <div class="row"><button class="btn" id="prompt-mic" title="Answer by voice">🎤 Say it</button><button class="btn" id="prompt-no">Cancel</button><button class="btn primary" id="prompt-yes">Allow</button></div>
 </div></div>
 
 <div class="scrim" id="connect"><div class="modal">
@@ -267,6 +267,7 @@ pre { margin: 6px 0 0; padding: 10px; max-height: 260px; overflow: auto; border-
     <button data-v="drive">Drive</button><button data-v="guide">Guide</button><button data-v="dry-run">Dry run</button></div></div>
   <div class="field"><label for="f-lang">Reply language</label><input id="f-lang" placeholder="English, Roman Urdu, Urdu…"></div>
   <div class="field"><label for="f-mic">Voice input language</label><select id="f-mic"><option value="en-US">English</option><option value="ur-PK">Urdu</option><option value="ar-AE">Arabic</option></select></div>
+  <div class="field"><label><input type="checkbox" id="f-handsfree" style="width:auto;margin-right:8px">Hands-free</label><small>Questions and passphrase requests are read out and answered by voice: say "yes" / "haan" or "no" / "nahi", or say your vault passphrase. Spoken words can be overheard; use it where you are alone.</small></div>
   <div class="field"><label for="f-voice">Reading voice</label><select id="f-voice"></select><small>Voices come from this browser; Edge and Chrome have natural ones.</small></div>
   <div class="row" style="margin: 6px 0 24px"><button class="btn primary" id="save">Save</button></div>
   <div class="field"><label>Recent tasks</label><ul class="recent" id="recent"></ul></div>
@@ -308,16 +309,48 @@ pre { margin: 6px 0 0; padding: 10px; max-height: 260px; overflow: auto; border-
     for (const v of list) { const o = el('option', null, `${v.name} (${v.lang})`); o.value = v.name; if (v.name === keep) o.selected = true; sel.appendChild(o); }
   };
   if (window.speechSynthesis) { speechSynthesis.onvoiceschanged = fillVoices; fillVoices(); }
-  const say = (text) => {
-    if (!speakOn || !window.speechSynthesis || !text) return;
+  const handsFree = () => store.get('seadive.handsfree', '0') === '1';
+  const say = (text, force) => new Promise((done) => {
+    if ((!speakOn && !force) || !window.speechSynthesis || !text) return done();
     speechSynthesis.cancel();
     const u = new SpeechSynthesisUtterance(text);
     const want = store.get('seadive.voice', '');
     const urdu = /[\u0600-\u06FF]/.test(text);
     u.voice = voices().find(v => v.name === want) || voices().find(v => urdu ? v.lang.startsWith('ur') : /natural|neural|google/i.test(v.name) && v.lang.startsWith('en')) || null;
     u.rate = 1.03;
+    u.onend = u.onerror = () => done();
+    setTimeout(done, 15000);
     speechSynthesis.speak(u);
-  };
+  });
+
+  // One spoken answer: browser speech recognition, or a few seconds recorded and
+  // sent to the speech-to-text server.
+  const listenOnce = (ms = 7000) => new Promise(async (resolve) => {
+    if (Rec) {
+      const r = new Rec(); r.lang = store.get('seadive.mic', 'en-US'); r.interimResults = false; r.continuous = false;
+      let said = '';
+      r.onresult = (e) => { said = Array.from(e.results).map(x => x[0].transcript).join(' '); };
+      r.onend = () => resolve(said.trim()); r.onerror = () => resolve('');
+      try { r.start(); } catch { resolve(''); }
+      setTimeout(() => { try { r.stop(); } catch {} }, ms);
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const chunks = []; const mr = new MediaRecorder(stream);
+      mr.ondataavailable = (e) => chunks.push(e.data);
+      mr.onstop = async () => {
+        stream.getTracks().forEach(t => t.stop());
+        try {
+          const res = await fetch('/v1/stt', { method: 'POST', body: new Blob(chunks, { type: 'audio/webm' }), headers: { authorization: 'Bearer ' + token } });
+          const j = await res.json(); resolve(res.ok ? (j.text || '').trim() : '');
+        } catch { resolve(''); }
+      };
+      mr.start(); setTimeout(() => mr.stop(), Math.min(ms, 6000));
+    } catch { resolve(''); }
+  });
+  const YES = /\b(yes|yeah|yep|sure|ok(ay)?|allow|do it|go ahead|confirm|haan?|haa|ji|jee|theek|thik|kar ?do|kardo)\b/i;
+  const NO = /\b(no|nope|cancel|stop|deny|don'?t|nahi?n?|nai|mat|ruk|ruko)\b/i;
 
   // ---------- voice in ----------
   const Rec = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -444,7 +477,7 @@ pre { margin: 6px 0 0; padding: 10px; max-height: 260px; overflow: auto; border-
     const secret = p.kind === 'secret';
     $('prompt-title').textContent = secret ? '🔐 SeaDive needs a secret' : '⚠️ Are you sure?';
     $('prompt-text').textContent = secret ? `Type your ${p.text}.` : p.text;
-    $('prompt-note').textContent = secret ? 'It is typed straight into the field on your computer. It is never sent to the AI model and never saved.' : 'Only you can approve this. Nothing happens if you cancel.';
+    $('prompt-note').textContent = secret ? 'It goes straight to your computer and is never sent to the AI model.' : 'Only you can approve this. Nothing happens if you cancel.';
     $('prompt-secret').style.display = secret ? 'block' : 'none'; $('prompt-secret').value = '';
     $('prompt-yes').textContent = secret ? 'Type it' : 'Yes, do it';
     $('prompt-yes').className = 'btn ' + (secret ? 'primary' : 'danger');
@@ -454,7 +487,26 @@ pre { margin: 6px 0 0; padding: 10px; max-height: 260px; overflow: auto; border-
     clearInterval(promptTimer);
     promptTimer = setInterval(() => { left--; bar.style.width = (left / 180 * 100) + '%'; if (left <= 0) closePrompt(); }, 1000);
     if (navigator.vibrate) navigator.vibrate(120);
-    say(secret ? 'I need your ' + p.text : 'Please confirm: ' + p.text);
+    const myId = p.id;
+    if (handsFree()) {
+      (async () => {
+        for (let tries = 0; tries < 3 && promptId === myId; tries++) {
+          await say(secret ? 'Say your ' + p.text : p.text + '. Say yes or no.', true);
+          if (promptId !== myId) return;
+          $('prompt-mic').classList.add('rec');
+          const heard = await listenOnce(secret ? 9000 : 6000);
+          $('prompt-mic').classList.remove('rec');
+          if (promptId !== myId) return;
+          if (!heard) continue;
+          if (secret) { $('prompt-secret').value = heard; answer(true); return; }
+          if (NO.test(heard)) { answer(false); return; }
+          if (YES.test(heard)) { answer(true); return; }
+          toast('Heard "' + heard + '": say yes or no');
+        }
+      })();
+    } else {
+      say(secret ? 'I need your ' + p.text : 'Please confirm: ' + p.text);
+    }
   }
   function closePrompt() { $('prompt').classList.remove('show'); clearInterval(promptTimer); promptId = null; $('prompt-secret').value = ''; }
   async function answer(yes) {
@@ -466,6 +518,18 @@ pre { margin: 6px 0 0; padding: 10px; max-height: 260px; overflow: auto; border-
     void id;
   }
   $('prompt-yes').onclick = () => answer(true);
+  $('prompt-mic').onclick = async () => {
+    if (!promptId) return;
+    const secret = $('prompt-secret').style.display !== 'none';
+    $('prompt-mic').classList.add('rec');
+    const heard = await listenOnce(secret ? 9000 : 6000);
+    $('prompt-mic').classList.remove('rec');
+    if (!heard) { toast('Did not hear anything'); return; }
+    if (secret) { $('prompt-secret').value = heard; answer(true); }
+    else if (NO.test(heard)) answer(false);
+    else if (YES.test(heard)) answer(true);
+    else toast('Heard "' + heard + '": say yes or no');
+  };
   $('prompt-no').onclick = () => answer(false);
   $('prompt-secret').addEventListener('keydown', (e) => { if (e.key === 'Enter') answer(true); });
 
@@ -508,7 +572,7 @@ pre { margin: 6px 0 0; padding: 10px; max-height: 260px; overflow: auto; border-
     $('chip-autonomy').textContent = s.autonomy + ' autonomy';
     $('f-planner').value = s.planner; $('f-fallbacks').value = (s.fallbacks || []).join(', ');
     seg('seg-autonomy', s.autonomy); seg('seg-mode', s.mode); $('autonomy-help').textContent = helpFor[s.autonomy] || '';
-    $('f-lang').value = s.reply_language; $('f-mic').value = store.get('seadive.mic', 'en-US');
+    $('f-lang').value = s.reply_language; $('f-mic').value = store.get('seadive.mic', 'en-US'); $('f-handsfree').checked = handsFree();
     $('about').textContent = `SeaDive ${s.version} · ${s.backend} · stop guard ${s.guard ? 'on' : 'off'} · speech-to-text server ${s.stt ? 'set' : 'not set'}`;
     const ul = $('recent'); ul.innerHTML = '';
     for (const t of s.tasks || []) { const li = el('li', null, t.task); li.appendChild(el('span', null, t.state)); li.onclick = () => { input.value = t.task; grow(); closeDrawer(); input.focus(); }; ul.appendChild(li); }
@@ -519,7 +583,7 @@ pre { margin: 6px 0 0; padding: 10px; max-height: 260px; overflow: auto; border-
   const closeDrawer = () => $('drawer').classList.remove('show');
   $('btn-settings').onclick = openDrawer; $('drawer-close').onclick = closeDrawer;
   $('save').onclick = async () => {
-    store.set('seadive.mic', $('f-mic').value); store.set('seadive.voice', $('f-voice').value);
+    store.set('seadive.mic', $('f-mic').value); store.set('seadive.handsfree', $('f-handsfree').checked ? '1' : '0'); store.set('seadive.voice', $('f-voice').value);
     try {
       const s = await api('/v1/settings', { method: 'POST', body: JSON.stringify({
         planner: $('f-planner').value.trim() || undefined,

@@ -82,3 +82,19 @@ reply_language = "English"
 
 api_bind = "127.0.0.1:8770"
 # log_dir = "C:/Users/you/seadive-logs"
+
+# ---- vault: passwords, PINs and 2FA with no hands ------------------------------
+# Create it once with `seadive vault init`. Unlock methods are tried in order:
+# "windows-hello" (face or fingerprint), "fingerprint" (Linux fprintd),
+# "command" (your own face or voice check below), "passphrase" (typed, or spoken
+# in the web app with Hands-free on).
+vault_unlock = ["windows-hello", "fingerprint", "command", "passphrase"]
+# A check that exits 0 when it is you, e.g. a webcam face match:
+# vault_unlock_command = "python C:/Users/you/face_check.py"
+# Stays open this long after one check; 0 = until SeaDive exits.
+vault_unlock_minutes = 60
+# Type saved values into the site or app they belong to without asking.
+vault_auto_fill = true
+# Ask once before using a saved value that is not tied to a site yet.
+vault_ask_unbound = true
+# vault_path = "D:/secure/seadive-vault.sdv"

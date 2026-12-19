@@ -89,6 +89,22 @@ pub enum Cmd {
         label: String,
         enter: bool,
     },
+    /// Type the current authenticator code for a vault entry, or the code
+    /// texted to the phone (`sms`). The model never sees the code.
+    TypeOtp {
+        name: String,
+        enter: bool,
+    },
+    /// Make a strong password, save it in the vault for this site and type it.
+    NewPassword {
+        name: String,
+        enter: bool,
+    },
+    /// Save an authenticator setup key shown on the screen into the vault.
+    SaveTotp {
+        name: String,
+        key: String,
+    },
     /// Run a shell command (PowerShell on Windows, sh elsewhere) and read its output.
     Shell {
         command: String,
@@ -142,7 +158,14 @@ impl Cmd {
                 | Cmd::Scroll { .. }
                 | Cmd::Open { .. }
                 | Cmd::TypeSecret { .. }
+                | Cmd::TypeOtp { .. }
+                | Cmd::NewPassword { .. }
         )
+    }
+
+    /// Whether the command uses the vault.
+    pub fn is_vault(&self) -> bool {
+        matches!(self, Cmd::TypeSecret { .. } | Cmd::TypeOtp { .. } | Cmd::NewPassword { .. } | Cmd::SaveTotp { .. })
     }
 
     /// Whether the command works on files, the shell or the browser rather than the screen.
@@ -269,6 +292,12 @@ impl fmt::Display for Cmd {
                 }
                 Ok(())
             }
+            Cmd::TypeOtp { name, enter } => write!(f, "type_otp {}{}", quote(name), if *enter { " enter" } else { "" }),
+            Cmd::NewPassword { name, enter } => {
+                write!(f, "new_password {}{}", quote(name), if *enter { " enter" } else { "" })
+            }
+            // The key stays out of logs and the timeline.
+            Cmd::SaveTotp { name, .. } => write!(f, "save_totp {} \"***\"", quote(name)),
             Cmd::Shell { command } => write!(f, "run {}", quote_raw(command)),
             Cmd::WriteFile { path, content } => write!(f, "write_file {} {}", quote(path), quote(content)),
             Cmd::ReadFile { path } => write!(f, "read_file {}", quote(path)),
@@ -541,6 +570,19 @@ pub fn parse_line(raw: &str) -> Result<Option<Cmd>> {
         "type_secret" | "secret" | "type_password" => {
             let label = a.opt_str().map(|l| unescape(&l)).unwrap_or_else(|| "password".into());
             Cmd::TypeSecret { label, enter: a.enter_flag() }
+        }
+        "type_otp" | "otp" | "type_code" | "type_2fa" => {
+            let name = a.opt_str().map(|l| unescape(&l)).unwrap_or_else(|| "sms".into());
+            Cmd::TypeOtp { name, enter: a.enter_flag() }
+        }
+        "new_password" | "generate_password" | "make_password" => {
+            let name = unescape(&a.need_str("name")?);
+            Cmd::NewPassword { name, enter: a.enter_flag() }
+        }
+        "save_totp" | "save_2fa" | "save_authenticator" | "save_otp_key" => {
+            let name = unescape(&a.need_str("name")?);
+            let key = unescape(&a.need_str("key")?);
+            Cmd::SaveTotp { name, key }
         }
         "run" | "shell" | "exec" | "cmd" | "powershell" => Cmd::Shell { command: a.text()? },
         "write_file" | "create_file" | "save_file" => {

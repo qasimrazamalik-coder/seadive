@@ -10,12 +10,76 @@ use seadive::engine::{Engine, ObserveOpts, Status};
 use seadive::provider::Provider;
 use seadive::safety::{Autonomy, Confirmer, Mode};
 use seadive::timing::Log;
+use seadive::vault::{Entry, Kind, Vault};
 use tokio::sync::mpsc;
 
 fn engine(mode: Mode, autonomy: Autonomy) -> Arc<Engine> {
     let desk = DeskHandle::spawn(|| Ok(Box::new(Fake::default()) as Box<dyn Desktop>)).unwrap();
-    let cfg = Config { mode, autonomy, settle_timeout_ms: 200, max_steps: 5, ..Config::default() };
+    let cfg = Config {
+        mode,
+        autonomy,
+        settle_timeout_ms: 200,
+        max_steps: 5,
+        vault_path: Some(std::env::temp_dir().join("seadive-no-vault-here.sdv")),
+        ..Config::default()
+    };
     Engine::new(cfg, desk, Confirmer::Deny, Log::none())
+}
+
+/// A vault in a fresh folder, and an engine using it with the given unlock setup.
+fn vault_engine(name: &str, unlock: &[&str], command: Option<&str>, entries: Vec<Entry>) -> Arc<Engine> {
+    let dir = std::env::temp_dir().join(format!("seadive-e2e-vault-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("vault.sdv");
+    let mut v = Vault::create(&path, "blue river morning tea", true).unwrap();
+    for e in entries {
+        v.upsert(e).unwrap();
+    }
+    let desk = DeskHandle::spawn(|| Ok(Box::new(Fake::default()) as Box<dyn Desktop>)).unwrap();
+    let cfg = Config {
+        settle_timeout_ms: 200,
+        max_steps: 5,
+        vault_path: Some(path),
+        vault_unlock: unlock.iter().map(|s| s.to_string()).collect(),
+        vault_unlock_command: command.map(String::from),
+        ..Config::default()
+    };
+    Engine::new(cfg, desk, Confirmer::Deny, Log::none())
+}
+
+fn entry(name: &str, kind: Kind, secret: &str, apps: &[&str]) -> Entry {
+    Entry {
+        name: name.into(),
+        kind,
+        secret: secret.into(),
+        username: None,
+        sites: vec![],
+        apps: apps.iter().map(|s| s.to_string()).collect(),
+    }
+}
+
+/// Answers prompts the way a person in the web app would, and counts them.
+fn answer_prompts(e: &Arc<Engine>, secret: Option<&'static str>, confirm: bool) -> Arc<std::sync::atomic::AtomicUsize> {
+    e.prompts.ui_connected();
+    let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let n = asked.clone();
+    let mut rx = e.prompts.events.subscribe();
+    let hub = e.prompts.clone();
+    tokio::spawn(async move {
+        while let Ok(ev) = rx.recv().await {
+            if let seadive::prompt::UiEvent::Prompt { id, kind, .. } = ev {
+                n.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let a = if kind == "secret" {
+                    seadive::prompt::Answer::Secret(secret.map(String::from))
+                } else {
+                    seadive::prompt::Answer::Confirm(confirm)
+                };
+                hub.answer(&id, a);
+            }
+        }
+    });
+    asked
 }
 
 async fn state(e: &Engine) -> serde_json::Value {
@@ -255,4 +319,109 @@ async fn reads_run_in_dry_run_but_changes_do_not() {
     assert_eq!(e.execute(&cmd("read_file \"a.txt\""), None, false).await.message, "hello");
     assert_eq!(e.execute(&cmd("mkdir \"b\""), None, false).await.status, Status::Skipped);
     assert!(!dir.join("b").exists());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn vault_signs_in_with_no_hands() {
+    // A face or voice check that says yes; the PIN belongs to the app in front.
+    let e = vault_engine(
+        "nohands",
+        &["command", "passphrase"],
+        Some("exit 0"),
+        vec![entry("bank", Kind::Pin, "5100", &["SeaDive Test App"])],
+    );
+    let asked = answer_prompts(&e, None, false);
+    let out = run(&e, &["click #1\ntype_secret \"bank PIN\" enter", "done \"signed in\""], "sign in to my bank").await;
+    assert_eq!(out.state, State::Done, "{out:?}");
+    assert_eq!(state(&e).await["searched"], "5100", "typed and submitted");
+    assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 0, "nobody was asked anything");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn vault_never_types_into_the_wrong_app() {
+    let e = vault_engine("wrongapp", &["command"], Some("exit 0"), vec![entry("bank", Kind::Pin, "5100", &["MyBank"])]);
+    let o = {
+        e.observe(ObserveOpts { elements: true, marks: false }).await.unwrap();
+        let cmd = seadive::command::parse_line("type_secret \"bank\"").unwrap().unwrap();
+        e.execute(&cmd, None, false).await
+    };
+    assert_eq!(o.status, Status::Denied, "{o:?}");
+    assert!(o.message.contains("MyBank"), "{}", o.message);
+    assert_eq!(state(&e).await["text"], "");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn authenticator_codes_are_typed_from_the_vault() {
+    let key = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
+    let e = vault_engine(
+        "totp",
+        &["command"],
+        Some("exit 0"),
+        vec![entry("github", Kind::Totp, key, &["SeaDive Test App"])],
+    );
+    let out = run(&e, &["click #1\ntype_otp \"github\" enter", "done \"2fa done\""], "finish the GitHub sign in").await;
+    assert_eq!(out.state, State::Done, "{out:?}");
+    let typed = state(&e).await["searched"].as_str().unwrap().to_string();
+    let spec = seadive::vault::parse_totp(key).unwrap();
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    let ok: Vec<String> =
+        [now - 30, now, now + 30].iter().map(|t| seadive::vault::totp_at(&spec, *t).unwrap()).collect();
+    assert!(ok.contains(&typed), "typed {typed}, expected one of {ok:?}");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_failed_face_check_falls_back_to_the_spoken_passphrase() {
+    let e = vault_engine(
+        "fallback",
+        &["command", "passphrase"],
+        Some("exit 1"),
+        vec![entry("bank", Kind::Pin, "2468", &["SeaDive Test App"])],
+    );
+    // What speech-to-text writes for the passphrase: capitals and punctuation.
+    let asked = answer_prompts(&e, Some("Blue river, morning tea."), false);
+    let out = run(&e, &["click #1\ntype_secret \"bank\" enter", "done \"ok\""], "sign in").await;
+    assert_eq!(out.state, State::Done, "{out:?}");
+    assert_eq!(state(&e).await["searched"], "2468");
+    assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1, "one passphrase request");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn new_passwords_are_made_saved_and_typed() {
+    let e = vault_engine("newpw", &["command"], Some("exit 0"), vec![]);
+    let out = run(&e, &["click #1\nnew_password \"shop\"", "done \"signed up\""], "sign up at the shop").await;
+    assert_eq!(out.state, State::Done, "{out:?}");
+    let typed = state(&e).await["text"].as_str().unwrap().to_string();
+    assert_eq!(typed.len(), 20, "{typed}");
+    let cfg = e.cfg();
+    let mut v = Vault::load(&cfg.vault_path()).unwrap();
+    v.unlock_with_passphrase("blue river morning tea", 0).unwrap();
+    let saved = v.find("shop", Some(Kind::Password)).unwrap().unwrap();
+    assert_eq!(saved.secret, typed);
+    assert_eq!(saved.apps, vec!["SeaDive Test App".to_string()]);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_locked_vault_asks_the_person_instead() {
+    // Every check says no and the passphrase is refused: the person types it.
+    let e = vault_engine(
+        "locked",
+        &["command", "passphrase"],
+        Some("exit 1"),
+        vec![entry("bank", Kind::Pin, "1111", &["SeaDive Test App"])],
+    );
+    let asked = answer_prompts(&e, None, false);
+    let o = {
+        e.observe(ObserveOpts { elements: true, marks: false }).await.unwrap();
+        let cmd = seadive::command::parse_line("type_secret \"bank\"").unwrap().unwrap();
+        e.execute(&cmd, None, false).await
+    };
+    assert_eq!(o.status, Status::Denied, "{o:?}");
+    assert_eq!(state(&e).await["text"], "");
+    assert!(asked.load(std::sync::atomic::Ordering::SeqCst) >= 2, "passphrase, then the PIN itself");
 }

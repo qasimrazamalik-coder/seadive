@@ -1,6 +1,6 @@
 [package]
 name = "seadive"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 rust-version = "1.85"
 description = "Fast, local-first, any-model computer-use agent with MCP and HTTP APIs"
@@ -34,6 +34,13 @@ fast_image_resize = "5"
 jpeg-encoder = { version = "0.6", features = ["simd"] }
 tokio-tungstenite = "0.30"
 rpassword = "7"
+hmac = "0.12"
+sha1 = "0.10"
+sha2 = "0.10"
+chacha20poly1305 = "0.10"
+argon2 = "0.5"
+getrandom = "0.2"
+zeroize = "1"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 x11rb = "0.13"

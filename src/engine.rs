@@ -19,7 +19,10 @@ use crate::prompt::PromptHub;
 use crate::safety::{self, Autonomy, Confirmer, Mode, Risk};
 use crate::timing::Log;
 use crate::tools;
+use crate::unlock::{self, Verdict};
+use crate::vault::{self, Binding, Entry, Kind, Vault};
 use crate::voice::Speaker;
+use zeroize::Zeroizing;
 
 /// One look at the screen, as the model sees it.
 #[derive(Serialize)]
@@ -95,6 +98,7 @@ pub struct Engine {
     pub log: Log,
     pub prompts: Arc<PromptHub>,
     browser: tokio::sync::Mutex<Option<Browser>>,
+    vault: tokio::sync::Mutex<Option<Vault>>,
     last: Mutex<Option<Arc<Observation>>>,
     pub tasks: Mutex<HashMap<String, TaskRecord>>,
     seq: AtomicU64,
@@ -115,6 +119,7 @@ impl Engine {
             log,
             prompts: Arc::new(PromptHub::new(confirmer)),
             browser: tokio::sync::Mutex::new(None),
+            vault: tokio::sync::Mutex::new(None),
             last: Mutex::new(None),
             tasks: Mutex::new(HashMap::new()),
             seq: AtomicU64::new(0),
@@ -342,6 +347,9 @@ impl Engine {
         if cmd.is_tool() {
             return self.execute_tool(cmd, &cfg).await;
         }
+        if cmd.is_vault() {
+            return self.execute_vault(cmd, &cfg, focused_label).await;
+        }
 
         let obs = match self.last_observation() {
             Some(o) => o,
@@ -481,33 +489,6 @@ impl Engine {
                     .await
             }
             Cmd::Open { target } => self.desk.input(move |d| d.open(&target)).await,
-            Cmd::TypeSecret { label, enter } => {
-                let field = focused_label.map(|f| format!(" into {f:?}")).unwrap_or_default();
-                let secret = {
-                    let _pause = self.guard.suspend();
-                    self.prompts.secret(&format!("{label}{field}")).await
-                };
-                match secret {
-                    None => return out(Status::Denied, format!("the user did not give the {label}"), risk),
-                    Some(sec) => {
-                        let mut text = sec.expose().to_string();
-                        let r = self
-                            .desk
-                            .input(move |d| {
-                                let r = d.type_text(&text);
-                                // Wipe our copy before it is freed.
-                                unsafe { text.as_bytes_mut().iter_mut().for_each(|b| *b = 0) };
-                                r?;
-                                if enter {
-                                    d.chord(&["enter".to_string()])?;
-                                }
-                                Ok(())
-                            })
-                            .await;
-                        r.map(|_| ())
-                    }
-                }
-            }
             _ => Ok(()),
         };
         let exec_ms = t.elapsed().as_millis() as u64;
@@ -649,4 +630,471 @@ impl Engine {
     pub fn task(&self, id: &str) -> Option<TaskRecord> {
         self.tasks.lock().unwrap().get(id).cloned()
     }
+}
+
+/// Where typing would go right now.
+#[derive(Debug, Clone, Default)]
+pub struct Place {
+    /// The page address, when a field in SeaDive's browser has the focus.
+    pub url: Option<String>,
+    pub in_browser: bool,
+    /// The focused window's title otherwise.
+    pub window: Option<String>,
+}
+
+impl Place {
+    pub fn describe(&self) -> String {
+        match (&self.url, &self.window) {
+            (Some(u), _) => vault::host_of(u).unwrap_or_else(|| u.clone()),
+            (None, Some(w)) => format!("the window {w:?}"),
+            _ => "the focused field".into(),
+        }
+    }
+}
+
+impl Engine {
+    /// Finds out where typed text would land: a field in SeaDive's own browser
+    /// (exact address) or the focused desktop window (its title).
+    pub async fn place(&self) -> Place {
+        {
+            let mut g = self.browser.lock().await;
+            if let Some(b) = g.as_mut() {
+                if let Ok(f) = b.focus().await {
+                    if f.editable && (b.is_headless() || f.focused) {
+                        return Place { url: Some(f.url), in_browser: true, window: None };
+                    }
+                }
+            }
+        }
+        let window = self.desk.run(|d| Ok(d.window_title())).await.ok().flatten();
+        Place { url: None, in_browser: false, window }
+    }
+
+    async fn fill(&self, place: &Place, text: Zeroizing<String>, enter: bool) -> Result<()> {
+        if place.in_browser {
+            let mut g = self.browser.lock().await;
+            let b = g.as_mut().ok_or_else(|| anyhow!("the browser closed"))?;
+            return b.insert_focused(&text, enter).await;
+        }
+        self.desk
+            .input(move |d| {
+                d.type_text(&text)?;
+                if enter {
+                    d.chord(&["enter".to_string()])?;
+                }
+                Ok(())
+            })
+            .await
+    }
+
+    /// Whether the vault exists and is open, without asking anyone.
+    pub async fn vault_is_open(&self) -> bool {
+        self.vault.lock().await.as_mut().is_some_and(|v| v.is_unlocked())
+    }
+
+    /// Opens the vault if there is one, proving it is you the hands-free way
+    /// first (Windows Hello, fingerprint, your face or voice check), then by
+    /// passphrase, which the web app takes typed or spoken.
+    pub async fn vault_ready(&self, cfg: &Config) -> Result<bool> {
+        let path = cfg.vault_path();
+        if !Vault::exists(&path) {
+            return Ok(false);
+        }
+        let mut g = self.vault.lock().await;
+        if g.is_none() {
+            *g = Some(Vault::load(&path)?);
+        }
+        let v = g.as_mut().unwrap();
+        if v.is_unlocked() {
+            return Ok(true);
+        }
+        let device = v.has_device_unlock();
+        let _pause = self.guard.suspend();
+        for method in &cfg.vault_unlock {
+            if method == "passphrase" {
+                let mut ask = "SeaDive vault passphrase (say it or type it)".to_string();
+                for _ in 0..3 {
+                    let Some(p) = self.prompts.secret(&ask).await else { break };
+                    if v.unlock_with_passphrase(p.expose(), cfg.vault_unlock_minutes).is_ok() {
+                        tracing::info!("vault opened with the passphrase");
+                        return Ok(true);
+                    }
+                    ask = "vault passphrase again: the last one did not open it".into();
+                }
+                continue;
+            }
+            if !device {
+                continue;
+            }
+            match unlock::check(method, cfg).await {
+                Verdict::Yes => {
+                    v.unlock_with_device(cfg.vault_unlock_minutes)?;
+                    tracing::info!("vault opened by {method}");
+                    return Ok(true);
+                }
+                Verdict::No(why) => tracing::warn!("vault check {method}: {why}"),
+                Verdict::Unavailable(why) => tracing::debug!("vault check {method} unavailable: {why}"),
+            }
+        }
+        Ok(false)
+    }
+
+    /// Names of saved entries, for the model. Never values.
+    pub async fn vault_hint(&self) -> String {
+        let mut g = self.vault.lock().await;
+        let Some(v) = g.as_mut() else {
+            return if Vault::exists(&self.cfg().vault_path()) {
+                "\nVAULT: saved sign-ins exist; type_secret / type_otp use them.".into()
+            } else {
+                String::new()
+            };
+        };
+        match v.list() {
+            Ok(list) if !list.is_empty() => {
+                let names: Vec<String> = list
+                    .iter()
+                    .take(60)
+                    .map(|e| {
+                        let kind = match e.kind {
+                            Kind::Totp => "authenticator",
+                            Kind::Pin => "PIN",
+                            Kind::Password => "password",
+                            Kind::Text => "secret",
+                        };
+                        format!("{} ({kind}{})", e.name, e.sites.first().map(|s| format!(", {s}")).unwrap_or_default())
+                    })
+                    .collect();
+                format!("\nVAULT has: {}", names.join("; "))
+            }
+            Ok(_) => "\nVAULT: open and empty.".into(),
+            Err(_) => "\nVAULT: locked; type_secret opens it.".into(),
+        }
+    }
+
+    /// Picks the saved entry for `label` that may go to `place`.
+    /// `Ok(None)`: nothing saved (the person is asked instead). `Err`: refused.
+    async fn vault_pick(
+        &self,
+        cfg: &Config,
+        label: &str,
+        kinds: &[Kind],
+        place: &Place,
+    ) -> Result<Option<Entry>, String> {
+        if !self.vault_ready(cfg).await.map_err(|e| e.to_string())? {
+            return Ok(None);
+        }
+        let entry = {
+            let mut g = self.vault.lock().await;
+            let v = g.as_mut().ok_or("the vault closed")?;
+            let mut found = None;
+            for k in kinds {
+                if let Some(e) = v.find(label, Some(*k)).map_err(|e| e.to_string())? {
+                    found = Some(e);
+                    break;
+                }
+            }
+            if found.is_none() {
+                found = v
+                    .for_place(place.url.as_deref(), place.window.as_deref(), None)
+                    .map_err(|e| e.to_string())?
+                    .into_iter()
+                    .find(|e| kinds.contains(&e.kind));
+            }
+            found
+        };
+        let Some(mut e) = entry else { return Ok(None) };
+        match vault::binding(&e, place.url.as_deref(), place.window.as_deref()) {
+            Binding::Match => {
+                if !cfg.vault_auto_fill {
+                    let _pause = self.guard.suspend();
+                    if !self.prompts.confirm(&format!("Type your saved {} into {}?", e.name, place.describe())).await {
+                        return Err("the user did not allow it".into());
+                    }
+                }
+                Ok(Some(e))
+            }
+            Binding::Mismatch(why) => Err(format!("did not type the saved {:?}: {why}", e.name)),
+            Binding::Unbound => {
+                if place.url.is_none() && place.window.is_none() {
+                    return Err("cannot tell where the focused field is, so the saved value stays in the vault".into());
+                }
+                if cfg.vault_ask_unbound {
+                    let _pause = self.guard.suspend();
+                    let q = format!(
+                        "Type your saved {} into {}? It is not tied to a site yet: yes ties it to this one.",
+                        e.name,
+                        place.describe()
+                    );
+                    if !self.prompts.confirm(&q).await {
+                        return Err("the user did not allow it".into());
+                    }
+                }
+                bind_here(&mut e, place);
+                if let Some(v) = self.vault.lock().await.as_mut() {
+                    v.upsert(e.clone()).map_err(|x| x.to_string())?;
+                }
+                Ok(Some(e))
+            }
+        }
+    }
+
+    async fn execute_vault(&self, cmd: &Cmd, cfg: &Config, focused_label: Option<&str>) -> ActOutcome {
+        let line = cmd.to_string();
+        let t0 = Instant::now();
+        let mk = |status, message: String| ActOutcome {
+            line: line.clone(),
+            status,
+            message,
+            risk: Risk::Safe,
+            change: 0.0,
+            exec_ms: t0.elapsed().as_millis() as u64,
+            settle_ms: 0,
+            output: None,
+        };
+        match cfg.mode {
+            Mode::DryRun => return mk(Status::Skipped, format!("dry run: would {line}")),
+            Mode::Guide => return mk(Status::Skipped, format!("guide mode: would {line}")),
+            Mode::Drive => {}
+        }
+        let place = self.place().await;
+        let field = focused_label.map(|f| format!(" ({f})")).unwrap_or_default();
+        let typed = |r: Result<()>, what: String| match r {
+            Ok(()) => mk(Status::Done, what),
+            Err(e) => mk(Status::Failed, e.to_string()),
+        };
+        match cmd {
+            Cmd::TypeSecret { label, enter } => {
+                match self.vault_pick(cfg, label, &[Kind::Password, Kind::Pin, Kind::Text], &place).await {
+                    Err(why) => return mk(Status::Denied, why),
+                    Ok(Some(e)) => {
+                        let r = self.fill(&place, Zeroizing::new(e.secret.clone()), *enter).await;
+                        return typed(r, format!("typed the saved {} into {}{field}", e.name, place.describe()));
+                    }
+                    Ok(None) => {}
+                }
+                // Nothing saved: the person types it, and may keep it for next time.
+                let secret = {
+                    let _pause = self.guard.suspend();
+                    self.prompts.secret(&format!("{label} for {}{field}", place.describe())).await
+                };
+                let Some(sec) = secret else {
+                    return mk(Status::Denied, format!("the user did not give the {label}"));
+                };
+                let value = Zeroizing::new(sec.expose().to_string());
+                let r = self.fill(&place, value.clone(), *enter).await;
+                if r.is_ok() && self.vault_is_open().await && (place.url.is_some() || place.window.is_some()) {
+                    let _pause = self.guard.suspend();
+                    let q =
+                        format!("Save this {label} in your vault for {}, so next time needs no one?", place.describe());
+                    if self.prompts.confirm(&q).await {
+                        let kind = if label.to_lowercase().contains("pin") { Kind::Pin } else { Kind::Password };
+                        let mut e = Entry {
+                            name: vault_name(label, &place),
+                            kind,
+                            secret: value.to_string(),
+                            username: None,
+                            sites: vec![],
+                            apps: vec![],
+                        };
+                        bind_here(&mut e, &place);
+                        if let Some(v) = self.vault.lock().await.as_mut() {
+                            let _ = v.upsert(e);
+                        }
+                    }
+                }
+                typed(r, format!("the user's {label} was typed into {}", place.describe()))
+            }
+            Cmd::TypeOtp { name, enter } => {
+                let lname = name.to_lowercase();
+                let code = if matches!(lname.as_str(), "sms" | "phone" | "text" | "message" | "email") {
+                    match self.phone_code(cfg).await {
+                        Ok(c) => Some((c, "the code sent to your phone".to_string())),
+                        Err(e) => {
+                            tracing::info!("no code from the phone: {e}");
+                            None
+                        }
+                    }
+                } else {
+                    match self.vault_pick(cfg, name, &[Kind::Totp], &place).await {
+                        Err(why) => return mk(Status::Denied, why),
+                        Ok(Some(e)) => match vault::parse_totp(&e.secret).and_then(|s| vault::totp_now(&s)) {
+                            Ok((c, _)) => Some((c, format!("the {} authenticator code", e.name))),
+                            Err(err) => {
+                                return mk(Status::Failed, format!("the saved key for {} is unusable: {err}", e.name))
+                            }
+                        },
+                        Ok(None) => None,
+                    }
+                };
+                let (code, what) = match code {
+                    Some(c) => c,
+                    None => {
+                        let _pause = self.guard.suspend();
+                        match self.prompts.secret(&format!("one-time code for {} ({name})", place.describe())).await {
+                            Some(s) => (s.expose().to_string(), "the code the user gave".to_string()),
+                            None => return mk(Status::Denied, format!("no one-time code for {name}")),
+                        }
+                    }
+                };
+                let r = self.fill(&place, Zeroizing::new(code), *enter).await;
+                typed(r, format!("typed {what} into {}{field}", place.describe()))
+            }
+            Cmd::NewPassword { name, enter } => {
+                match self.vault_ready(cfg).await {
+                    Ok(true) => {}
+                    Ok(false) if !Vault::exists(&cfg.vault_path()) => {
+                        return mk(
+                            Status::Failed,
+                            "there is no vault yet: the user runs `seadive vault init` once".into(),
+                        )
+                    }
+                    _ => return mk(Status::Denied, "the vault stayed locked".into()),
+                }
+                if place.url.is_none() && place.window.is_none() {
+                    return mk(
+                        Status::Failed,
+                        "click the password field first, so SeaDive knows which site it is for".into(),
+                    );
+                }
+                let password = vault::generate_password(20);
+                let mut e = Entry {
+                    name: name.clone(),
+                    kind: Kind::Password,
+                    secret: password.clone(),
+                    username: None,
+                    sites: vec![],
+                    apps: vec![],
+                };
+                bind_here(&mut e, &place);
+                {
+                    let mut g = self.vault.lock().await;
+                    let v = g.as_mut().unwrap();
+                    // Keep the old one until the site has taken the new one.
+                    if let Ok(Some(mut old)) = v.find(name, Some(Kind::Password)) {
+                        if old.name.eq_ignore_ascii_case(name) {
+                            old.name = format!("{name} (previous)");
+                            let _ = v.upsert(old);
+                        }
+                    }
+                    if let Err(err) = v.upsert(e) {
+                        return mk(Status::Failed, format!("could not save the new password: {err}"));
+                    }
+                }
+                let r = self.fill(&place, Zeroizing::new(password), *enter).await;
+                typed(r, format!("made a new password for {name}, saved it for {} and typed it", place.describe()))
+            }
+            Cmd::SaveTotp { name, key } => {
+                let spec = match vault::parse_totp(key) {
+                    Ok(s) => s,
+                    Err(e) => return mk(Status::Failed, e.to_string()),
+                };
+                match self.vault_ready(cfg).await {
+                    Ok(true) => {}
+                    Ok(false) if !Vault::exists(&cfg.vault_path()) => {
+                        return mk(
+                            Status::Failed,
+                            "there is no vault yet: the user runs `seadive vault init` once".into(),
+                        )
+                    }
+                    _ => return mk(Status::Denied, "the vault stayed locked".into()),
+                }
+                let mut e = Entry {
+                    name: name.clone(),
+                    kind: Kind::Totp,
+                    secret: key.trim().to_string(),
+                    username: None,
+                    sites: vec![],
+                    apps: vec![],
+                };
+                // Bound to the page that showed the key, when it was SeaDive's browser.
+                let page = { self.browser.lock().await.as_mut().map(|_| ()) };
+                if page.is_some() {
+                    if let Some(url) = self.page_url().await {
+                        if let Some(h) = vault::host_of(&url) {
+                            e.sites.push(h);
+                        }
+                    }
+                }
+                if e.sites.is_empty() {
+                    bind_here(&mut e, &place);
+                }
+                let r = self.vault.lock().await.as_mut().unwrap().upsert(e);
+                match r {
+                    Ok(()) => mk(
+                        Status::Done,
+                        format!(
+                            "saved the {} authenticator ({} digits); type_otp \"{name}\" types its codes",
+                            name, spec.digits
+                        ),
+                    ),
+                    Err(err) => mk(Status::Failed, err.to_string()),
+                }
+            }
+            _ => mk(Status::Failed, "not a vault command".into()),
+        }
+    }
+
+    async fn page_url(&self) -> Option<String> {
+        let mut g = self.browser.lock().await;
+        g.as_mut()?.focus().await.ok().map(|f| f.url)
+    }
+
+    /// The newest one-time code on the phone: waits up to a minute for one
+    /// to arrive, preferring a code that was not there when it started.
+    async fn phone_code(&self, cfg: &Config) -> Result<String> {
+        let serial = cfg.device.strip_prefix("android:").map(String::from);
+        let read = move |s: Option<String>| async move {
+            tokio::task::spawn_blocking(move || crate::android::phone_texts(s.as_deref()))
+                .await
+                .map_err(|e| anyhow!("{e}"))?
+        };
+        let codes =
+            |texts: Vec<String>| -> Vec<String> { texts.iter().filter_map(|t| vault::code_in_text(t)).collect() };
+        let first = codes(read(serial.clone()).await?);
+        let t = Instant::now();
+        while t.elapsed() < Duration::from_secs(60) {
+            if matches!(self.guard.check(), Some(Interrupt::Stop)) {
+                bail!("stopped");
+            }
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            let now = codes(read(serial.clone()).await?);
+            if let Some(c) = now.iter().find(|c| !first.contains(c)) {
+                return Ok(c.clone());
+            }
+            if t.elapsed() > Duration::from_secs(8) {
+                if let Some(c) = first.first() {
+                    return Ok(c.clone());
+                }
+            }
+        }
+        bail!("no code arrived on the phone within a minute")
+    }
+}
+
+/// Ties an entry to the site of the focused page, or the focused app.
+fn bind_here(e: &mut Entry, place: &Place) {
+    if let Some(h) = place.url.as_deref().and_then(vault::host_of) {
+        if !e.sites.contains(&h) {
+            e.sites.push(h);
+        }
+    } else if let Some(w) = &place.window {
+        // The app name is the last part of most titles: "Inbox - Outlook".
+        let app = w.rsplit(['-', '\u{2014}', '|']).next().unwrap_or(w).trim().to_string();
+        if !app.is_empty() && !e.apps.contains(&app) {
+            e.apps.push(app);
+        }
+    }
+}
+
+fn vault_name(label: &str, place: &Place) -> String {
+    let words: Vec<&str> = label
+        .split_whitespace()
+        .filter(|w| {
+            !matches!(w.to_lowercase().as_str(), "password" | "pin" | "passcode" | "the" | "my" | "your" | "for")
+        })
+        .collect();
+    if !words.is_empty() {
+        return words.join(" ").to_lowercase();
+    }
+    place.url.as_deref().and_then(vault::host_of).unwrap_or_else(|| place.describe())
 }

@@ -118,6 +118,11 @@ enum Command {
         #[arg(long)]
         dir: Option<PathBuf>,
     },
+    /// Your encrypted vault of passwords, PINs and authenticator keys.
+    Vault {
+        #[command(subcommand)]
+        action: VaultCmd,
+    },
     /// Watch the agent solve a task in the built-in simulated app, no model needed.
     Demo,
     /// Print the config path, or write a starter config with `--init`.
@@ -125,6 +130,208 @@ enum Command {
         #[arg(long)]
         init: bool,
     },
+}
+
+#[derive(Subcommand)]
+enum VaultCmd {
+    /// Create the vault. Device unlock (Windows Hello, fingerprint, your face or
+    /// voice check) is on unless you pass --passphrase-only.
+    Init {
+        #[arg(long)]
+        passphrase_only: bool,
+    },
+    /// Save a password, PIN or other secret. The value is asked for hidden.
+    Add {
+        name: String,
+        /// password, pin or text.
+        #[arg(long, default_value = "password")]
+        kind: String,
+        /// Site it belongs to, e.g. github.com. Repeat for more.
+        #[arg(long)]
+        site: Vec<String>,
+        /// Word in the window title of the app it belongs to. Repeat for more.
+        #[arg(long)]
+        app: Vec<String>,
+        #[arg(long)]
+        user: Option<String>,
+        /// Make a strong random password of this length instead of asking.
+        #[arg(long)]
+        generate: Option<usize>,
+    },
+    /// Save an authenticator key (the text under the QR code, or an otpauth:// link).
+    Totp {
+        name: String,
+        /// Leave out to type it hidden.
+        key: Option<String>,
+        #[arg(long)]
+        site: Vec<String>,
+    },
+    /// Print the current authenticator code for an entry.
+    Code {
+        name: String,
+    },
+    /// List entry names (never values).
+    List,
+    Remove {
+        name: String,
+    },
+    /// Run your unlock methods in order and say which one opened the vault.
+    Test,
+    /// Change the master passphrase.
+    Passphrase,
+    /// Turn device unlock on or off.
+    DeviceUnlock {
+        state: String,
+    },
+}
+
+fn ask_hidden(prompt: &str) -> Result<String> {
+    if std::io::stdin().is_terminal() {
+        Ok(rpassword::prompt_password(prompt)?)
+    } else {
+        let mut s = String::new();
+        std::io::stdin().read_line(&mut s)?;
+        Ok(s.trim_end_matches(['\r', '\n']).to_string())
+    }
+}
+
+fn open_vault_cli(cfg: &Config) -> Result<seadive::vault::Vault> {
+    let mut v = seadive::vault::Vault::load(&cfg.vault_path()).context("no vault yet: run `seadive vault init`")?;
+    v.unlock_with_passphrase(&ask_hidden("Vault passphrase: ")?, 0)?;
+    Ok(v)
+}
+
+async fn vault_cmd(cfg: Config, action: VaultCmd) -> Result<()> {
+    use seadive::vault::{self, Entry, Kind, Vault};
+    match action {
+        VaultCmd::Init { passphrase_only } => {
+            let path = cfg.vault_path();
+            eprintln!("A passphrase of a few words is easy to say out loud, e.g. \"blue river morning tea\".");
+            let p = ask_hidden("New vault passphrase: ")?;
+            if ask_hidden("Again: ")? != p {
+                bail!("the two passphrases differ");
+            }
+            Vault::create(&path, &p, !passphrase_only)?;
+            println!("Vault created at {}", path.display());
+            if !passphrase_only {
+                println!(
+                    "Device unlock is on: SeaDive tries {} before asking for the passphrase.",
+                    cfg.vault_unlock.join(", ")
+                );
+            }
+            println!(
+                "Next: seadive vault add github --site github.com   |   seadive vault totp github --site github.com"
+            );
+        }
+        VaultCmd::Add { name, kind, site, app, user, generate } => {
+            let mut v = open_vault_cli(&cfg)?;
+            let kind: Kind = kind.parse()?;
+            let secret = match generate {
+                Some(n) => vault::generate_password(n),
+                None => {
+                    let a = ask_hidden(&format!("Value for {name} (hidden): "))?;
+                    if a.is_empty() {
+                        bail!("nothing typed");
+                    }
+                    a
+                }
+            };
+            let shown = generate.is_some().then(|| secret.clone());
+            v.upsert(Entry { name: name.clone(), kind, secret, username: user, sites: site, apps: app })?;
+            println!("Saved {name}.");
+            if let Some(p) = shown {
+                println!("Generated password (shown once, for setting it on the site yourself): {p}");
+            }
+        }
+        VaultCmd::Totp { name, key, site } => {
+            let key = match key {
+                Some(k) if k != "-" => k,
+                _ => ask_hidden("Authenticator key or otpauth:// link (hidden): ")?,
+            };
+            let spec = vault::parse_totp(&key)?;
+            let mut v = open_vault_cli(&cfg)?;
+            v.upsert(Entry {
+                name: name.clone(),
+                kind: Kind::Totp,
+                secret: key,
+                username: None,
+                sites: site,
+                apps: vec![],
+            })?;
+            let (code, left) = vault::totp_now(&spec)?;
+            println!(
+                "Saved the {name} authenticator. Current code {code} ({left} s left), to finish setup on the site."
+            );
+        }
+        VaultCmd::Code { name } => {
+            let mut v = open_vault_cli(&cfg)?;
+            let e =
+                v.find(&name, Some(Kind::Totp))?.ok_or_else(|| anyhow::anyhow!("no authenticator called {name}"))?;
+            let (code, left) = vault::totp_now(&vault::parse_totp(&e.secret)?)?;
+            println!("{code}  ({left} s left)");
+        }
+        VaultCmd::List => {
+            let mut v = open_vault_cli(&cfg)?;
+            for e in v.list()? {
+                let mut bound: Vec<String> = e.sites.clone();
+                bound.extend(e.apps.iter().map(|a| format!("app:{a}")));
+                println!(
+                    "{:<24} {:<9} {}",
+                    e.name,
+                    format!("{:?}", e.kind).to_lowercase(),
+                    if bound.is_empty() { "(not tied to a site yet)".into() } else { bound.join(", ") }
+                );
+            }
+        }
+        VaultCmd::Remove { name } => {
+            let mut v = open_vault_cli(&cfg)?;
+            println!("{}", if v.remove(&name)? { "Removed." } else { "No entry by that name." });
+        }
+        VaultCmd::Test => {
+            let mut v = Vault::load(&cfg.vault_path()).context("no vault yet: run `seadive vault init`")?;
+            for m in &cfg.vault_unlock {
+                if m == "passphrase" {
+                    match v.unlock_with_passphrase(&ask_hidden("Vault passphrase: ")?, 1) {
+                        Ok(()) => {
+                            println!("passphrase: opened the vault");
+                            return Ok(());
+                        }
+                        Err(e) => println!("passphrase: {e}"),
+                    }
+                    continue;
+                }
+                if !v.has_device_unlock() {
+                    println!("{m}: skipped, device unlock is off");
+                    continue;
+                }
+                match seadive::unlock::check(m, &cfg).await {
+                    seadive::unlock::Verdict::Yes => {
+                        v.unlock_with_device(1)?;
+                        println!("{m}: opened the vault, no hands");
+                        return Ok(());
+                    }
+                    other => println!("{m}: {other:?}"),
+                }
+            }
+            bail!("no method opened the vault");
+        }
+        VaultCmd::Passphrase => {
+            let mut v = open_vault_cli(&cfg)?;
+            let p = ask_hidden("New passphrase: ")?;
+            if ask_hidden("Again: ")? != p {
+                bail!("the two passphrases differ");
+            }
+            v.change_passphrase(&p)?;
+            println!("Passphrase changed.");
+        }
+        VaultCmd::DeviceUnlock { state } => {
+            let mut v = open_vault_cli(&cfg)?;
+            let on = matches!(state.as_str(), "on" | "true" | "yes" | "1");
+            v.set_device_unlock(on)?;
+            println!("Device unlock is {}.", if on { "on" } else { "off" });
+        }
+    }
+    Ok(())
 }
 
 fn start_desk(device: &str) -> Result<DeskHandle> {
@@ -360,6 +567,7 @@ async fn main() -> Result<()> {
         Command::Bench { n, model } => bench(cfg, n, model).await?,
         Command::Connect { client, apply } => connect(&client, apply)?,
         Command::Skill { install, dir } => skill(install.as_deref(), dir.as_deref())?,
+        Command::Vault { action } => vault_cmd(cfg, action).await?,
         Command::Demo => demo(cfg).await?,
         Command::Config { init } => {
             let path = cli.config.unwrap_or_else(Config::default_path);

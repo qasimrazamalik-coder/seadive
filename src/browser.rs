@@ -48,7 +48,7 @@ const READ_JS: &str = r#"(() => {
     return r.width > 1 && r.height > 1 && s.visibility !== 'hidden' && s.display !== 'none'; };
   const sel = 'a[href],button,input:not([type=hidden]),textarea,select,summary,[role=button],[role=link],[role=tab],[role=menuitem],[role=checkbox],[role=option],[role=combobox],[role=searchbox],[contenteditable=""],[contenteditable=true]';
   const els = Array.from(document.querySelectorAll(sel)).filter(vis).slice(0, 160);
-  const name = el => (el.getAttribute('aria-label') || el.innerText || el.value || el.placeholder || el.title || el.name || el.getAttribute('href') || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+  const name = el => (el.getAttribute('aria-label') || el.innerText || (el.type === 'password' ? '' : el.value) || el.placeholder || el.title || el.name || el.getAttribute('href') || '').replace(/\s+/g, ' ').trim().slice(0, 80);
   const controls = els.map((el, i) => {
     el.setAttribute('data-seadive', String(i + 1));
     const tag = el.tagName.toLowerCase();
@@ -65,7 +65,7 @@ const LOCATE_JS: &str = r#"((t) => {
   if (m) el = document.querySelector(`[data-seadive="${m[1]}"]`);
   if (!el && !m) { try { el = document.querySelector(t); } catch (e) {} }
   const norm = s => (s || '').replace(/\s+/g, ' ').trim().toLowerCase();
-  const name = e => norm(e.getAttribute('aria-label') || e.innerText || e.value || e.placeholder || e.title || e.name);
+  const name = e => norm(e.getAttribute('aria-label') || e.innerText || (e.type === 'password' ? '' : e.value) || e.placeholder || e.title || e.name);
   if (!el && !m) {
     const want = norm(t);
     const cands = Array.from(document.querySelectorAll('a,button,input,textarea,select,summary,label,[role],[contenteditable],[onclick]'))
@@ -78,7 +78,7 @@ const LOCATE_JS: &str = r#"((t) => {
   const r = el.getBoundingClientRect();
   const tag = el.tagName.toLowerCase();
   const type = tag === 'input' ? ':' + (el.type || 'text') : '';
-  const label = (el.getAttribute('aria-label') || el.innerText || el.value || el.placeholder || el.name || '').replace(/\s+/g, ' ').trim().slice(0, 60);
+  const label = (el.getAttribute('aria-label') || el.innerText || (el.type === 'password' ? '' : el.value) || el.placeholder || el.name || '').replace(/\s+/g, ' ').trim().slice(0, 60);
   return JSON.stringify({ ok: true, desc: `${tag}${type} "${label}"`, x: r.left + r.width / 2, y: r.top + r.height / 2 });
 })"#;
 
@@ -340,6 +340,39 @@ impl Browser {
         Ok(format!("typed into {}{}", at.desc, if enter { " and pressed Enter" } else { "" }))
     }
 
+    /// The page address and whether a text field has the focus there.
+    pub async fn focus(&mut self) -> Result<PageFocus> {
+        let v = self
+            .eval(
+                "(() => { const e = document.activeElement; const t = e && (e.tagName || '').toLowerCase(); \
+                 const editable = !!e && (t === 'textarea' || e.isContentEditable || (t === 'input' && !['button','submit','checkbox','radio','file','hidden','image','reset','range','color'].includes((e.type||'').toLowerCase()))); \
+                 return { url: location.href, editable, password: !!e && (e.type||'').toLowerCase() === 'password', focused: document.hasFocus() }; })()",
+            )
+            .await?;
+        Ok(PageFocus {
+            url: v["url"].as_str().unwrap_or("").to_string(),
+            editable: v["editable"].as_bool().unwrap_or(false),
+            password: v["password"].as_bool().unwrap_or(false),
+            focused: v["focused"].as_bool().unwrap_or(false),
+        })
+    }
+
+    /// Types into the focused field of the page. Used for saved values, which
+    /// then reach exactly the page whose address was checked.
+    pub async fn insert_focused(&mut self, text: &str, enter: bool) -> Result<()> {
+        self.call("Input.insertText", json!({"text": text})).await?;
+        if enter {
+            self.press_enter().await?;
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            self.wait_loaded().await;
+        }
+        Ok(())
+    }
+
+    pub fn is_headless(&self) -> bool {
+        self.headless
+    }
+
     pub async fn back(&mut self) -> Result<String> {
         self.eval("history.back()").await?;
         tokio::time::sleep(Duration::from_millis(200)).await;
@@ -362,6 +395,14 @@ impl Drop for Browser {
 }
 
 /// Finds Chrome, Edge, Brave or Chromium.
+#[derive(Debug, Clone)]
+pub struct PageFocus {
+    pub url: String,
+    pub editable: bool,
+    pub password: bool,
+    pub focused: bool,
+}
+
 pub fn find_browser() -> Option<String> {
     #[cfg(target_os = "windows")]
     {

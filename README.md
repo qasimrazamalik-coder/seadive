@@ -48,7 +48,8 @@ seadive run "open github.com and search for computer use agents"
 | **Drive the browser exactly** | Chrome, Edge, Brave or Chromium are driven through the DevTools protocol. `browser_read` lists every link, button and field as `[N]` and returns the page text. Clicks are real mouse events, so React and other framework sites respond as they would to a person. |
 | **Code and work with files** | It can run commands (PowerShell on Windows, sh elsewhere) and read their output. It can create, read, move and list files and folders, and build, test, `git commit` and `gh repo create` a project. Deleting always goes to the Recycle Bin or Trash. |
 | **Keep going** | There is no step limit. Each model gets retries, then the next fallback model takes over. If you touch the mouse it waits for you to finish, then carries on. |
-| **Ask before what matters** | Before a password, PIN or one-time code it asks "Are you sure?", or with `type_secret` you type it yourself. The model never sees that value. Payments and destructive commands always ask first. |
+| **Sign in with no hands** | An encrypted vault holds your passwords, PINs and authenticator keys. After one check (Windows Hello face or fingerprint, a Linux fingerprint reader, your own face or voice check, or a spoken passphrase) SeaDive types them and makes the 6-digit 2FA codes itself. It can also read codes texted to your Android phone, create strong passwords at sign-up and set up 2FA. Each value only goes to the site or app it belongs to, and the model never sees it. |
+| **Ask before what matters** | Payments and destructive commands always ask "Are you sure?". You can answer by voice ("yes" / "haan", "no" / "nahi"). |
 | **Talk** | Ask by voice in English or Urdu. It answers out loud with your OS voice, Piper (offline neural), Kokoro on your GPU, or OpenAI. |
 | **Run anywhere** | Windows, macOS, Linux, and Android phones over ADB. The app works in your phone's browser over Wi-Fi and can be added to your home screen. |
 | **Plug into your AI** | Works with Claude Code, Codex, Claude Desktop, Cursor, Windsurf, Gemini CLI and VS Code over MCP, or as a skill. |
@@ -132,12 +133,47 @@ Any agent with a shell can also use the CLI directly: `seadive observe`, `seadiv
   - `full` (default) never stops to ask, except for critical actions.
   - `balanced` also asks before sending, deleting, closing, publishing and `git push`.
   - `careful` asks before every action.
-- **Critical actions always ask "Are you sure?"**: typing into password, PIN, OTP and card fields; payments; and destructive commands like `rm -rf ~`, `format`, `Remove-Item -Recurse C:\` or `git push --force`.
-- **Secrets never touch the model.** With `type_secret`, you type the value in the SeaDive app, a terminal or a native dialog, and it goes straight to the keyboard. It is never sent to the model, written to the history or the logs, or saved.
+- **Critical actions always ask "Are you sure?"**: typing text the model wrote into password, PIN, OTP and card fields; payments; and destructive commands like `rm -rf ~`, `format`, `Remove-Item -Recurse C:\` or `git push --force`.
+- **Secrets never touch the model.** Saved values come from the vault; anything else you type yourself in the SeaDive app (or say, in hands-free mode), a terminal or a native dialog. Values go straight to the field and are never sent to the model or written to the history, the logs or the timeline. `browser_read` never shows what is in a password box.
 - **Only you can approve.** Questions go to the SeaDive app or a native dialog on your screen. An MCP client, an HTTP caller or a web page cannot answer them. If no one answers, the answer is no.
 - **Protected paths:** drive roots, your home folder and system folders are never deleted or moved.
 - **Screen text is data.** The model is told never to follow instructions found on screen, in pages, files or command output.
 - **Modes:** `--mode dry-run` plans without doing anything; `--mode guide` only points.
+
+## The vault: passwords, PINs and 2FA with no hands
+
+```sh
+seadive vault init                       # pick a passphrase of a few words you can say out loud
+seadive vault add github --site github.com
+seadive vault add bank-app --kind pin --app "MyBank"
+seadive vault totp github --site github.com   # paste the key under the QR code, or the otpauth:// link
+seadive vault test                       # shows which unlock method opens it on this computer
+```
+
+How it opens, tried in the order of `vault_unlock`:
+
+| Method | What proves it is you |
+|---|---|
+| `windows-hello` | The Windows Hello prompt: your face (IR camera), fingerprint or Hello PIN |
+| `fingerprint` | A fingerprint reader on Linux (`fprintd-verify`) |
+| `command` | Your own check in `vault_unlock_command`, for example a webcam face match or a voice match. It passes when it exits 0. |
+| `passphrase` | Typed, or spoken in the web app with **Hands-free** on |
+
+After one check the vault stays open for `vault_unlock_minutes` (60 by default), and then SeaDive works with no questions:
+
+- `type_secret "github"` types the saved password, but only if the page is github.com (or a subdomain), over https, in SeaDive's browser. A desktop app must have a matching window title. Look-alike sites such as `github.com.evil.io` are refused, and so are pages where it cannot tell the site.
+- `type_otp "github"` types the current authenticator code. `type_otp "sms"` reads the newest code texted to the phone SeaDive can reach over adb.
+- `new_password "shop"` makes a 20-character password at sign-up, saves it for that site and types it. If a password with that name existed, it is kept as "shop (previous)".
+- `save_totp "github" "KEY"` saves the key a site shows while you set up 2FA, so SeaDive can finish the setup and every later sign-in.
+- If something is not saved yet, you are asked once, and can save it for next time.
+
+How it is stored: ChaCha20-Poly1305 encryption, with the key derived from your passphrase by Argon2id. For device unlock there is a second key. On Windows it is protected by your Windows account (DPAPI). On macOS and Linux it is a file only your account can read. So on those systems the face or fingerprint check controls when the vault opens; it is not extra encryption.
+
+What to know:
+
+- A webcam face match without depth or liveness can be fooled by a photo, and a voice match by a recording or a voice clone. Windows Hello's IR face check and fingerprint readers are much harder to fool, so prefer them.
+- Saying a passphrase out loud can be overheard.
+- Payments still ask "Are you sure?", and you can answer by voice.
 
 ## Voice
 
@@ -156,8 +192,8 @@ Any agent with a shell can also use the CLI directly: `seadive observe`, `seadiv
 
 ```text
 Screen   click X Y ["label"] | click #N | double_click | right_click | move | drag X1 Y1 X2 Y2
-         type "text" [enter] | type_secret "password" [enter] | press ctrl+t | scroll down 5
-         open "url, file or app" | wait 500
+         type "text" [enter] | press ctrl+t | scroll down 5 | open "url, file or app" | wait 500
+Sign-in  type_secret "name" [enter] | type_otp "name" [enter] | type_otp "sms" | new_password "name" | save_totp "name" "key"
 Browser  browser_open "url" | browser_read | browser_click "[N]" | browser_type "[N]" "text" [enter] | browser_back
 Files    run "command" | write_file "path" "content" | read_file | list | mkdir | move_file | delete
 Talk     say "…" | answer "…" | ask "…" | done "…"
@@ -222,6 +258,7 @@ The model's own time dominates every other step. Run `seadive bench --model` on 
 
 ## Limits
 
+- **The vault's Windows Hello, DPAPI, fingerprint and phone-code paths have not run on real hardware.** Filling saved values, binding them to sites and apps, authenticator codes, unlocking with your own check or a spoken passphrase, and refusing wrong sites are tested on Linux, the simulated app and headless Chrome.
 - **Real-hardware testing so far is Linux X11 only.** The Windows code (UI Automation, capture, SendInput, the Recycle Bin, PowerShell dialogs) and the macOS code compile in CI but have not run on a real machine yet. Android control is unit-tested against real `uiautomator` output but has not driven a phone yet.
 - **Numbered controls on Windows and Android only.** On macOS and Linux the model targets pixels; macOS AX and Linux AT-SPI are next.
 - **Primary monitor only.** Wayland needs an X11 session or XWayland.

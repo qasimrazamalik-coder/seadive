@@ -190,7 +190,8 @@ pub async fn run(
             encode_ms: obs.encode_ms,
             ..Default::default()
         };
-        let system = prompts::system(&cfg, obs.model_w, obs.model_h, !obs.elements.is_empty());
+        let mut system = prompts::system(&cfg, obs.model_w, obs.model_h, !obs.elements.is_empty());
+        system.push_str(&engine.vault_hint().await);
         let user = prompts::step(task, &history, &obs.elements, step, limit, obs.scale, obs.origin);
         emit(
             tx,

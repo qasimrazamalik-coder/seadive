@@ -31,7 +31,9 @@ seadive run "open notepad and write a haiku about the sea"   # SeaDive plans wit
 ```text
 Screen   click X Y ["label"] | click #N | double_click X Y | right_click #N | move X Y
          drag X1 Y1 X2 Y2 | type "text" [enter] | press ctrl+t | scroll down 5 [at X Y]
-         open "url, file or app" | wait 500 | type_secret "password" [enter]
+         open "url, file or app" | wait 500
+Sign-in  type_secret "name" [enter] | type_otp "name" [enter] | type_otp "sms" [enter]
+         new_password "name" [enter] | save_totp "name" "key shown on the 2FA setup page"
 Browser  browser_open "url" | browser_read | browser_click "[N] or visible text"
          browser_type "[N]" "text" [enter] | browser_back
 Files    run "command" | write_file "path" "content" | read_file "path" | list "path"
@@ -44,8 +46,10 @@ which is faster and more exact than pixels: call `browser_read` and use the `[N]
 ## Rules
 
 - Never type a password, PIN or one-time code yourself and never ask the user to paste one
-  into the chat. Write `type_secret "what it is"`: SeaDive asks the user directly and types it.
-  You never see the value.
+  into the chat. Click the field, then write `type_secret "github"` (saved password or PIN),
+  `type_otp "github"` (authenticator code) or `type_otp "sms"` (code texted to their phone).
+  SeaDive takes the value from the user's encrypted vault, only for the site it belongs to,
+  or asks the user directly. You never see the value. At sign-up use `new_password "name"`.
 - Risky and critical actions (sending, deleting, paying, typing into credential fields,
   destructive commands) are confirmed by the person at the computer, not by you. A `Denied`
   result means they said no: do not try another route to the same action.
