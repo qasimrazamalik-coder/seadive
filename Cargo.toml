@@ -1,11 +1,11 @@
 [package]
-name = "shaheen"
-version = "0.1.0"
+name = "seadive"
+version = "0.2.0"
 edition = "2021"
-rust-version = "1.80"
+rust-version = "1.85"
 description = "Fast, local-first, any-model computer-use agent with MCP and HTTP APIs"
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/qasimrazamalik-coder/shaheen"
+repository = "https://github.com/qasimrazamalik-coder/seadive"
 readme = "README.md"
 keywords = ["computer-use", "agent", "mcp", "automation", "llm"]
 categories = ["command-line-utilities", "accessibility"]
@@ -32,6 +32,8 @@ enigo = "0.6"
 device_query = "4"
 fast_image_resize = "5"
 jpeg-encoder = { version = "0.6", features = ["simd"] }
+tokio-tungstenite = "0.30"
+rpassword = "7"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 x11rb = "0.13"

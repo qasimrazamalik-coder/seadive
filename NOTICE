@@ -1,8 +1,8 @@
-Shaheen
+SeaDive
 Copyright (c) 2026 Qasim Raza Malik
 Licensed under MIT OR Apache-2.0.
 
-Shaheen is an independent project with no affiliation with OpenAI or any of
+SeaDive is an independent project with no affiliation with OpenAI or any of
 the projects below. Its code was written from scratch. Its design learned from
 reading these open-source projects, and thanks are due to their authors:
 
@@ -19,5 +19,5 @@ reading these open-source projects, and thanks are due to their authors:
   screen text as untrusted data.
   https://github.com/BOT-HARI-01/opendive
 
-Shaheen depends on many Rust crates, each under its own license; see
+SeaDive depends on many Rust crates, each under its own license; see
 Cargo.lock and `cargo license` for the full list.

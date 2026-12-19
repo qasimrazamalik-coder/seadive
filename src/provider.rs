@@ -13,6 +13,9 @@
 //! | `qwen:<model>` | Alibaba DashScope (international) |
 //! | `deepseek:<model>` | DeepSeek |
 //! | `groq:<model>` | Groq |
+//! | `xai:<model>` | xAI Grok |
+//! | `mistral:<model>` | Mistral |
+//! | `together:<model>` | Together AI |
 //! | `compat:<model>@<base url>` | any OpenAI-compatible server |
 //! | `mock:` | scripted replies, for tests and the demo |
 //!
@@ -115,6 +118,11 @@ impl Provider {
                 (Kind::OpenAiCompat, "https://api.deepseek.com/v1".into(), Some("DEEPSEEK_API_KEY"), rest.into())
             }
             "groq" => (Kind::OpenAiCompat, "https://api.groq.com/openai/v1".into(), Some("GROQ_API_KEY"), rest.into()),
+            "xai" | "grok" => (Kind::OpenAiCompat, "https://api.x.ai/v1".into(), Some("XAI_API_KEY"), rest.into()),
+            "mistral" => (Kind::OpenAiCompat, "https://api.mistral.ai/v1".into(), Some("MISTRAL_API_KEY"), rest.into()),
+            "together" => {
+                (Kind::OpenAiCompat, "https://api.together.xyz/v1".into(), Some("TOGETHER_API_KEY"), rest.into())
+            }
             "anthropic" | "claude" => (
                 Kind::Anthropic,
                 env_url("ANTHROPIC_BASE_URL", "https://api.anthropic.com"),
@@ -125,10 +133,10 @@ impl Provider {
                 let (m, url) = rest.rsplit_once('@').ok_or_else(|| {
                     anyhow!("use compat:<model>@<base url>, e.g. compat:qwen3-vl@http://127.0.0.1:9000/v1")
                 })?;
-                (Kind::OpenAiCompat, url.into(), Some("SHAHEEN_API_KEY"), m.into())
+                (Kind::OpenAiCompat, url.into(), Some("SEADIVE_API_KEY"), m.into())
             }
             "mock" => (Kind::Mock, String::new(), None, rest.into()),
-            v => bail!("unknown vendor {v:?}; see `shaheen doctor` for the list"),
+            v => bail!("unknown vendor {v:?}; see `seadive doctor` for the list"),
         };
         if model.is_empty() && kind != Kind::Mock {
             bail!("no model name in {spec:?}");
@@ -170,7 +178,7 @@ impl Provider {
             Some(k) => match std::env::var(k).ok().filter(|v| !v.is_empty()) {
                 Some(v) => Ok(Some(v)),
                 // Self-hosted compat servers often need no key.
-                None if k == "SHAHEEN_API_KEY" => Ok(None),
+                None if k == "SEADIVE_API_KEY" => Ok(None),
                 None => bail!("set {k} to use {}", self.vendor),
             },
         }
@@ -386,6 +394,22 @@ impl Provider {
             }
         }
     }
+}
+
+/// The planner followed by its fallbacks, with the config's sampling settings.
+pub fn chain(cfg: &crate::config::Config, primary: Option<&str>) -> Result<Vec<Provider>> {
+    let mut specs = vec![primary.unwrap_or(&cfg.planner).to_string()];
+    specs.extend(cfg.fallbacks.iter().filter(|f| Some(f.as_str()) != primary).cloned());
+    specs.dedup();
+    specs
+        .iter()
+        .map(|s| {
+            let mut p = Provider::parse(s, cfg.request_timeout_s)?;
+            p.temperature = cfg.temperature as f32;
+            p.max_tokens = cfg.max_tokens;
+            Ok(p)
+        })
+        .collect()
 }
 
 fn truncate(s: &str, n: usize) -> String {

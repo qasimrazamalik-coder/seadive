@@ -41,18 +41,92 @@ pub enum ScrollDir {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
 pub enum Cmd {
-    Click { target: Target, button: Btn, count: u32, label: Option<String> },
-    Move { target: Target },
-    Drag { from: Target, to: Target },
-    Type { text: String, enter: bool },
-    Press { chord: String },
-    Scroll { dir: ScrollDir, amount: i32, at: Option<Target> },
-    Open { target: String },
-    Wait { ms: u64 },
-    Say { text: String },
-    Answer { text: String },
-    Done { summary: String },
-    Ask { question: String },
+    Click {
+        target: Target,
+        button: Btn,
+        count: u32,
+        label: Option<String>,
+    },
+    Move {
+        target: Target,
+    },
+    Drag {
+        from: Target,
+        to: Target,
+    },
+    Type {
+        text: String,
+        enter: bool,
+    },
+    Press {
+        chord: String,
+    },
+    Scroll {
+        dir: ScrollDir,
+        amount: i32,
+        at: Option<Target>,
+    },
+    Open {
+        target: String,
+    },
+    Wait {
+        ms: u64,
+    },
+    Say {
+        text: String,
+    },
+    Answer {
+        text: String,
+    },
+    Done {
+        summary: String,
+    },
+    Ask {
+        question: String,
+    },
+    /// Ask the person for a password, PIN or code and type it. The model never sees it.
+    TypeSecret {
+        label: String,
+        enter: bool,
+    },
+    /// Run a shell command (PowerShell on Windows, sh elsewhere) and read its output.
+    Shell {
+        command: String,
+    },
+    WriteFile {
+        path: String,
+        content: String,
+    },
+    ReadFile {
+        path: String,
+    },
+    ListDir {
+        path: String,
+    },
+    MakeDir {
+        path: String,
+    },
+    /// Moves to the Recycle Bin / Trash. Never deletes permanently.
+    Delete {
+        path: String,
+    },
+    MoveFile {
+        from: String,
+        to: String,
+    },
+    BrowserOpen {
+        url: String,
+    },
+    BrowserRead,
+    BrowserClick {
+        target: String,
+    },
+    BrowserType {
+        target: String,
+        text: String,
+        enter: bool,
+    },
+    BrowserBack,
 }
 
 impl Cmd {
@@ -67,6 +141,26 @@ impl Cmd {
                 | Cmd::Press { .. }
                 | Cmd::Scroll { .. }
                 | Cmd::Open { .. }
+                | Cmd::TypeSecret { .. }
+        )
+    }
+
+    /// Whether the command works on files, the shell or the browser rather than the screen.
+    pub fn is_tool(&self) -> bool {
+        matches!(
+            self,
+            Cmd::Shell { .. }
+                | Cmd::WriteFile { .. }
+                | Cmd::ReadFile { .. }
+                | Cmd::ListDir { .. }
+                | Cmd::MakeDir { .. }
+                | Cmd::Delete { .. }
+                | Cmd::MoveFile { .. }
+                | Cmd::BrowserOpen { .. }
+                | Cmd::BrowserRead
+                | Cmd::BrowserClick { .. }
+                | Cmd::BrowserType { .. }
+                | Cmd::BrowserBack
         )
     }
 }
@@ -79,6 +173,44 @@ impl fmt::Display for Target {
             Target::Here => write!(f, "here"),
         }
     }
+}
+
+/// Text arguments: \n, \t and \\ are escapes.
+fn unescape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut it = s.chars().peekable();
+    while let Some(c) = it.next() {
+        if c == '\\' {
+            match it.peek().copied() {
+                Some('n') => {
+                    it.next();
+                    out.push('\n');
+                }
+                Some('t') => {
+                    it.next();
+                    out.push('\t');
+                }
+                Some('\\') => {
+                    it.next();
+                    out.push('\\');
+                }
+                _ => out.push('\\'),
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Path arguments: backslashes are literal, a doubled one counts once.
+fn path_arg(s: &str) -> String {
+    s.replace("\\\\", "\\")
+}
+
+/// Quotes without escaping backslashes, for shell commands.
+fn quote_raw(s: &str) -> String {
+    format!("\"{}\"", s.replace('"', "\\\""))
 }
 
 fn quote(s: &str) -> String {
@@ -130,6 +262,31 @@ impl fmt::Display for Cmd {
             Cmd::Answer { text } => write!(f, "answer {}", quote(text)),
             Cmd::Done { summary } => write!(f, "done {}", quote(summary)),
             Cmd::Ask { question } => write!(f, "ask {}", quote(question)),
+            Cmd::TypeSecret { label, enter } => {
+                write!(f, "type_secret {}", quote(label))?;
+                if *enter {
+                    write!(f, " enter")?;
+                }
+                Ok(())
+            }
+            Cmd::Shell { command } => write!(f, "run {}", quote_raw(command)),
+            Cmd::WriteFile { path, content } => write!(f, "write_file {} {}", quote(path), quote(content)),
+            Cmd::ReadFile { path } => write!(f, "read_file {}", quote(path)),
+            Cmd::ListDir { path } => write!(f, "list {}", quote(path)),
+            Cmd::MakeDir { path } => write!(f, "mkdir {}", quote(path)),
+            Cmd::Delete { path } => write!(f, "delete {}", quote(path)),
+            Cmd::MoveFile { from, to } => write!(f, "move_file {} {}", quote(from), quote(to)),
+            Cmd::BrowserOpen { url } => write!(f, "browser_open {}", quote(url)),
+            Cmd::BrowserRead => write!(f, "browser_read"),
+            Cmd::BrowserClick { target } => write!(f, "browser_click {}", quote(target)),
+            Cmd::BrowserType { target, text, enter } => {
+                write!(f, "browser_type {} {}", quote(target), quote(text))?;
+                if *enter {
+                    write!(f, " enter")?;
+                }
+                Ok(())
+            }
+            Cmd::BrowserBack => write!(f, "browser_back"),
         }
     }
 }
@@ -155,11 +312,19 @@ fn tokenize(line: &str) -> Result<Vec<Tok>> {
             let mut closed = false;
             while let Some(c2) = chars.next() {
                 if c2 == '\\' {
-                    match chars.next() {
-                        Some('n') => s.push('\n'),
-                        Some('t') => s.push('\t'),
-                        Some(o) => s.push(o),
-                        None => {}
+                    // Strings stay raw here; only an escaped quote or an escaped
+                    // backslash pair is consumed together. Each argument decides
+                    // later whether \n means a newline (text) or not (paths, shell).
+                    match chars.peek().copied() {
+                        Some(q) if q == close || q == '"' => {
+                            chars.next();
+                            s.push(q);
+                        }
+                        Some('\\') => {
+                            chars.next();
+                            s.push_str("\\\\");
+                        }
+                        _ => s.push('\\'),
                     }
                 } else if c2 == close || (close == '"' && c2 == '\u{201d}') {
                     closed = true;
@@ -221,6 +386,25 @@ impl Args {
             None => bail!("missing text"),
         }
     }
+    fn text_esc(&mut self) -> Result<String> {
+        self.text().map(|t| unescape(&t))
+    }
+    fn path(&mut self) -> Result<String> {
+        self.text().map(|t| path_arg(&t))
+    }
+    fn need_str(&mut self, what: &str) -> Result<String> {
+        self.opt_str().ok_or_else(|| anyhow!("{what} must be in quotes"))
+    }
+    fn enter_flag(&mut self) -> bool {
+        let yes = self
+            .peek_word()
+            .map(|w| matches!(w.to_ascii_lowercase().as_str(), "enter" | "submit" | "return"))
+            .unwrap_or(false);
+        if yes {
+            self.i += 1;
+        }
+        yes
+    }
     fn opt_str(&mut self) -> Option<String> {
         if let Some(Tok::Str(s)) = self.toks.get(self.i).cloned() {
             self.i += 1;
@@ -275,6 +459,18 @@ pub fn parse_line(raw: &str) -> Result<Option<Cmd>> {
         Some((n, rest)) if n.chars().all(|c| c.is_ascii_digit()) => rest,
         _ => line,
     };
+    // Shell commands keep their raw text when not quoted: commas, brackets and
+    // apostrophes are part of the command.
+    if let Some((verb, rest)) = line.split_once(char::is_whitespace) {
+        let v = verb.to_ascii_lowercase();
+        let rest = rest.trim();
+        if matches!(v.as_str(), "run" | "shell" | "exec" | "cmd" | "powershell")
+            && !rest.is_empty()
+            && !rest.starts_with('"')
+        {
+            return Ok(Some(Cmd::Shell { command: rest.to_string() }));
+        }
+    }
     let toks = tokenize(line)?;
     let verb = match toks.first() {
         Some(Tok::Word(w)) => w.to_ascii_lowercase().trim_end_matches(':').to_string(),
@@ -283,7 +479,7 @@ pub fn parse_line(raw: &str) -> Result<Option<Cmd>> {
     let mut a = Args { toks, i: 1 };
     let click = |a: &mut Args, button: Btn, count: u32| -> Result<Cmd> {
         let target = if a.done() { Target::Here } else { a.target()? };
-        let label = a.opt_str();
+        let label = a.opt_str().map(|l| unescape(&l));
         Ok(Cmd::Click { target, button, count, label })
     };
     let cmd = match verb.as_str() {
@@ -302,7 +498,7 @@ pub fn parse_line(raw: &str) -> Result<Option<Cmd>> {
             Cmd::Drag { from, to }
         }
         "type" | "write" => {
-            let text = a.text()?;
+            let text = a.text_esc()?;
             let enter = a
                 .peek_word()
                 .map(|w| matches!(w.to_ascii_lowercase().as_str(), "enter" | "submit" | "return"))
@@ -329,19 +525,47 @@ pub fn parse_line(raw: &str) -> Result<Option<Cmd>> {
             let at = a.opt_target()?;
             Cmd::Scroll { dir, amount, at }
         }
-        "open" | "launch" | "goto" | "go_to" | "navigate" => Cmd::Open { target: a.text()? },
+        "open" | "launch" | "goto" | "go_to" | "navigate" => Cmd::Open { target: a.path()? },
         "wait" | "sleep" => {
             let ms = a.number().unwrap_or(500.0);
             // Accept seconds when the model writes "wait 2".
             let ms = if ms < 30.0 { ms * 1000.0 } else { ms };
             Cmd::Wait { ms: (ms as u64).min(10_000) }
         }
-        "say" | "speak" => Cmd::Say { text: a.text()? },
-        "answer" | "reply" => Cmd::Answer { text: a.text()? },
+        "say" | "speak" => Cmd::Say { text: a.text_esc()? },
+        "answer" | "reply" => Cmd::Answer { text: a.text_esc()? },
         "done" | "finish" | "finished" | "complete" => {
-            Cmd::Done { summary: if a.done() { String::new() } else { a.text()? } }
+            Cmd::Done { summary: if a.done() { String::new() } else { a.text_esc()? } }
         }
-        "ask" | "question" => Cmd::Ask { question: a.text()? },
+        "ask" | "question" => Cmd::Ask { question: a.text_esc()? },
+        "type_secret" | "secret" | "type_password" => {
+            let label = a.opt_str().map(|l| unescape(&l)).unwrap_or_else(|| "password".into());
+            Cmd::TypeSecret { label, enter: a.enter_flag() }
+        }
+        "run" | "shell" | "exec" | "cmd" | "powershell" => Cmd::Shell { command: a.text()? },
+        "write_file" | "create_file" | "save_file" => {
+            let path = path_arg(&a.need_str("path")?);
+            let content = unescape(&a.opt_str().unwrap_or_default());
+            Cmd::WriteFile { path, content }
+        }
+        "read_file" | "cat" => Cmd::ReadFile { path: a.path()? },
+        "list" | "ls" | "dir" | "list_dir" => Cmd::ListDir { path: if a.done() { ".".into() } else { a.path()? } },
+        "mkdir" | "make_dir" | "create_folder" | "new_folder" => Cmd::MakeDir { path: a.path()? },
+        "delete" | "trash" | "delete_file" | "delete_folder" | "remove" => Cmd::Delete { path: a.path()? },
+        "move_file" | "rename" | "mv" => {
+            let from = path_arg(&a.need_str("from")?);
+            let to = path_arg(&a.need_str("to")?);
+            Cmd::MoveFile { from, to }
+        }
+        "browser_open" | "browser_goto" | "browse" => Cmd::BrowserOpen { url: a.path()? },
+        "browser_read" | "read_page" => Cmd::BrowserRead,
+        "browser_click" => Cmd::BrowserClick { target: a.text_esc()? },
+        "browser_type" | "browser_fill" => {
+            let target = unescape(&a.need_str("target")?);
+            let text = unescape(&a.need_str("text")?);
+            Cmd::BrowserType { target, text, enter: a.enter_flag() }
+        }
+        "browser_back" => Cmd::BrowserBack,
         _ => return Ok(None),
     };
     Ok(Some(cmd))
@@ -542,6 +766,57 @@ mod tests {
         assert_eq!(p("- done \"ok\""), Cmd::Done { summary: "ok".into() });
         assert_eq!(p("2. open \"notepad\""), Cmd::Open { target: "notepad".into() });
         assert_eq!(p("click"), Cmd::Click { target: Target::Here, button: Btn::Left, count: 1, label: None });
+    }
+
+    #[test]
+    fn parses_tool_commands() {
+        assert_eq!(p("run \"git status\""), Cmd::Shell { command: "git status".into() });
+        assert_eq!(
+            p("write_file \"src/main.rs\" \"fn main() {}\\n\""),
+            Cmd::WriteFile { path: "src/main.rs".into(), content: "fn main() {}\n".into() }
+        );
+        assert_eq!(p("mkdir \"C:/Users/q/demo\""), Cmd::MakeDir { path: "C:/Users/q/demo".into() });
+        assert_eq!(p("delete \"old\""), Cmd::Delete { path: "old".into() });
+        assert_eq!(p("move_file \"a\" \"b\""), Cmd::MoveFile { from: "a".into(), to: "b".into() });
+        assert_eq!(p("list"), Cmd::ListDir { path: ".".into() });
+        assert_eq!(
+            p("type_secret \"GitHub password\" enter"),
+            Cmd::TypeSecret { label: "GitHub password".into(), enter: true }
+        );
+        assert_eq!(p("browser_open \"https://x.com\""), Cmd::BrowserOpen { url: "https://x.com".into() });
+        assert_eq!(p("browser_read"), Cmd::BrowserRead);
+        assert_eq!(p("browser_click \"[4]\""), Cmd::BrowserClick { target: "[4]".into() });
+        assert_eq!(
+            p("browser_type \"Search\" \"rust\" enter"),
+            Cmd::BrowserType { target: "Search".into(), text: "rust".into(), enter: true }
+        );
+        assert!(parse_line("move_file a b").is_err());
+        assert_eq!(p("run echo it's (a, b)"), Cmd::Shell { command: "echo it's (a, b)".into() });
+        assert_eq!(p("mkdir \"C:\\Users\\q\\new folder\""), Cmd::MakeDir { path: "C:\\Users\\q\\new folder".into() });
+        assert_eq!(
+            p("read_file \"C:\\temp\\new\\notes.txt\""),
+            Cmd::ReadFile { path: "C:\\temp\\new\\notes.txt".into() }
+        );
+        assert_eq!(p("delete \"C:\\\\temp\""), Cmd::Delete { path: "C:\\temp".into() });
+        assert_eq!(
+            p("run \"findstr \\\"a b\\\" C:\\temp\\x.txt\""),
+            Cmd::Shell { command: "findstr \"a b\" C:\\temp\\x.txt".into() }
+        );
+        for c in [
+            Cmd::Shell { command: "dir C:\\temp \"x\"".into() },
+            Cmd::Delete { path: "C:\\new\\t.txt".into() },
+            Cmd::Type { text: "a\\b\nc".into(), enter: false },
+        ] {
+            assert_eq!(p(&c.to_string()), c, "{c}");
+        }
+        for s in [
+            "run \"ls -la\"",
+            "type_secret \"PIN\"",
+            "browser_type \"q\" \"x\" enter",
+            "write_file \"a.txt\" \"hi\\nthere\"",
+        ] {
+            assert_eq!(p(&p(s).to_string()), p(s));
+        }
     }
 
     #[test]

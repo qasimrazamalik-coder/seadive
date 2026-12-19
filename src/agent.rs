@@ -1,8 +1,13 @@
 //! The loop: look, let the model write commands, run each line as soon as it
 //! is complete, check what changed, repeat until the task is done and verified.
+//!
+//! It does not give up on its own: models are retried and then swapped for
+//! the next fallback, there is no step limit unless you set one, and when you
+//! touch the mouse it waits for you to finish and carries on. Only Escape
+//! twice, Ctrl+C, the Stop button or the `stop` tool end a task early.
 
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use tokio::sync::mpsc;
@@ -10,8 +15,9 @@ use tokio::sync::mpsc;
 use crate::command::{self, Cmd};
 use crate::decider::Decider;
 use crate::engine::{ActOutcome, Engine, ObserveOpts, Status};
+use crate::guard::Interrupt;
 use crate::prompts;
-use crate::provider::{Provider, Request};
+use crate::provider::{Provider, Request, Usage};
 use crate::timing::{ActionClocks, StepClocks};
 use crate::voice;
 
@@ -61,9 +67,51 @@ fn emit(tx: &mpsc::UnboundedSender<Event>, e: Event) {
     let _ = tx.send(e);
 }
 
+/// One history line for the model. Tool output rides along, clipped.
+fn history_line(o: &ActOutcome) -> String {
+    let mut s = format!("{} -> {:?}: {}", o.line, o.status, o.message);
+    if let Some(out) = &o.output {
+        s.push('\n');
+        s.push_str(&crate::tools::clip(out, 3500));
+    }
+    s
+}
+
+/// Waits while the person uses the computer. `false` when they stopped the task instead.
+async fn wait_for_idle(engine: &Engine, idle_ms: u64, tx: &mpsc::UnboundedSender<Event>) -> bool {
+    emit(
+        tx,
+        Event::Status {
+            text: format!(
+                "paused while you use the computer; continuing {:.1} s after you stop",
+                idle_ms as f64 / 1000.0
+            ),
+        },
+    );
+    loop {
+        if matches!(engine.guard.check(), Some(Interrupt::Stop)) {
+            return false;
+        }
+        if engine.guard.user_idle_ms() >= idle_ms {
+            engine.guard.clear_takeover();
+            emit(tx, Event::Status { text: "continuing".into() });
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+enum Turn {
+    /// The model's reply ran; carry on.
+    Next,
+    /// Stop the loop with this outcome.
+    End(Outcome),
+}
+
+#[allow(clippy::too_many_arguments)]
 pub async fn run(
     engine: &Arc<Engine>,
-    planner: &Provider,
+    planners: &[Provider],
     decider: Option<&Decider>,
     task: &str,
     opts: RunOpts,
@@ -73,7 +121,8 @@ pub async fn run(
     let t_task = Instant::now();
     let cfg = engine.cfg();
     let speak = opts.speak || cfg.speak || voice::wants_voice(task);
-    let max_steps = opts.max_steps.unwrap_or(cfg.max_steps).max(1);
+    let limit = opts.max_steps.unwrap_or(cfg.max_steps);
+    let max_steps = if limit == 0 { u32::MAX } else { limit };
     engine.guard.begin_task();
     let _scope = TaskScope(engine);
     let mut answers = Vec::new();
@@ -106,17 +155,28 @@ pub async fn run(
             answers,
         );
     }
+    if planners.is_empty() {
+        return finish(State::Failed, "no model configured".into(), 0, answers);
+    }
 
     let mut history: Vec<String> = Vec::new();
     let mut recent: Vec<(String, f32)> = Vec::new();
     let mut empty_turns = 0;
     let mut verify_refusals = 0;
     let mut focused_label: Option<String> = None;
+    let mut current = 0usize;
+    let mut step = 0u32;
 
-    for step in 0..max_steps {
-        if let Some(i) = engine.guard.check() {
-            let st = if matches!(i, crate::guard::Interrupt::Stop) { State::Stopped } else { State::Paused };
-            return finish(st, "interrupted by the user".into(), step, answers);
+    while step < max_steps {
+        match engine.guard.check() {
+            Some(Interrupt::Stop) => return finish(State::Stopped, "stopped by you".into(), step, answers),
+            Some(Interrupt::Takeover) if cfg.resume_after_idle_ms == 0 => {
+                return finish(State::Paused, "interrupted by you".into(), step, answers)
+            }
+            Some(Interrupt::Takeover) if !wait_for_idle(engine, cfg.resume_after_idle_ms, tx).await => {
+                return finish(State::Stopped, "stopped by you".into(), step, answers)
+            }
+            _ => {}
         }
         let obs = match engine.observe(ObserveOpts { elements: true, marks: true }).await {
             Ok(o) => o,
@@ -131,194 +191,316 @@ pub async fn run(
             ..Default::default()
         };
         let system = prompts::system(&cfg, obs.model_w, obs.model_h, !obs.elements.is_empty());
-        let user = prompts::step(task, &history, &obs.elements, step, max_steps, obs.scale, obs.origin);
+        let user = prompts::step(task, &history, &obs.elements, step, limit, obs.scale, obs.origin);
         emit(
             tx,
-            Event::Status { text: format!("step {}: thinking ({} controls on screen)", step + 1, obs.elements.len()) },
+            Event::Status {
+                text: format!(
+                    "step {}: thinking with {} ({} controls on screen)",
+                    step + 1,
+                    planners[current].model,
+                    obs.elements.len()
+                ),
+            },
         );
 
-        let (ctx, mut crx) = mpsc::channel::<String>(512);
-        let p = planner.clone();
-        let jpeg = obs.jpeg.clone();
-        let t_model = Instant::now();
-        let stream =
-            tokio::spawn(
-                async move { p.stream(&Request { system: &system, text: &user, jpeg: Some(&jpeg) }, ctx).await },
-            );
-
-        let mut buf = String::new();
-        let mut in_think = false;
-        let mut ran = 0usize;
-        let mut replan = false;
-        let mut stream_open = true;
-        let mut end: Option<Outcome> = None;
-        let mut first_chunk_ms: Option<u64> = None;
-
-        'turn: loop {
-            // Pull complete lines; the last partial line waits for more text.
-            let mut lines: Vec<String> = Vec::new();
-            if stream_open {
-                match crx.recv().await {
-                    Some(chunk) => {
-                        first_chunk_ms.get_or_insert(t_model.elapsed().as_millis() as u64);
-                        buf.push_str(&chunk);
+        // Try the current model, retry it, then fall back down the list.
+        let mut attempt = 0u32;
+        let turn = loop {
+            let p = &planners[current];
+            let r = one_turn(
+                engine,
+                p,
+                decider,
+                task,
+                &system,
+                &user,
+                &obs,
+                step,
+                speak,
+                &mut TurnState {
+                    history: &mut history,
+                    recent: &mut recent,
+                    answers: &mut answers,
+                    focused_label: &mut focused_label,
+                    verify_refusals: &mut verify_refusals,
+                    clocks: &mut clocks,
+                    tx,
+                },
+            )
+            .await;
+            match r {
+                Ok((turn, ran)) => {
+                    if ran == 0 && matches!(turn, Turn::Next) {
+                        empty_turns += 1;
+                        history.push("your last reply had no valid command; write commands from the list only".into());
+                    } else {
+                        empty_turns = 0;
                     }
-                    None => stream_open = false,
+                    break turn;
                 }
-            }
-            while let Some(pos) = buf.find('\n') {
-                lines.push(buf.drain(..=pos).collect());
-            }
-            if !stream_open && !buf.trim().is_empty() {
-                lines.push(std::mem::take(&mut buf));
-            }
-            for raw in lines {
-                let line = raw.trim();
-                if line.contains("<think>") {
-                    in_think = !line.contains("</think>");
-                    continue;
-                }
-                if in_think {
-                    if line.contains("</think>") {
-                        in_think = false;
-                    }
-                    continue;
-                }
-                let cmd = match command::parse_line(line) {
-                    Ok(Some(c)) => c,
-                    Ok(None) => continue,
-                    Err(e) => {
-                        history.push(format!("could not run `{line}`: {e}"));
+                Err(e) => {
+                    attempt += 1;
+                    if attempt <= cfg.model_retries {
+                        emit(
+                            tx,
+                            Event::Status { text: format!("{}:{} failed ({e}); retry {attempt}", p.vendor, p.model) },
+                        );
+                        tokio::time::sleep(Duration::from_millis(600 * attempt as u64)).await;
                         continue;
                     }
-                };
-                ran += 1;
-                if ran > cfg.max_lines_per_turn {
-                    replan = true;
-                    break 'turn;
+                    if current + 1 < planners.len() {
+                        current += 1;
+                        attempt = 0;
+                        emit(
+                            tx,
+                            Event::Status {
+                                text: format!(
+                                    "{}:{} is not answering ({e}); switching to {}:{}",
+                                    p.vendor, p.model, planners[current].vendor, planners[current].model
+                                ),
+                            },
+                        );
+                        continue;
+                    }
+                    break Turn::End(finish(
+                        State::Failed,
+                        format!("every model failed; last error: {e}"),
+                        step + 1,
+                        answers.clone(),
+                    ));
                 }
-                let line_ready_ms = t_model.elapsed().as_millis() as u64;
-                emit(tx, Event::Line { text: cmd.to_string() });
-                match &cmd {
-                    Cmd::Done { summary } => {
-                        if let Some(d) = decider.filter(|_| verify_refusals < 2) {
-                            let fresh = engine.observe(ObserveOpts { elements: false, marks: false }).await;
-                            if let Ok(f) = fresh {
-                                if let Ok(j) = d.yes_no(&prompts::done_check(task, summary), Some(&f.jpeg)).await {
-                                    emit(
-                                        tx,
-                                        Event::Status {
-                                            text: format!(
-                                                "verifier: {:.0}% sure it is done ({} in {} ms)",
-                                                j.yes * 100.0,
-                                                j.source,
-                                                j.ms
-                                            ),
-                                        },
-                                    );
-                                    if j.yes < 0.35 {
-                                        verify_refusals += 1;
-                                        history.push(format!("you wrote done \"{summary}\", but the screenshot does not show the task finished yet; keep going"));
-                                        replan = true;
-                                        break 'turn;
-                                    }
+            }
+        };
+        engine.log.write(&clocks);
+        step += 1;
+        engine.update_task(task_id, |r| r.steps = step);
+        if let Turn::End(mut o) = turn {
+            o.ms = t_task.elapsed().as_millis() as u64;
+            return o;
+        }
+        if empty_turns >= 3 {
+            return finish(State::Failed, "the model did not write valid commands".into(), step, answers);
+        }
+    }
+    finish(State::OutOfSteps, format!("stopped after {limit} steps without finishing"), step, answers)
+}
+
+struct TurnState<'a> {
+    history: &'a mut Vec<String>,
+    recent: &'a mut Vec<(String, f32)>,
+    answers: &'a mut Vec<String>,
+    focused_label: &'a mut Option<String>,
+    verify_refusals: &'a mut u32,
+    clocks: &'a mut StepClocks,
+    tx: &'a mpsc::UnboundedSender<Event>,
+}
+
+/// One model reply, its lines run as they stream in. `Err` only when the
+/// model call failed before any line ran, so it is safe to retry.
+#[allow(clippy::too_many_arguments)]
+async fn one_turn(
+    engine: &Arc<Engine>,
+    planner: &Provider,
+    decider: Option<&Decider>,
+    task: &str,
+    system: &str,
+    user: &str,
+    obs: &crate::engine::Observation,
+    step: u32,
+    speak: bool,
+    st: &mut TurnState<'_>,
+) -> anyhow::Result<(Turn, usize)> {
+    let cfg = engine.cfg();
+    let tx = st.tx;
+    let (ctx, mut crx) = mpsc::channel::<String>(512);
+    let p = planner.clone();
+    let jpeg = obs.jpeg.clone();
+    let (system, user) = (system.to_string(), user.to_string());
+    let t_model = Instant::now();
+    let stream =
+        tokio::spawn(async move { p.stream(&Request { system: &system, text: &user, jpeg: Some(&jpeg) }, ctx).await });
+
+    let mut buf = String::new();
+    let mut in_think = false;
+    let mut ran = 0usize;
+    let mut stop_reading = false;
+    let mut stream_open = true;
+    let mut first_chunk_ms: Option<u64> = None;
+    let mut end: Option<Outcome> = None;
+    let finish = |state, summary: String, answers: &Vec<String>| Outcome {
+        state,
+        summary,
+        steps: step + 1,
+        answers: answers.clone(),
+        ms: 0,
+    };
+
+    'turn: loop {
+        let mut lines: Vec<String> = Vec::new();
+        if stream_open {
+            match crx.recv().await {
+                Some(chunk) => {
+                    first_chunk_ms.get_or_insert(t_model.elapsed().as_millis() as u64);
+                    buf.push_str(&chunk);
+                }
+                None => stream_open = false,
+            }
+        }
+        while let Some(pos) = buf.find('\n') {
+            lines.push(buf.drain(..=pos).collect());
+        }
+        if !stream_open && !buf.trim().is_empty() {
+            lines.push(std::mem::take(&mut buf));
+        }
+        for raw in lines {
+            let line = raw.trim();
+            if line.contains("<think>") {
+                in_think = !line.contains("</think>");
+                continue;
+            }
+            if in_think {
+                if line.contains("</think>") {
+                    in_think = false;
+                }
+                continue;
+            }
+            let cmd = match command::parse_line(line) {
+                Ok(Some(c)) => c,
+                Ok(None) => continue,
+                Err(e) => {
+                    st.history.push(format!("could not run `{line}`: {e}"));
+                    continue;
+                }
+            };
+            ran += 1;
+            if ran > cfg.max_lines_per_turn {
+                stop_reading = true;
+                break 'turn;
+            }
+            let line_ready_ms = t_model.elapsed().as_millis() as u64;
+            emit(tx, Event::Line { text: cmd.to_string() });
+            match &cmd {
+                Cmd::Done { summary } => {
+                    if let Some(d) = decider.filter(|_| *st.verify_refusals < 2) {
+                        if let Ok(f) = engine.observe(ObserveOpts { elements: false, marks: false }).await {
+                            if let Ok(j) = d.yes_no(&prompts::done_check(task, summary), Some(&f.jpeg)).await {
+                                emit(
+                                    tx,
+                                    Event::Status {
+                                        text: format!(
+                                            "verifier: {:.0}% sure it is done ({} in {} ms)",
+                                            j.yes * 100.0,
+                                            j.source,
+                                            j.ms
+                                        ),
+                                    },
+                                );
+                                if j.yes < 0.35 {
+                                    *st.verify_refusals += 1;
+                                    st.history.push(format!("you wrote done \"{summary}\", but the screenshot does not show the task finished yet; keep going"));
+                                    stop_reading = true;
+                                    break 'turn;
                                 }
                             }
                         }
-                        if speak && !summary.is_empty() && answers.is_empty() {
-                            let _ = engine.speaker.say(summary).await;
-                        }
-                        end = Some(finish(State::Done, summary.clone(), step + 1, answers.clone()));
-                        break 'turn;
                     }
-                    Cmd::Ask { question } => {
-                        if speak {
-                            let _ = engine.speaker.say(question).await;
-                        }
-                        end = Some(finish(State::NeedsInput, question.clone(), step + 1, answers.clone()));
-                        break 'turn;
+                    if speak && !summary.is_empty() && st.answers.is_empty() {
+                        let _ = engine.speaker.say(summary).await;
                     }
-                    Cmd::Answer { text } => {
-                        answers.push(text.clone());
-                        emit(tx, Event::Answer { text: text.clone() });
-                    }
-                    _ => {}
+                    end = Some(finish(crate::agent::State::Done, summary.clone(), st.answers));
+                    break 'turn;
                 }
-                let o = engine.execute(&cmd, focused_label.as_deref(), speak).await;
-                if let Cmd::Click { .. } = &cmd {
-                    focused_label = engine.label_of(Some(&obs), &cmd);
+                Cmd::Ask { question } => {
+                    if speak {
+                        let _ = engine.speaker.say(question).await;
+                    }
+                    end = Some(finish(State::NeedsInput, question.clone(), st.answers));
+                    break 'turn;
                 }
-                clocks.actions.push(ActionClocks {
-                    line: o.line.clone(),
-                    line_ready_ms,
-                    exec_ms: o.exec_ms,
-                    settle_ms: o.settle_ms,
-                    change: o.change,
-                    outcome: format!("{:?}", o.status),
-                });
-                emit(tx, Event::Action { outcome: o.clone() });
-                history.push(format!("{} -> {:?}: {}", o.line, o.status, o.message));
-                match o.status {
-                    Status::Interrupted => {
-                        let st = if o.message.starts_with("stopped") { State::Stopped } else { State::Paused };
-                        end = Some(finish(st, o.message, step + 1, answers.clone()));
-                        break 'turn;
-                    }
-                    Status::Failed | Status::Denied => {
-                        replan = true;
-                        break 'turn;
-                    }
-                    _ => {}
+                Cmd::Answer { text } => {
+                    st.answers.push(text.clone());
+                    emit(tx, Event::Answer { text: text.clone() });
                 }
-                if cmd.is_input() {
-                    recent.push((o.line.clone(), o.change));
-                    let n = recent.len();
-                    if n >= 3 && recent[n - 3..].iter().all(|(l, c)| *l == recent[n - 1].0 && *c == 0.0) {
-                        history.push("that same action had no effect three times; do something different".into());
-                    }
-                    // A big change means the next lines were written for a screen that is gone.
-                    let big = matches!(cmd, Cmd::Click { .. } | Cmd::Open { .. } | Cmd::Press { .. }) && o.change > 0.2;
-                    if big {
-                        replan = true;
-                        break 'turn;
-                    }
-                }
+                _ => {}
             }
-            if !stream_open {
-                break;
+            let o = engine.execute(&cmd, st.focused_label.as_deref(), speak).await;
+            if let Cmd::Click { .. } = &cmd {
+                *st.focused_label = engine.label_of(Some(obs), &cmd);
+            }
+            st.clocks.actions.push(ActionClocks {
+                line: o.line.clone(),
+                line_ready_ms,
+                exec_ms: o.exec_ms,
+                settle_ms: o.settle_ms,
+                change: o.change,
+                outcome: format!("{:?}", o.status),
+            });
+            emit(tx, Event::Action { outcome: o.clone() });
+            st.history.push(history_line(&o));
+            match o.status {
+                Status::Interrupted => {
+                    if o.message.starts_with("stopped") {
+                        end = Some(finish(State::Stopped, o.message, st.answers));
+                    }
+                    // A takeover pause: the loop waits for idle and takes a fresh look.
+                    stop_reading = true;
+                    break 'turn;
+                }
+                Status::Failed | Status::Denied => {
+                    stop_reading = true;
+                    break 'turn;
+                }
+                _ => {}
+            }
+            // Results the model has to read before it can write the next line.
+            if matches!(
+                cmd,
+                Cmd::Shell { .. }
+                    | Cmd::ReadFile { .. }
+                    | Cmd::ListDir { .. }
+                    | Cmd::BrowserRead
+                    | Cmd::BrowserOpen { .. }
+                    | Cmd::BrowserClick { .. }
+                    | Cmd::BrowserBack
+            ) || matches!(cmd, Cmd::BrowserType { enter: true, .. })
+            {
+                stop_reading = true;
+                break 'turn;
+            }
+            if cmd.is_input() {
+                st.recent.push((o.line.clone(), o.change));
+                let n = st.recent.len();
+                if n >= 3 && st.recent[n - 3..].iter().all(|(l, c)| *l == st.recent[n - 1].0 && *c == 0.0) {
+                    st.history.push("that same action had no effect three times; do something different".into());
+                }
+                // A big change means the next lines were written for a screen that is gone.
+                if matches!(cmd, Cmd::Click { .. } | Cmd::Open { .. } | Cmd::Press { .. }) && o.change > 0.2 {
+                    stop_reading = true;
+                    break 'turn;
+                }
             }
         }
-        drop(crx);
-        let usage = if replan || end.is_some() {
-            stream.abort();
-            None
-        } else {
-            match stream.await {
-                Ok(Ok(u)) => Some(u),
-                Ok(Err(e)) => {
-                    let msg = format!("model error: {e}");
-                    emit(tx, Event::Status { text: msg.clone() });
-                    return finish(State::Failed, msg, step + 1, answers);
-                }
-                Err(_) => None,
-            }
-        };
-        clocks.model_ms = t_model.elapsed().as_millis() as u64;
-        clocks.first_token_ms = usage.and_then(|u| u.first_token_ms).or(first_chunk_ms);
-        engine.log.write(&clocks);
-        engine.update_task(task_id, |r| {
-            r.steps = step + 1;
-        });
-        if let Some(o) = end {
-            return o;
-        }
-        if ran == 0 {
-            empty_turns += 1;
-            history.push("your last reply had no valid command; write commands from the list only".into());
-            if empty_turns >= 3 {
-                return finish(State::Failed, "the model did not write valid commands".into(), step + 1, answers);
-            }
+        if !stream_open {
+            break;
         }
     }
-    finish(State::OutOfSteps, format!("stopped after {max_steps} steps without finishing"), max_steps, answers)
+    drop(crx);
+    st.clocks.model_ms = t_model.elapsed().as_millis() as u64;
+    let usage: Option<Usage> = if stop_reading || end.is_some() {
+        stream.abort();
+        None
+    } else {
+        match stream.await {
+            Ok(Ok(u)) => Some(u),
+            Ok(Err(e)) if ran == 0 => return Err(e),
+            Ok(Err(e)) => {
+                emit(tx, Event::Status { text: format!("the model stopped mid-reply: {e}") });
+                None
+            }
+            Err(_) => None,
+        }
+    };
+    st.clocks.first_token_ms = usage.and_then(|u| u.first_token_ms).or(first_chunk_ms);
+    Ok((end.map(Turn::End).unwrap_or(Turn::Next), ran))
 }

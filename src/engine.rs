@@ -9,13 +9,16 @@ use std::time::{Duration, Instant};
 use anyhow::{anyhow, bail, Result};
 use serde::Serialize;
 
+use crate::browser::Browser;
 use crate::command::{Btn, Cmd, ScrollDir, Target};
 use crate::config::{Config, CoordSpace};
 use crate::desk::{split_chord, DeskHandle, Element};
 use crate::frame::{self, Signature};
 use crate::guard::{Guard, Interrupt};
-use crate::safety::{self, Confirmer, Mode, Risk};
+use crate::prompt::PromptHub;
+use crate::safety::{self, Autonomy, Confirmer, Mode, Risk};
 use crate::timing::Log;
+use crate::tools;
 use crate::voice::Speaker;
 
 /// One look at the screen, as the model sees it.
@@ -67,6 +70,9 @@ pub struct ActOutcome {
     pub change: f32,
     pub exec_ms: u64,
     pub settle_ms: u64,
+    /// What a shell, file or browser command returned, for the model to read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -87,7 +93,8 @@ pub struct Engine {
     pub guard: Arc<Guard>,
     pub speaker: Speaker,
     pub log: Log,
-    pub confirmer: Confirmer,
+    pub prompts: Arc<PromptHub>,
+    browser: tokio::sync::Mutex<Option<Browser>>,
     last: Mutex<Option<Arc<Observation>>>,
     pub tasks: Mutex<HashMap<String, TaskRecord>>,
     seq: AtomicU64,
@@ -106,7 +113,8 @@ impl Engine {
             guard,
             speaker,
             log,
-            confirmer,
+            prompts: Arc::new(PromptHub::new(confirmer)),
+            browser: tokio::sync::Mutex::new(None),
             last: Mutex::new(None),
             tasks: Mutex::new(HashMap::new()),
             seq: AtomicU64::new(0),
@@ -119,6 +127,15 @@ impl Engine {
 
     pub fn set_mode(&self, mode: Mode) {
         self.cfg.write().unwrap().mode = mode;
+    }
+
+    /// Changes settings while running, from the web app.
+    pub fn update_cfg(&self, f: impl FnOnce(&mut Config)) {
+        f(&mut self.cfg.write().unwrap());
+    }
+
+    pub fn set_autonomy(&self, a: Autonomy) {
+        self.cfg.write().unwrap().autonomy = a;
     }
 
     pub fn last_observation(&self) -> Option<Arc<Observation>> {
@@ -274,6 +291,7 @@ impl Engine {
                 change: 0.0,
                 exec_ms: 0,
                 settle_ms: 0,
+                output: None,
             }
         })
     }
@@ -290,6 +308,7 @@ impl Engine {
             change: 0.0,
             exec_ms: 0,
             settle_ms: 0,
+            output: None,
         };
         if let Some(mut o) = self.interrupted() {
             o.line = line;
@@ -319,6 +338,9 @@ impl Engine {
             Cmd::Done { summary } => return out(Status::Done, summary.clone(), Risk::Safe),
             Cmd::Ask { question } => return out(Status::Done, question.clone(), Risk::Safe),
             _ => {}
+        }
+        if cmd.is_tool() {
+            return self.execute_tool(cmd, &cfg).await;
         }
 
         let obs = match self.last_observation() {
@@ -381,9 +403,8 @@ impl Engine {
                 Risk::Safe => String::new(),
             };
             let summary = format!("{line}{reason}");
-            let confirmer = self.confirmer;
             let _pause = self.guard.suspend();
-            let ok = tokio::task::spawn_blocking(move || confirmer.ask(&summary)).await.unwrap_or(false);
+            let ok = self.prompts.confirm(&summary).await;
             if !ok {
                 return out(Status::Denied, "the user did not allow this action".into(), risk);
             }
@@ -460,6 +481,33 @@ impl Engine {
                     .await
             }
             Cmd::Open { target } => self.desk.input(move |d| d.open(&target)).await,
+            Cmd::TypeSecret { label, enter } => {
+                let field = focused_label.map(|f| format!(" into {f:?}")).unwrap_or_default();
+                let secret = {
+                    let _pause = self.guard.suspend();
+                    self.prompts.secret(&format!("{label}{field}")).await
+                };
+                match secret {
+                    None => return out(Status::Denied, format!("the user did not give the {label}"), risk),
+                    Some(sec) => {
+                        let mut text = sec.expose().to_string();
+                        let r = self
+                            .desk
+                            .input(move |d| {
+                                let r = d.type_text(&text);
+                                // Wipe our copy before it is freed.
+                                unsafe { text.as_bytes_mut().iter_mut().for_each(|b| *b = 0) };
+                                r?;
+                                if enter {
+                                    d.chord(&["enter".to_string()])?;
+                                }
+                                Ok(())
+                            })
+                            .await;
+                        r.map(|_| ())
+                    }
+                }
+            }
             _ => Ok(()),
         };
         let exec_ms = t.elapsed().as_millis() as u64;
@@ -472,6 +520,7 @@ impl Engine {
                 change: 0.0,
                 exec_ms,
                 settle_ms: 0,
+                output: None,
             };
         }
         let expect = !matches!(cmd, Cmd::Move { .. });
@@ -484,7 +533,107 @@ impl Engine {
         } else {
             format!("{:.0}% of the screen changed", (change * 100.0).max(1.0))
         };
-        ActOutcome { line, status: Status::Done, message, risk, change, exec_ms, settle_ms }
+        ActOutcome { line, status: Status::Done, message, risk, change, exec_ms, settle_ms, output: None }
+    }
+
+    async fn with_browser<R>(&self, cfg: &Config, f: impl AsyncFnOnce(&mut Browser) -> Result<R>) -> Result<R> {
+        let mut guard = self.browser.lock().await;
+        if guard.is_none() {
+            // Headless runs get their own profile so they never lock the visible one.
+            let profile = Config::data_dir().join(if cfg.browser_headless {
+                "browser-profile-headless"
+            } else {
+                "browser-profile"
+            });
+            *guard = Some(Browser::new(cfg.browser_port, cfg.browser_headless, cfg.browser_path.clone(), profile));
+        }
+        f(guard.as_mut().unwrap()).await
+    }
+
+    /// Shell, files and browser: their output goes back to the model.
+    async fn execute_tool(&self, cmd: &Cmd, cfg: &Config) -> ActOutcome {
+        let line = cmd.to_string();
+        let t0 = Instant::now();
+        let base = cfg.workdir();
+        let path = |p: &str| tools::resolve(&base, p);
+        let mk = |status, message: String, risk: Risk, output: Option<String>, t0: Instant| ActOutcome {
+            line: line.clone(),
+            status,
+            message,
+            risk,
+            change: 0.0,
+            exec_ms: t0.elapsed().as_millis() as u64,
+            settle_ms: 0,
+            output,
+        };
+        let read_only = matches!(cmd, Cmd::ReadFile { .. } | Cmd::ListDir { .. } | Cmd::BrowserRead);
+
+        // Browser targets are located first, so the safety check sees what will be clicked.
+        let mut located = None;
+        let mut label: Option<String> = None;
+        if let Cmd::BrowserClick { target } | Cmd::BrowserType { target, .. } = cmd {
+            let t = target.clone();
+            match self.with_browser(cfg, async move |b| b.locate(&t).await).await {
+                Ok(l) => {
+                    label = Some(l.desc.clone());
+                    located = Some(l);
+                }
+                Err(e) => return mk(Status::Failed, e.to_string(), Risk::Safe, None, t0),
+            }
+        }
+        if let Cmd::WriteFile { path: p, .. } = cmd {
+            if path(p).exists() {
+                label = Some("exists".into());
+            }
+        }
+        let risk = safety::assess(cmd, label.as_deref());
+        if !read_only {
+            match cfg.mode {
+                Mode::DryRun => return mk(Status::Skipped, format!("dry run: would {line}"), risk, None, t0),
+                Mode::Guide => return mk(Status::Skipped, format!("guide mode: would {line}"), risk, None, t0),
+                Mode::Drive => {}
+            }
+            if safety::needs_confirm(cmd, &risk, cfg.autonomy) {
+                let reason = match &risk {
+                    Risk::Risky(r) | Risk::Critical(r) => r.clone(),
+                    Risk::Safe => line.clone(),
+                };
+                let _pause = self.guard.suspend();
+                if !self.prompts.confirm(&reason).await {
+                    return mk(Status::Denied, "the user did not allow this action".into(), risk, None, t0);
+                }
+            }
+        }
+        let res: Result<String> = match cmd.clone() {
+            Cmd::Shell { command } => tools::shell(&command, &base, cfg.shell_timeout_s).await,
+            Cmd::WriteFile { path: p, content } => tools::write_file(&path(&p), &content),
+            Cmd::ReadFile { path: p } => tools::read_file(&path(&p)),
+            Cmd::ListDir { path: p } => tools::list_dir(&path(&p)),
+            Cmd::MakeDir { path: p } => tools::make_dir(&path(&p)),
+            Cmd::Delete { path: p } => tools::trash(&path(&p)),
+            Cmd::MoveFile { from, to } => tools::move_path(&path(&from), &path(&to)),
+            Cmd::BrowserOpen { url } => self.with_browser(cfg, async move |b| b.open(&url).await).await,
+            Cmd::BrowserRead => self.with_browser(cfg, async move |b| b.read(5000).await).await,
+            Cmd::BrowserBack => self.with_browser(cfg, async move |b| b.back().await).await,
+            Cmd::BrowserClick { .. } => {
+                let at = located.clone().unwrap();
+                self.with_browser(cfg, async move |b| b.click(&at).await).await
+            }
+            Cmd::BrowserType { text, enter, .. } => {
+                let at = located.clone().unwrap();
+                self.with_browser(cfg, async move |b| b.type_into(&at, &text, enter).await).await
+            }
+            _ => Err(anyhow!("not a tool command")),
+        };
+        match res {
+            Ok(text) => {
+                // Long results go to the model as output; the timeline shows the first line.
+                let first = text.lines().next().unwrap_or("").to_string();
+                let multi = text.contains('\n');
+                mk(Status::Done, first, risk, multi.then_some(text), t0)
+            }
+            Err(e) => mk(Status::Failed, format!("{e:#}"), risk, None, t0),
+        }
     }
 
     pub fn record_task(&self, rec: TaskRecord) {

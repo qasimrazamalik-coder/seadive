@@ -106,7 +106,7 @@ impl DeskHandle {
     {
         let (tx, rx) = mpsc::channel::<Job>();
         let (ready_tx, ready_rx) = mpsc::channel::<Result<&'static str>>();
-        std::thread::Builder::new().name("shaheen-desk".into()).spawn(move || {
+        std::thread::Builder::new().name("seadive-desk".into()).spawn(move || {
             let mut desk = match make() {
                 Ok(d) => {
                     let _ = ready_tx.send(Ok(d.name()));

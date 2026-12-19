@@ -21,11 +21,28 @@ pub enum CoordSpace {
 pub struct Config {
     /// Planner model as `vendor:model`, e.g. `ollama:qwen3-vl:8b`.
     pub planner: String,
+    /// Tried in order when the planner fails: another local model, then an API, for example.
+    pub fallbacks: Vec<String>,
     /// Optional fast decider as `vendor:model`. It must return first-token logprobs.
     pub decider: Option<String>,
+    /// `desktop`, `android` or `android:<serial>`.
+    pub device: String,
     pub mode: Mode,
     pub autonomy: Autonomy,
+    /// 0 means no limit: it keeps going until done or until you stop it.
     pub max_steps: u32,
+    /// After you touch the mouse or keyboard it pauses, then carries on once you
+    /// have been idle this long. 0 stops the task instead.
+    pub resume_after_idle_ms: u64,
+    /// Retries per model before moving to the next fallback.
+    pub model_retries: u32,
+    /// Where shell commands run and relative paths start. Defaults to your home folder.
+    pub workdir: Option<PathBuf>,
+    pub shell_timeout_s: u64,
+    /// Browser control: DevTools port, headless or visible, and the browser to start.
+    pub browser_port: u16,
+    pub browser_headless: bool,
+    pub browser_path: Option<String>,
     /// Width of the screenshot the model sees.
     pub max_width: u32,
     pub jpeg_quality: u8,
@@ -58,10 +75,19 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             planner: "ollama:qwen3-vl:8b".into(),
+            fallbacks: Vec::new(),
             decider: None,
+            device: "desktop".into(),
             mode: Mode::Drive,
-            autonomy: Autonomy::Balanced,
-            max_steps: 30,
+            autonomy: Autonomy::Full,
+            max_steps: 0,
+            resume_after_idle_ms: 2500,
+            model_retries: 2,
+            workdir: None,
+            shell_timeout_s: 120,
+            browser_port: 9333,
+            browser_headless: false,
+            browser_path: None,
             max_width: 1280,
             jpeg_quality: 70,
             coords: CoordSpace::Pixels,
@@ -84,10 +110,10 @@ impl Default for Config {
 
 impl Config {
     pub fn default_path() -> PathBuf {
-        dirs::config_dir().unwrap_or_else(|| PathBuf::from(".")).join("shaheen").join("config.toml")
+        dirs::config_dir().unwrap_or_else(|| PathBuf::from(".")).join("seadive").join("config.toml")
     }
 
-    /// Loads the file if it exists, then applies `SHAHEEN_*` environment overrides.
+    /// Loads the file if it exists, then applies `SEADIVE_*` environment overrides.
     pub fn load(path: Option<&PathBuf>) -> Result<Self> {
         let path = path.cloned().unwrap_or_else(Self::default_path);
         let mut cfg = if path.exists() {
@@ -102,28 +128,34 @@ impl Config {
 
     fn apply_env(&mut self) {
         let var = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
-        if let Some(v) = var("SHAHEEN_PLANNER") {
+        if let Some(v) = var("SEADIVE_PLANNER") {
             self.planner = v;
         }
-        if let Some(v) = var("SHAHEEN_DECIDER") {
+        if let Some(v) = var("SEADIVE_FALLBACKS") {
+            self.fallbacks = v.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+        }
+        if let Some(v) = var("SEADIVE_DEVICE") {
+            self.device = v;
+        }
+        if let Some(v) = var("SEADIVE_DECIDER") {
             self.decider = Some(v);
         }
-        if let Some(v) = var("SHAHEEN_TTS") {
+        if let Some(v) = var("SEADIVE_TTS") {
             self.tts = v;
         }
-        if let Some(v) = var("SHAHEEN_STT") {
+        if let Some(v) = var("SEADIVE_STT") {
             self.stt = Some(v);
         }
-        if let Some(v) = var("SHAHEEN_REPLY_LANGUAGE") {
+        if let Some(v) = var("SEADIVE_REPLY_LANGUAGE") {
             self.reply_language = v;
         }
-        if let Some(v) = var("SHAHEEN_SPEAK") {
+        if let Some(v) = var("SEADIVE_SPEAK") {
             self.speak = matches!(v.as_str(), "1" | "true" | "yes");
         }
-        if let Some(m) = var("SHAHEEN_MODE").and_then(|v| v.parse().ok()) {
+        if let Some(m) = var("SEADIVE_MODE").and_then(|v| v.parse().ok()) {
             self.mode = m;
         }
-        if let Some(a) = var("SHAHEEN_AUTONOMY").and_then(|v| v.parse().ok()) {
+        if let Some(a) = var("SEADIVE_AUTONOMY").and_then(|v| v.parse().ok()) {
             self.autonomy = a;
         }
     }
@@ -132,9 +164,17 @@ impl Config {
         toml::to_string_pretty(self).unwrap_or_default()
     }
 
+    pub fn workdir(&self) -> PathBuf {
+        self.workdir.clone().unwrap_or_else(crate::tools::home)
+    }
+
+    pub fn data_dir() -> PathBuf {
+        dirs::data_local_dir().unwrap_or_else(|| PathBuf::from(".")).join("seadive")
+    }
+
     pub fn log_dir(&self) -> PathBuf {
         self.log_dir.clone().unwrap_or_else(|| {
-            dirs::data_local_dir().unwrap_or_else(|| PathBuf::from(".")).join("shaheen").join("runs")
+            dirs::data_local_dir().unwrap_or_else(|| PathBuf::from(".")).join("seadive").join("runs")
         })
     }
 }
@@ -145,7 +185,7 @@ mod tests {
 
     #[test]
     fn example_config_parses() {
-        let text = include_str!("../shaheen.example.toml");
+        let text = include_str!("../seadive.example.toml");
         let cfg: Config = toml::from_str(text).expect("example parses");
         assert_eq!(cfg.planner, "ollama:qwen3-vl:8b");
         let n: Config = toml::from_str("coords = \"norm-1000\"").unwrap();

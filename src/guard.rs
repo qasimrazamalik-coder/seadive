@@ -2,7 +2,7 @@
 //! moving the mouse or typing while the agent acts pauses it. A polling thread
 //! reads the real input state and ignores events the agent sent itself.
 
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -23,6 +23,8 @@ pub struct Guard {
     /// Set while a confirmation dialog is open: the person needs the mouse.
     suspended: AtomicU32,
     pub available: AtomicBool,
+    /// When the person last moved the mouse or pressed a key (not counting our input).
+    pub last_user_ms: AtomicU64,
 }
 
 pub enum Interrupt {
@@ -39,7 +41,7 @@ impl Guard {
     /// stopping works only through `stop` commands, the API or Ctrl+C.
     pub fn watch(self: &Arc<Self>, inject: Arc<InjectState>) {
         let g = self.clone();
-        let _ = std::thread::Builder::new().name("shaheen-guard".into()).spawn(move || g.run(inject));
+        let _ = std::thread::Builder::new().name("seadive-guard".into()).spawn(move || g.run(inject));
     }
 
     fn run(&self, inject: Arc<InjectState>) {
@@ -59,6 +61,9 @@ impl Guard {
             let now = now_ms();
             let ours = now.saturating_sub(inject.last_inject_ms.load(Ordering::SeqCst)) < INJECT_GRACE_MS;
             let newly: Vec<&Keycode> = keys.iter().filter(|k| !prev_keys.contains(k)).collect();
+            if !ours && (!newly.is_empty() || mouse.coords != last_pos) {
+                self.last_user_ms.store(now, Ordering::SeqCst);
+            }
             if !ours && self.suspended.load(Ordering::SeqCst) == 0 {
                 for k in &newly {
                     if **k == Keycode::Escape {
@@ -118,6 +123,11 @@ impl Guard {
         } else {
             None
         }
+    }
+
+    /// Milliseconds since the person last used the mouse or keyboard.
+    pub fn user_idle_ms(&self) -> u64 {
+        crate::now_ms().saturating_sub(self.last_user_ms.load(Ordering::SeqCst))
     }
 
     pub fn clear_takeover(&self) {

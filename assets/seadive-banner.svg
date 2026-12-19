@@ -1,0 +1,81 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 400" width="1280" height="400">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#08304F"/><stop offset="1" stop-color="#020C19"/>
+    </linearGradient>
+    <linearGradient id="dive" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#7DF9EA"/><stop offset="0.6" stop-color="#22C7D6"/><stop offset="1" stop-color="#0B8BC0"/>
+    </linearGradient>
+  </defs>
+  <rect width="1280" height="400" fill="url(#bg)"/>
+  <path d="M0 340 C 160 310, 320 370, 480 340 S 800 310, 960 340 S 1200 370, 1280 345 L1280 400 L0 400 Z" fill="#0A4F78" opacity="0.5"/>
+  <path d="M0 370 C 160 350, 320 392, 480 370 S 800 350, 960 370 S 1200 392, 1280 372 L1280 400 L0 400 Z" fill="#0E6C96" opacity="0.45"/>
+  <g transform="translate(96 72) scale(0.5)">
+  <defs>
+    <linearGradient id="isea" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#0B3A5E"/>
+      <stop offset="0.55" stop-color="#062743"/>
+      <stop offset="1" stop-color="#020F1F"/>
+    </linearGradient>
+    <radialGradient id="iglow" cx="0.32" cy="0.18" r="0.75">
+      <stop offset="0" stop-color="#3FE0D0" stop-opacity="0.35"/>
+      <stop offset="1" stop-color="#3FE0D0" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="iface" x1="0.1" y1="0" x2="0.9" y2="1">
+      <stop offset="0" stop-color="#E9FFFC"/>
+      <stop offset="0.28" stop-color="#5FF2DF"/>
+      <stop offset="0.7" stop-color="#14B8C9"/>
+      <stop offset="1" stop-color="#0A7FB0"/>
+    </linearGradient>
+    <linearGradient id="iside" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0A6C8C"/>
+      <stop offset="1" stop-color="#033A5A"/>
+    </linearGradient>
+    <filter id="isoft" x="-20%" y="-20%" width="140%" height="140%">
+      <feGaussianBlur stdDeviation="10"/>
+    </filter>
+    <clipPath id="itile"><rect x="16" y="16" width="480" height="480" rx="112"/></clipPath>
+  </defs>
+  <g clip-path="url(#itile)">
+    <rect x="16" y="16" width="480" height="480" fill="url(#isea)"/>
+    <rect x="16" y="16" width="480" height="480" fill="url(#iglow)"/>
+    <!-- light rays from the surface -->
+    <path d="M150 16 L215 16 L120 400 L95 400 Z" fill="#7DF9EA" opacity="0.06"/>
+    <path d="M300 16 L345 16 L250 420 L232 420 Z" fill="#7DF9EA" opacity="0.05"/>
+    <!-- deep-water swells -->
+    <path d="M16 420 C 96 392, 176 448, 256 420 S 416 392, 496 420 L496 496 L16 496 Z" fill="#0A4F78" opacity="0.55"/>
+    <path d="M16 452 C 96 428, 176 476, 256 452 S 416 428, 496 452 L496 496 L16 496 Z" fill="#0E6C96" opacity="0.5"/>
+    <!-- shadow of the mark -->
+    <path d="M338 150 C 300 112, 196 112, 178 178 C 160 244, 236 262, 280 276 C 330 292, 352 330, 326 368 C 300 404, 224 404, 186 372"
+          fill="none" stroke="#000" stroke-opacity="0.45" stroke-width="78" stroke-linecap="round" filter="url(#isoft)" transform="translate(10 18)"/>
+    <!-- extrusion: the 3D side of the S -->
+    <path d="M338 150 C 300 112, 196 112, 178 178 C 160 244, 236 262, 280 276 C 330 292, 352 330, 326 368 C 300 404, 224 404, 186 372"
+          fill="none" stroke="url(#iside)" stroke-width="74" stroke-linecap="round" transform="translate(9 12)"/>
+    <!-- face of the S -->
+    <path d="M338 150 C 300 112, 196 112, 178 178 C 160 244, 236 262, 280 276 C 330 292, 352 330, 326 368 C 300 404, 224 404, 186 372"
+          fill="none" stroke="url(#iface)" stroke-width="74" stroke-linecap="round"/>
+    <!-- wave crest: foam curl on the top of the S -->
+    <path d="M300 128 C 324 126, 346 140, 348 160 C 350 176, 332 182, 324 170 C 318 160, 330 150, 338 156"
+          fill="none" stroke="#FFFFFF" stroke-width="9" stroke-linecap="round" opacity="0.95"/>
+    <!-- highlight running along the S -->
+    <path d="M300 126 C 252 116, 206 130, 198 176 C 192 214, 230 232, 272 246"
+          fill="none" stroke="#FFFFFF" stroke-opacity="0.55" stroke-width="10" stroke-linecap="round"/>
+    <!-- the S hands off to a cursor diving down, with a short wake -->
+    <path d="M168 392 L150 414" stroke="#BFF7F0" stroke-width="6" stroke-linecap="round" opacity="0.55"/>
+    <path d="M190 400 L176 418" stroke="#BFF7F0" stroke-width="5" stroke-linecap="round" opacity="0.4"/>
+    <g transform="translate(150 474) rotate(-118) scale(2.35)">
+      <path d="M0 0 L0 36 L9 28 L15 42 L21 39 L15 26 L27 26 Z" fill="#021426" transform="translate(1.6 2.2)" opacity="0.6"/>
+      <path d="M0 0 L0 36 L9 28 L15 42 L21 39 L15 26 L27 26 Z" fill="#FFFFFF" stroke="#062743" stroke-width="2.2" stroke-linejoin="round"/>
+      <path d="M2.5 6 L2.5 30 L9 24.5" fill="none" stroke="#5FF2DF" stroke-width="1.6" stroke-linecap="round"/>
+    </g>
+    <!-- bubbles rising -->
+    <circle cx="392" cy="236" r="13" fill="none" stroke="#9FF6EC" stroke-width="5" opacity="0.9"/>
+    <circle cx="414" cy="190" r="8" fill="none" stroke="#9FF6EC" stroke-width="4" opacity="0.75"/>
+    <circle cx="400" cy="152" r="5" fill="#9FF6EC" opacity="0.6"/>
+  </g>
+  <rect x="16" y="16" width="480" height="480" rx="112" fill="none" stroke="#5FF2DF" stroke-opacity="0.25" stroke-width="3"/>
+  </g>
+  <text x="400" y="205" font-family="Inter Display, Inter, Segoe UI, Arial, sans-serif" font-weight="800" font-size="120" letter-spacing="-3"><tspan fill="#F2FFFD">Sea</tspan><tspan fill="url(#dive)">Dive</tspan></text>
+  <text x="404" y="262" font-family="Inter, Segoe UI, Arial, sans-serif" font-weight="500" font-size="30" fill="#9ED9DE">The computer-use agent that goes deeper.</text>
+  <text x="404" y="310" font-family="Inter, Segoe UI, Arial, sans-serif" font-weight="600" font-size="18" fill="#5FF2DF" letter-spacing="1.2">LOCAL GPU · ANY MODEL · MCP · VOICE · WINDOWS · MAC · LINUX · ANDROID</text>
+</svg>

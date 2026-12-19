@@ -14,9 +14,10 @@ jobs:
     strategy:
       matrix:
         include:
-          - { os: windows-latest, target: x86_64-pc-windows-msvc, bin: shaheen.exe }
-          - { os: macos-latest, target: aarch64-apple-darwin, bin: shaheen }
-          - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu, bin: shaheen }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc, bin: seadive.exe }
+          - { os: macos-latest, target: aarch64-apple-darwin, bin: seadive }
+          - { os: macos-latest, target: x86_64-apple-darwin, bin: seadive }
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu, bin: seadive }
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -30,9 +31,10 @@ jobs:
         shell: bash
         run: |
           mkdir dist
-          cp target/${{ matrix.target }}/release/${{ matrix.bin }} README.md LICENSE-MIT LICENSE-APACHE NOTICE shaheen.example.toml dist/
+          cp target/${{ matrix.target }}/release/${{ matrix.bin }} README.md LICENSE-MIT LICENSE-APACHE NOTICE seadive.example.toml dist/
+          cp -r skills dist/
           cd dist
-          if [ "${{ runner.os }}" = "Windows" ]; then 7z a ../shaheen-${{ matrix.target }}.zip .; else tar czf ../shaheen-${{ matrix.target }}.tar.gz .; fi
+          if [ "${{ runner.os }}" = "Windows" ]; then 7z a ../seadive-${{ matrix.target }}.zip .; else tar czf ../seadive-${{ matrix.target }}.tar.gz .; fi
       - uses: softprops/action-gh-release@v2
         with:
-          files: shaheen-${{ matrix.target }}.*
+          files: seadive-${{ matrix.target }}.*

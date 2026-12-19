@@ -1,0 +1,84 @@
+# SeaDive config. `seadive config` prints where it lives:
+#   Windows: %APPDATA%\seadive\config.toml
+#   macOS:   ~/Library/Application Support/seadive/config.toml
+#   Linux:   ~/.config/seadive/config.toml
+# SEADIVE_* environment variables override lines here (SEADIVE_PLANNER, SEADIVE_FALLBACKS,
+# SEADIVE_DEVICE, SEADIVE_MODE, SEADIVE_AUTONOMY, SEADIVE_TTS, SEADIVE_STT, SEADIVE_SPEAK, ...).
+
+# ---- the brain -------------------------------------------------------------
+# The model that reads the screen and writes commands, as vendor:model.
+# 100% local on your GPU:  "ollama:qwen3-vl:8b"  "llamacpp:<model>"  "vllm:<model>"  "lmstudio:<model>"
+# APIs:                    "anthropic:claude-sonnet-5-5"  "openai:<model>"  "gemini:<model>"
+#                          "xai:<grok model>"  "openrouter:<vendor/model>"  "qwen:<model>"  "mistral:<model>"
+# Any OpenAI-compatible:   "compat:<model>@http://127.0.0.1:9000/v1"
+planner = "ollama:qwen3-vl:8b"
+
+# Tried in order when the planner fails or is offline: a second local model, then an API.
+fallbacks = []
+# fallbacks = ["ollama:qwen3-vl:4b", "anthropic:claude-haiku-5-5"]
+model_retries = 2
+
+# Optional fast yes/no verifier that checks "done" against the screen before accepting it.
+# Needs first-token logprobs (Ollama 0.12.11+, llama.cpp, vLLM, OpenAI).
+# decider = "ollama:qwen3-vl:4b"
+
+# ---- what it controls -------------------------------------------------------
+# "desktop", or "android" / "android:<serial>" for a phone over ADB (USB or Wi-Fi).
+device = "desktop"
+
+# drive = real mouse and keyboard, guide = only point at things, dry-run = no input at all.
+mode = "drive"
+
+# careful  = asks before every click, keystroke and command
+# balanced = asks before sending, deleting, closing, publishing, pushing
+# full     = never stops to ask, except: passwords, PINs, one-time codes,
+#            payments and destructive commands (those always ask "Are you sure?")
+autonomy = "full"
+
+# 0 = no step limit: it keeps going until the task is done or you stop it.
+max_steps = 0
+
+# Touching the mouse or keyboard pauses it; it carries on after you have been
+# idle this long. 0 = end the task instead.
+resume_after_idle_ms = 2500
+
+# ---- files, shell and browser ----------------------------------------------
+# Where `run` commands start and relative paths point. Default: your home folder.
+# workdir = "C:/Users/you/Projects"
+shell_timeout_s = 120
+
+# SeaDive starts Chrome, Edge, Brave or Chromium with its own profile on this port.
+browser_port = 9333
+browser_headless = false
+# browser_path = "C:/Program Files/Google/Chrome/Application/chrome.exe"
+
+# ---- seeing -----------------------------------------------------------------
+# Width of the screenshot the model sees. Smaller is faster; 1280 keeps text legible.
+max_width = 1280
+jpeg_quality = 70
+# "pixels" for most models; "norm-1000" for models that answer on a 0-1000 grid.
+coords = "pixels"
+# Numbered boxes on controls, so the model can write `click #7` (Windows and Android).
+marks = true
+max_elements = 120
+settle_timeout_ms = 1200
+max_lines_per_turn = 8
+temperature = 0.1
+max_tokens = 400
+request_timeout_s = 120
+
+# ---- voice ------------------------------------------------------------------
+# speak = true speaks answers and summaries on every task. Without it, SeaDive still
+# speaks when you ask ("bol ke batao", "tell me out loud") or pass --speak.
+speak = false
+# "system"  offline OS voice
+# "piper:C:/voices/en_US-amy-medium.onnx"   offline neural voice (Piper), natural and fast
+# "compat:kokoro/af_heart@http://127.0.0.1:8880/v1"   a local GPU speech server (Kokoro-FastAPI)
+# "openai:gpt-4o-mini-tts/alloy"
+tts = "system"
+# Speech to text for the web app's mic fallback and `seadive transcribe`:
+# stt = "compat:Systran/faster-whisper-small@http://127.0.0.1:8000/v1"
+reply_language = "English"
+
+api_bind = "127.0.0.1:8770"
+# log_dir = "C:/Users/you/seadive-logs"

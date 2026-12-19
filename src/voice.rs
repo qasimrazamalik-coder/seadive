@@ -2,6 +2,8 @@
 //!
 //! TTS engines (`tts` in the config):
 //! - `system`: the voice built into the OS (Windows SAPI, macOS `say`, Linux espeak-ng). Offline.
+//! - `piper:<voice.onnx>`: Piper, a fast offline neural voice; natural sounding, runs on CPU.
+//!   Get `piper` and a voice from https://github.com/rhasspy/piper (set SEADIVE_PIPER to its path).
 //! - `openai:<model>/<voice>`: OpenAI speech, e.g. `openai:gpt-4o-mini-tts/alloy`.
 //! - `compat:<model>/<voice>@<base url>`: any OpenAI-compatible speech server,
 //!   such as Kokoro-FastAPI on your own GPU: `compat:kokoro/af_heart@http://127.0.0.1:8880/v1`.
@@ -44,9 +46,13 @@ impl Speaker {
         self.stop();
         let child = if self.engine == "system" {
             system_voice(text)?
+        } else if let Some(model) = self.engine.strip_prefix("piper:") {
+            let path = std::env::temp_dir().join(format!("seadive-say-{}.wav", std::process::id()));
+            piper(model, text, &path).await?;
+            play_wav(&path)?
         } else {
             let wav = self.synthesize(text).await?;
-            let path = std::env::temp_dir().join(format!("shaheen-say-{}.wav", std::process::id()));
+            let path = std::env::temp_dir().join(format!("seadive-say-{}.wav", std::process::id()));
             std::fs::write(&path, wav)?;
             play_wav(&path)?
         };
@@ -75,7 +81,7 @@ impl Speaker {
             "compat" => {
                 let (spec, url) =
                     rest.rsplit_once('@').ok_or_else(|| anyhow!("use compat:<model>/<voice>@<base url>"))?;
-                (spec.to_string(), url.trim_end_matches('/').to_string(), std::env::var("SHAHEEN_TTS_KEY").ok())
+                (spec.to_string(), url.trim_end_matches('/').to_string(), std::env::var("SEADIVE_TTS_KEY").ok())
             }
             v => bail!("unknown tts vendor {v:?}"),
         };
@@ -94,6 +100,29 @@ impl Speaker {
     }
 }
 
+/// Synthesises with Piper. The text goes in on stdin.
+async fn piper(model: &str, text: &str, out: &std::path::Path) -> Result<()> {
+    use tokio::io::AsyncWriteExt;
+    let bin = std::env::var("SEADIVE_PIPER").unwrap_or_else(|_| "piper".into());
+    let mut child = tokio::process::Command::new(&bin)
+        .args(["--model", model, "--output_file"])
+        .arg(out)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|e| anyhow!("could not start {bin}: {e} (install Piper or set SEADIVE_PIPER)"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin.write_all(text.as_bytes()).await?;
+    }
+    let st = child.wait().await?;
+    if !st.success() {
+        bail!("piper failed with {st}");
+    }
+    Ok(())
+}
+
 fn quiet(mut c: Command) -> Result<Child> {
     c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     c.spawn().map_err(|e| anyhow!("could not start the voice: {e}"))
@@ -108,9 +137,9 @@ fn system_voice(text: &str) -> Result<Child> {
             "-NoProfile",
             "-NonInteractive",
             "-Command",
-            "Add-Type -AssemblyName System.Speech; $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; $s.Speak($env:SHAHEEN_SAY)",
+            "Add-Type -AssemblyName System.Speech; $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; $s.Speak($env:SEADIVE_SAY)",
         ])
-        .env("SHAHEEN_SAY", text);
+        .env("SEADIVE_SAY", text);
         return quiet(c);
     }
     #[cfg(target_os = "macos")]
@@ -143,9 +172,9 @@ fn play_wav(path: &std::path::Path) -> Result<Child> {
             "-NoProfile",
             "-NonInteractive",
             "-Command",
-            "(New-Object Media.SoundPlayer $env:SHAHEEN_WAV).PlaySync()",
+            "(New-Object Media.SoundPlayer $env:SEADIVE_WAV).PlaySync()",
         ])
-        .env("SHAHEEN_WAV", path);
+        .env("SEADIVE_WAV", path);
         return quiet(c);
     }
     #[cfg(target_os = "macos")]
@@ -178,7 +207,7 @@ pub async fn transcribe(spec: &str, audio: &std::path::Path, language: Option<&s
         "openai" => (rest.to_string(), "https://api.openai.com/v1".to_string(), std::env::var("OPENAI_API_KEY").ok()),
         "compat" => {
             let (m, url) = rest.rsplit_once('@').ok_or_else(|| anyhow!("use compat:<model>@<base url>"))?;
-            (m.to_string(), url.trim_end_matches('/').to_string(), std::env::var("SHAHEEN_STT_KEY").ok())
+            (m.to_string(), url.trim_end_matches('/').to_string(), std::env::var("SEADIVE_STT_KEY").ok())
         }
         v => bail!("unknown stt vendor {v:?}"),
     };

@@ -1,4 +1,4 @@
-//! Shaheen: a fast, local-first, any-model computer-use agent.
+//! SeaDive: a fast, local-first, any-model computer-use agent.
 //!
 //! Layers, from the screen up:
 //! - [`desk`]: one thread that owns screen capture, accessibility and input.
@@ -15,7 +15,9 @@
 //!   HTTP client.
 
 pub mod agent;
+pub mod android;
 pub mod api;
+pub mod browser;
 pub mod command;
 pub mod config;
 pub mod decider;
@@ -25,10 +27,12 @@ pub mod frame;
 pub mod guard;
 pub mod marks;
 pub mod mcp;
+pub mod prompt;
 pub mod prompts;
 pub mod provider;
 pub mod safety;
 pub mod timing;
+pub mod tools;
 pub mod voice;
 
 /// Milliseconds since the Unix epoch.
