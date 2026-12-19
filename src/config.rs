@@ -43,6 +43,12 @@ pub struct Config {
     pub browser_port: u16,
     pub browser_headless: bool,
     pub browser_path: Option<String>,
+    /// Work in the background: SeaDive uses only its own hidden browser, files
+    /// and the shell, never your mouse and keyboard, so you keep using the computer.
+    pub background: bool,
+    /// Which screen it sees and uses: "primary", "all" (every monitor as one
+    /// desktop) or a number. On Linux X11 it always sees the whole desktop.
+    pub monitor: String,
     /// Width of the screenshot the model sees.
     pub max_width: u32,
     pub jpeg_quality: u8,
@@ -69,6 +75,18 @@ pub struct Config {
     pub api_bind: String,
     /// Where timing logs go. Defaults to the platform data folder.
     pub log_dir: Option<PathBuf>,
+    /// Use and grow memory: notes about you and how tasks were done before.
+    pub memory: bool,
+    /// Where memory lives (any drive). Defaults to the memory folder in the data folder.
+    pub memory_dir: Option<PathBuf>,
+    /// Most notes given to the model per task.
+    pub memory_notes: usize,
+    /// A GitHub repository memory syncs with after each finished task, e.g. "you/seadive-memory".
+    pub memory_github: Option<String>,
+    /// Keep the audit log of every action.
+    pub audit: bool,
+    /// Where it goes. Defaults to the audit folder in the data folder.
+    pub audit_dir: Option<PathBuf>,
     /// The vault file. Defaults to vault.sdv in the data folder.
     pub vault_path: Option<PathBuf>,
     /// How SeaDive proves it is you before opening the vault, tried in order:
@@ -104,6 +122,8 @@ impl Default for Config {
             browser_port: 9333,
             browser_headless: false,
             browser_path: None,
+            background: false,
+            monitor: "primary".into(),
             max_width: 1280,
             jpeg_quality: 70,
             coords: CoordSpace::Pixels,
@@ -120,6 +140,12 @@ impl Default for Config {
             reply_language: "English".into(),
             api_bind: "127.0.0.1:8770".into(),
             log_dir: None,
+            memory: true,
+            memory_dir: None,
+            memory_notes: 6,
+            memory_github: None,
+            audit: true,
+            audit_dir: None,
             vault_path: None,
             vault_unlock: vec!["windows-hello".into(), "fingerprint".into(), "command".into(), "passphrase".into()],
             vault_unlock_command: None,
@@ -131,8 +157,22 @@ impl Default for Config {
 }
 
 impl Config {
+    /// Where everything lives when you chose a place for it: the `SEADIVE_HOME`
+    /// folder (the installer sets it, e.g. D:\SeaDive), or a `data` folder next
+    /// to the program when a file named `portable` sits there too.
+    pub fn home() -> Option<PathBuf> {
+        if let Some(h) = std::env::var_os("SEADIVE_HOME").filter(|h| !h.is_empty()) {
+            return Some(PathBuf::from(h));
+        }
+        let exe_dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
+        exe_dir.join("portable").exists().then(|| exe_dir.join("data"))
+    }
+
     pub fn default_path() -> PathBuf {
-        dirs::config_dir().unwrap_or_else(|| PathBuf::from(".")).join("seadive").join("config.toml")
+        match Self::home() {
+            Some(h) => h.join("config.toml"),
+            None => dirs::config_dir().unwrap_or_else(|| PathBuf::from(".")).join("seadive").join("config.toml"),
+        }
     }
 
     /// Loads the file if it exists, then applies `SEADIVE_*` environment overrides.
@@ -177,6 +217,12 @@ impl Config {
         if let Some(m) = var("SEADIVE_MODE").and_then(|v| v.parse().ok()) {
             self.mode = m;
         }
+        if let Some(v) = var("SEADIVE_BACKGROUND") {
+            self.background = matches!(v.as_str(), "1" | "true" | "yes");
+        }
+        if let Some(v) = var("SEADIVE_MONITOR") {
+            self.monitor = v;
+        }
         if let Some(v) = var("SEADIVE_VAULT") {
             self.vault_path = Some(PathBuf::from(v));
         }
@@ -200,7 +246,11 @@ impl Config {
     }
 
     pub fn data_dir() -> PathBuf {
-        dirs::data_local_dir().unwrap_or_else(|| PathBuf::from(".")).join("seadive")
+        Self::home().unwrap_or_else(|| dirs::data_local_dir().unwrap_or_else(|| PathBuf::from(".")).join("seadive"))
+    }
+
+    pub fn memory_dir(&self) -> PathBuf {
+        self.memory_dir.clone().unwrap_or_else(crate::memory::Memory::default_dir)
     }
 
     pub fn vault_path(&self) -> PathBuf {
@@ -208,9 +258,7 @@ impl Config {
     }
 
     pub fn log_dir(&self) -> PathBuf {
-        self.log_dir.clone().unwrap_or_else(|| {
-            dirs::data_local_dir().unwrap_or_else(|| PathBuf::from(".")).join("seadive").join("runs")
-        })
+        self.log_dir.clone().unwrap_or_else(|| Self::data_dir().join("runs"))
     }
 }
 

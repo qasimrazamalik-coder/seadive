@@ -261,7 +261,7 @@ pre { margin: 6px 0 0; padding: 10px; max-height: 260px; overflow: auto; border-
     <small>vendor:model. Local models run on your GPU through Ollama, llama.cpp or vLLM.</small></div>
   <div class="field"><label for="f-fallbacks">Fallbacks</label><input id="f-fallbacks" placeholder="anthropic:claude-haiku-5-5, openai:gpt-5-mini"><small>Tried in order when the model fails.</small></div>
   <div class="field"><label>Autonomy</label><div class="seg" id="seg-autonomy">
-    <button data-v="careful">Careful</button><button data-v="balanced">Balanced</button><button data-v="full">Full</button></div>
+    <button data-v="careful">Careful</button><button data-v="balanced">Balanced</button><button data-v="full">Full</button><button data-v="unrestricted">Unrestricted</button></div>
     <small id="autonomy-help"></small></div>
   <div class="field"><label>Mode</label><div class="seg" id="seg-mode">
     <button data-v="drive">Drive</button><button data-v="guide">Guide</button><button data-v="dry-run">Dry run</button></div></div>
@@ -270,6 +270,16 @@ pre { margin: 6px 0 0; padding: 10px; max-height: 260px; overflow: auto; border-
   <div class="field"><label><input type="checkbox" id="f-handsfree" style="width:auto;margin-right:8px">Hands-free</label><small>Questions and passphrase requests are read out and answered by voice: say "yes" / "haan" or "no" / "nahi", or say your vault passphrase. Spoken words can be overheard; use it where you are alone.</small></div>
   <div class="field"><label for="f-voice">Reading voice</label><select id="f-voice"></select><small>Voices come from this browser; Edge and Chrome have natural ones.</small></div>
   <div class="row" style="margin: 6px 0 24px"><button class="btn primary" id="save">Save</button></div>
+  <div class="field"><label><input type="checkbox" id="f-wake" style="width:auto;margin-right:8px">Always listening: "Hey SeaDive…"</label><small>While this page is open, say "Hey SeaDive" and then your task. Talking while it speaks cuts it off.</small></div>
+  <div class="field"><label>Scheduled tasks</label>
+    <input id="sch-when" placeholder="When: daily 09:00, weekdays 08:30, every 2h, once 2026-12-21 10:00">
+    <input id="sch-task" placeholder="Task: check my email and summarise it">
+    <div class="row" style="margin:0 0 6px"><button class="btn" id="sch-add">Schedule it</button></div>
+    <ul class="recent" id="sch-list"></ul><small>They run while SeaDive is open, or always with <code>seadive schedule startup</code>.</small></div>
+  <div class="field"><label>Memory</label>
+    <input id="mem-add" placeholder="Something to remember about you, then Enter">
+    <input id="mem-q" placeholder="Search memory">
+    <small id="mem-stats"></small><ul class="recent" id="mem-list"></ul></div>
   <div class="field"><label>Recent tasks</label><ul class="recent" id="recent"></ul></div>
   <div class="field"><label>This device</label><small id="about"></small></div>
 </aside>
@@ -359,6 +369,7 @@ pre { margin: 6px 0 0; padding: 10px; max-height: 260px; overflow: auto; border-
     const btn = $('btn-mic');
     if (rec) { rec.stop(); return; }
     if (mediaRec) { mediaRec.stop(); return; }
+    if (wakeWanted) { toast('Always listening is on: just say "Hey SeaDive" and your task'); return; }
     if (Rec) {
       rec = new Rec(); rec.lang = store.get('seadive.mic', 'en-US'); rec.interimResults = true; rec.continuous = false;
       const base = $('input').value ? $('input').value + ' ' : '';
@@ -384,6 +395,39 @@ pre { margin: 6px 0 0; padding: 10px; max-height: 260px; overflow: auto; border-
       btn.classList.add('rec'); mediaRec.start();
     } catch (err) { toast('Voice input needs Chrome or Edge, or a speech-to-text server: ' + err.message); }
   };
+
+  // ---------- always listening: "Hey SeaDive, ..." ----------
+  const WAKE = /\b(hey|hi|ok|okay|oye|suno)?\s*(sea ?dive|see ?dive|c ?dive|seadrive)\b[\s,.:!]*/i;
+  let wakeRec = null, wakeWanted = false;
+  const startWake = () => {
+    if (!Rec || wakeRec) return;
+    wakeRec = new Rec(); wakeRec.lang = store.get('seadive.mic', 'en-US'); wakeRec.continuous = true; wakeRec.interimResults = true;
+    let armedAt = 0;
+    wakeRec.onresult = (e) => {
+      const r = e.results[e.results.length - 1]; const said = r[0].transcript;
+      if (window.speechSynthesis?.speaking) speechSynthesis.cancel(); // barge-in
+      if ($('prompt').classList.contains('show')) return; // the prompt listens for itself
+      const m = said.match(WAKE);
+      if (m) { armedAt = Date.now(); $('btn-mic').classList.add('rec'); }
+      if (!r.isFinal) return;
+      const task = m ? said.slice(m.index + m[0].length).trim() : (Date.now() - armedAt < 8000 ? said.trim() : '');
+      if (task.length > 2) { armedAt = 0; $('btn-mic').classList.remove('rec'); input.value = task; grow(); send(); }
+      else if (m) toast('Listening… say your task');
+    };
+    wakeRec.onend = () => { wakeRec = null; if (wakeWanted) setTimeout(startWake, 400); };
+    wakeRec.onerror = (e) => { if (e.error === 'not-allowed') { wakeWanted = false; toast('Allow the microphone for "Hey SeaDive"'); } };
+    try { wakeRec.start(); } catch { wakeRec = null; }
+  };
+  const pauseWake = () => { if (wakeRec) { const r = wakeRec; wakeRec = null; r.onend = null; try { r.stop(); } catch {} } };
+  const resumeWake = () => { if (wakeWanted) setTimeout(startWake, 500); };
+  const setWake = (on) => {
+    wakeWanted = on && !!Rec; store.set('seadive.wake', on ? '1' : '0');
+    if (wakeWanted) startWake(); else if (wakeRec) { const r = wakeRec; wakeRec = null; r.onend = null; r.stop(); }
+    if (on && !Rec) toast('"Hey SeaDive" needs Chrome or Edge');
+  };
+  setTimeout(() => setWake(store.get('seadive.wake', '0') === '1'), 600);
+  $('f-wake').onchange = () => { setWake($('f-wake').checked); toast($('f-wake').checked ? 'Say "Hey SeaDive" and your task' : 'Not listening'); };
+  $('f-handsfree').onchange = () => store.set('seadive.handsfree', $('f-handsfree').checked ? '1' : '0');
 
   // ---------- composer ----------
   const input = $('input');
@@ -474,6 +518,7 @@ pre { margin: 6px 0 0; padding: 10px; max-height: 260px; overflow: auto; border-
   let promptId = null, promptTimer = null;
   function openPrompt(p) {
     promptId = p.id;
+    pauseWake();
     const secret = p.kind === 'secret';
     $('prompt-title').textContent = secret ? '🔐 SeaDive needs a secret' : '⚠️ Are you sure?';
     $('prompt-text').textContent = secret ? `Type your ${p.text}.` : p.text;
@@ -508,7 +553,7 @@ pre { margin: 6px 0 0; padding: 10px; max-height: 260px; overflow: auto; border-
       say(secret ? 'I need your ' + p.text : 'Please confirm: ' + p.text);
     }
   }
-  function closePrompt() { $('prompt').classList.remove('show'); clearInterval(promptTimer); promptId = null; $('prompt-secret').value = ''; }
+  function closePrompt() { resumeWake(); $('prompt').classList.remove('show'); clearInterval(promptTimer); promptId = null; $('prompt-secret').value = ''; }
   async function answer(yes) {
     if (!promptId) return;
     const secret = $('prompt-secret').style.display !== 'none';
@@ -562,7 +607,7 @@ pre { margin: 6px 0 0; padding: 10px; max-height: 260px; overflow: auto; border-
   }, 900);
 
   // ---------- settings ----------
-  const helpFor = { careful: 'Asks before every click, keystroke and command.', balanced: 'Asks before sending, deleting, closing, publishing and pushing.', full: 'Never stops to ask, except for passwords, PINs, one-time codes, payments and destructive commands.' };
+  const helpFor = { careful: 'Asks before every click, keystroke and command.', balanced: 'Asks before sending, deleting, closing, publishing and pushing.', full: 'Never stops to ask, except for payments, typing into password fields and destructive commands.', unrestricted: 'Never asks anything. The one exception: wiping a whole disk or your home folder. Saved passwords still only go to their own site.' };
   const seg = (id, value) => document.querySelectorAll(`#${id} button`).forEach(b => b.classList.toggle('on', b.dataset.v === value));
   document.querySelectorAll('.seg button').forEach(b => b.onclick = () => { seg(b.parentElement.id, b.dataset.v); if (b.parentElement.id === 'seg-autonomy') $('autonomy-help').textContent = helpFor[b.dataset.v]; });
   const current = (id) => document.querySelector(`#${id} button.on`)?.dataset.v;
@@ -572,18 +617,50 @@ pre { margin: 6px 0 0; padding: 10px; max-height: 260px; overflow: auto; border-
     $('chip-autonomy').textContent = s.autonomy + ' autonomy';
     $('f-planner').value = s.planner; $('f-fallbacks').value = (s.fallbacks || []).join(', ');
     seg('seg-autonomy', s.autonomy); seg('seg-mode', s.mode); $('autonomy-help').textContent = helpFor[s.autonomy] || '';
-    $('f-lang').value = s.reply_language; $('f-mic').value = store.get('seadive.mic', 'en-US'); $('f-handsfree').checked = handsFree();
+    $('f-lang').value = s.reply_language; $('f-mic').value = store.get('seadive.mic', 'en-US'); $('f-handsfree').checked = handsFree(); $('f-wake').checked = store.get('seadive.wake', '0') === '1';
     $('about').textContent = `SeaDive ${s.version} · ${s.backend} · stop guard ${s.guard ? 'on' : 'off'} · speech-to-text server ${s.stt ? 'set' : 'not set'}`;
     const ul = $('recent'); ul.innerHTML = '';
     for (const t of s.tasks || []) { const li = el('li', null, t.task); li.appendChild(el('span', null, t.state)); li.onclick = () => { input.value = t.task; grow(); closeDrawer(); input.focus(); }; ul.appendChild(li); }
     running = (s.tasks || []).filter(t => t.state === 'running').length; $('btn-stop').disabled = running === 0;
   }
   async function loadSettings() { try { applySettings(await api('/v1/settings')); } catch (err) { if (token) toast(err.message); } }
-  const openDrawer = () => { loadSettings(); $('drawer').classList.add('show'); };
+  const openDrawer = () => { loadSettings(); loadSchedules(); loadMemory(); $('drawer').classList.add('show'); };
+  async function loadSchedules() {
+    try {
+      const { schedules } = await api('/v1/schedules');
+      const ul = $('sch-list'); ul.innerHTML = '';
+      if (!schedules.length) ul.appendChild(el('li', null, 'Nothing scheduled yet.'));
+      for (const sc of schedules) {
+        const li = el('li', null, `${sc.when} — ${sc.task}`);
+        li.appendChild(el('span', null, (sc.enabled ? 'next ' + (sc.next || '').slice(0, 16).replace('T', ' ') : 'off') + ' · tap to remove'));
+        li.onclick = async () => { await api('/v1/schedules/' + sc.id, { method: 'DELETE' }); loadSchedules(); };
+        ul.appendChild(li);
+      }
+    } catch (err) { toast('Schedules: ' + err.message); }
+  }
+  $('sch-add').onclick = async () => {
+    try {
+      await api('/v1/schedules', { method: 'POST', body: JSON.stringify({ when: $('sch-when').value, task: $('sch-task').value }) });
+      $('sch-task').value = ''; toast('Scheduled'); loadSchedules();
+    } catch (err) { toast(err.message); }
+  };
+  async function loadMemory(q) {
+    try {
+      const r = await api('/v1/memory' + (q ? '?q=' + encodeURIComponent(q) : ''));
+      $('mem-stats').textContent = r.stats;
+      const ul = $('mem-list'); ul.innerHTML = '';
+      for (const n of r.notes.slice(0, 8)) { const li = el('li', null, n.text.slice(0, 140)); li.appendChild(el('span', null, n.source)); ul.appendChild(li); }
+    } catch (err) { toast('Memory: ' + err.message); }
+  }
+  $('mem-add').addEventListener('keydown', async (e) => {
+    if (e.key !== 'Enter' || !$('mem-add').value.trim()) return;
+    try { const r = await api('/v1/memory', { method: 'POST', body: JSON.stringify({ text: $('mem-add').value }) }); toast(r.added ? 'Remembered' : 'Already known'); $('mem-add').value = ''; loadMemory(); } catch (err) { toast(err.message); }
+  });
+  $('mem-q').addEventListener('input', () => loadMemory($('mem-q').value));
   const closeDrawer = () => $('drawer').classList.remove('show');
   $('btn-settings').onclick = openDrawer; $('drawer-close').onclick = closeDrawer;
   $('save').onclick = async () => {
-    store.set('seadive.mic', $('f-mic').value); store.set('seadive.handsfree', $('f-handsfree').checked ? '1' : '0'); store.set('seadive.voice', $('f-voice').value);
+    store.set('seadive.mic', $('f-mic').value); store.set('seadive.handsfree', $('f-handsfree').checked ? '1' : '0'); setWake($('f-wake').checked); store.set('seadive.voice', $('f-voice').value);
     try {
       const s = await api('/v1/settings', { method: 'POST', body: JSON.stringify({
         planner: $('f-planner').value.trim() || undefined,

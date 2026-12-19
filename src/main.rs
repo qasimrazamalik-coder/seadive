@@ -118,6 +118,33 @@ enum Command {
         #[arg(long)]
         dir: Option<PathBuf>,
     },
+    /// Runs in the background: scheduled tasks, the app and the APIs. `seadive schedule startup` starts it with your computer.
+    Daemon {
+        #[arg(long)]
+        bind: Option<String>,
+    },
+    /// Tasks on a timetable: `seadive schedule add "daily 09:00" "check my email and summarise it"`.
+    Schedule {
+        #[command(subcommand)]
+        action: ScheduleCmd,
+    },
+    /// What SeaDive knows about you and how it did tasks before.
+    Memory {
+        #[command(subcommand)]
+        action: MemoryCmd,
+    },
+    /// Every action SeaDive took. Saved values never appear in it.
+    Audit {
+        /// Day to show, YYYY-MM-DD. Default today.
+        #[arg(long)]
+        day: Option<String>,
+        /// Check that no record was changed or removed.
+        #[arg(long)]
+        verify: bool,
+        /// Show only the last N records.
+        #[arg(long, default_value_t = 50)]
+        last: usize,
+    },
     /// Your encrypted vault of passwords, PINs and authenticator keys.
     Vault {
         #[command(subcommand)]
@@ -130,6 +157,58 @@ enum Command {
         #[arg(long)]
         init: bool,
     },
+}
+
+#[derive(Subcommand)]
+enum ScheduleCmd {
+    /// When: every 30m | every 2h | daily 09:00 | weekdays 08:30 | mon,fri 18:00 | once 2026-12-21 10:00
+    Add {
+        when: String,
+        task: Vec<String>,
+        /// Read the result out loud.
+        #[arg(long)]
+        speak: bool,
+    },
+    List,
+    Remove {
+        id: String,
+    },
+    Pause {
+        id: String,
+    },
+    Resume {
+        id: String,
+    },
+    /// Start `seadive daemon` when you sign in to this computer.
+    Startup,
+}
+
+#[derive(Subcommand)]
+enum MemoryCmd {
+    /// Remember something: `seadive memory add "my GitHub is qasimrazamalik-coder"`.
+    Add { text: Vec<String> },
+    /// Find notes.
+    Search { query: Vec<String> },
+    /// Forget notes by id or by words they contain.
+    Forget { what: String },
+    /// Import a ChatGPT or Claude data export (the zip, its folder or conversations.json),
+    /// or Markdown / text notes (a file or folder, e.g. a cloned GitHub repo).
+    Import {
+        /// chatgpt, claude or notes.
+        from: String,
+        path: PathBuf,
+        /// Most chats to import, newest first.
+        #[arg(long, default_value_t = 500)]
+        limit: usize,
+    },
+    /// Sync with a GitHub repository (keep it private): pull, then push.
+    Sync {
+        /// owner/name the first time, e.g. qasimrazamalik-coder/seadive-memory.
+        #[arg(long)]
+        repo: Option<String>,
+    },
+    /// Counts, size and where it lives.
+    Stats,
 }
 
 #[derive(Subcommand)]
@@ -334,6 +413,113 @@ async fn vault_cmd(cfg: Config, action: VaultCmd) -> Result<()> {
     Ok(())
 }
 
+fn schedule_cmd(action: ScheduleCmd) -> Result<()> {
+    use seadive::schedule;
+    match action {
+        ScheduleCmd::Add { when, task, speak } => {
+            let s = schedule::add(&when, &task.join(" "), speak)?;
+            println!("Scheduled {} ({}): {}", s.id, s.when, s.task);
+            println!("Next run: {}", s.next.unwrap_or_default());
+            println!("It runs while `seadive daemon`, `seadive ui` or `seadive serve` is running; `seadive schedule startup` starts the daemon with your computer.");
+        }
+        ScheduleCmd::List => {
+            let list = schedule::load();
+            if list.is_empty() {
+                println!("No scheduled tasks.");
+            }
+            for s in list {
+                println!(
+                    "{}  {:<18} {}  {}\n          next: {}  last: {}",
+                    s.id,
+                    s.when,
+                    if s.enabled { "on " } else { "off" },
+                    s.task,
+                    s.next.as_deref().unwrap_or("-"),
+                    s.last_result.as_deref().map(|r| r.lines().next().unwrap_or("")).unwrap_or("-")
+                );
+            }
+        }
+        ScheduleCmd::Remove { id } => {
+            println!("{}", if schedule::remove(&id)? { "Removed." } else { "No such schedule." })
+        }
+        ScheduleCmd::Pause { id } => {
+            println!("{}", if schedule::set_enabled(&id, false)? { "Paused." } else { "No such schedule." })
+        }
+        ScheduleCmd::Resume { id } => {
+            println!("{}", if schedule::set_enabled(&id, true)? { "Resumed." } else { "No such schedule." })
+        }
+        ScheduleCmd::Startup => println!("{}", schedule::install_startup(&std::env::current_exe()?)?),
+    }
+    Ok(())
+}
+
+fn memory_cmd(cfg: &Config, action: MemoryCmd) -> Result<()> {
+    use seadive::memory::{sync_github, Memory};
+    let mut m = Memory::load(&cfg.memory_dir())?;
+    match action {
+        MemoryCmd::Add { text } => {
+            let t = text.join(" ");
+            println!("{}", if m.add(&t, "you") { "Remembered." } else { "Already known." });
+            m.save()?;
+        }
+        MemoryCmd::Search { query } => {
+            for n in m.search(&query.join(" "), 10) {
+                println!("{}  [{}] {}", n.id, n.source, n.text);
+            }
+        }
+        MemoryCmd::Forget { what } => {
+            let n = m.remove(&what);
+            m.save()?;
+            println!("Forgot {n} note(s).");
+        }
+        MemoryCmd::Import { from, path, limit } => {
+            let n = match from.to_lowercase().as_str() {
+                "chatgpt" | "gpt" | "openai" => m.import_chatgpt(&path, limit)?,
+                "claude" | "anthropic" => m.import_claude(&path, limit)?,
+                "notes" | "markdown" | "md" | "github" | "files" => m.import_notes(&path, "notes")?,
+                o => bail!("import from chatgpt, claude or notes, not {o:?}"),
+            };
+            println!("Imported {n} notes. {}", m.stats());
+        }
+        MemoryCmd::Sync { repo } => {
+            m.save()?;
+            println!("{}", sync_github(m.dir(), repo.as_deref().or(cfg.memory_github.as_deref()))?);
+            println!("{}", Memory::load(m.dir())?.stats());
+        }
+        MemoryCmd::Stats => println!("{}", m.stats()),
+    }
+    Ok(())
+}
+
+fn audit_cmd(cfg: &Config, day: Option<String>, verify: bool, last: usize) -> Result<()> {
+    use seadive::audit::{read_day, verify_day, Audit};
+    let dir = cfg.audit_dir.clone().unwrap_or_else(Audit::default_dir);
+    let day = day.unwrap_or_else(|| chrono::Local::now().format("%Y-%m-%d").to_string());
+    if verify {
+        if !dir.join(format!("{day}.jsonl")).exists() {
+            bail!("no audit log for {day} in {}", dir.display());
+        }
+        match verify_day(&dir, &day) {
+            Ok(n) => println!("{day}: {n} records, none changed or removed."),
+            Err(e) => bail!("{day}: the log was tampered with: {e}"),
+        }
+        return Ok(());
+    }
+    let recs = read_day(&dir, &day)?;
+    for r in recs.iter().skip(recs.len().saturating_sub(last)) {
+        let time = r["time"].as_str().unwrap_or("").get(11..19).unwrap_or("");
+        let what = r["line"].as_str().or(r["task"].as_str()).or(r["event"].as_str()).unwrap_or("");
+        let status = r["status"].as_str().or(r["state"].as_str()).or(r["by"].as_str()).unwrap_or("");
+        println!(
+            "{time}  {:<8} {:<8} {what}  {}",
+            r["kind"].as_str().unwrap_or(""),
+            status,
+            r["message"].as_str().unwrap_or("")
+        );
+    }
+    Ok(())
+}
+
 fn start_desk(device: &str) -> Result<DeskHandle> {
     let device = device.trim().to_string();
     if device == "fake" {
@@ -349,6 +535,8 @@ fn start_desk(device: &str) -> Result<DeskHandle> {
 }
 
 fn engine(cfg: Config, confirmer: Confirmer, log: bool) -> Result<Arc<Engine>> {
+    // The capture backend reads the monitor choice when it starts.
+    std::env::set_var("SEADIVE_MONITOR", &cfg.monitor);
     let desk = start_desk(&cfg.device).context("starting screen and input")?;
     let log = if log { Log::open(cfg.log_dir()) } else { Log::none() };
     Ok(Engine::new(cfg, desk, confirmer, log))
@@ -552,6 +740,7 @@ async fn main() -> Result<()> {
             let bind = bind.unwrap_or_else(|| if phone { "0.0.0.0:8770".into() } else { cfg.api_bind.clone() });
             let token = saved_token()?;
             let e = engine(cfg, Confirmer::Dialog, true)?;
+            tokio::spawn(seadive::schedule::run_forever(e.clone()));
             seadive::api::serve(e, &bind, token, phone, true).await?;
         }
         Command::Serve { bind, token, allow_remote } => {
@@ -561,8 +750,20 @@ async fn main() -> Result<()> {
                 None => saved_token()?,
             };
             let e = engine(cfg, Confirmer::Dialog, true)?;
+            tokio::spawn(seadive::schedule::run_forever(e.clone()));
             seadive::api::serve(e, &bind, token, allow_remote, false).await?;
         }
+        Command::Daemon { bind } => {
+            let bind = bind.unwrap_or_else(|| cfg.api_bind.clone());
+            let token = saved_token()?;
+            let e = engine(cfg, Confirmer::Dialog, true)?;
+            eprintln!("SeaDive daemon: {} scheduled task(s).", seadive::schedule::load().len());
+            tokio::spawn(seadive::schedule::run_forever(e.clone()));
+            seadive::api::serve(e, &bind, token, false, false).await?;
+        }
+        Command::Schedule { action } => schedule_cmd(action)?,
+        Command::Memory { action } => memory_cmd(&cfg, action)?,
+        Command::Audit { day, verify, last } => audit_cmd(&cfg, day, verify, last)?,
         Command::Doctor => doctor(cfg).await?,
         Command::Bench { n, model } => bench(cfg, n, model).await?,
         Command::Connect { client, apply } => connect(&client, apply)?,

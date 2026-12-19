@@ -1,6 +1,6 @@
 [package]
 name = "seadive"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2021"
 rust-version = "1.85"
 description = "Fast, local-first, any-model computer-use agent with MCP and HTTP APIs"
@@ -41,6 +41,8 @@ chacha20poly1305 = "0.10"
 argon2 = "0.5"
 getrandom = "0.2"
 zeroize = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 x11rb = "0.13"

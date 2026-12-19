@@ -99,6 +99,8 @@ pub struct Engine {
     pub prompts: Arc<PromptHub>,
     browser: tokio::sync::Mutex<Option<Browser>>,
     vault: tokio::sync::Mutex<Option<Vault>>,
+    pub audit: crate::audit::Audit,
+    memory: tokio::sync::Mutex<Option<crate::memory::Memory>>,
     last: Mutex<Option<Arc<Observation>>>,
     pub tasks: Mutex<HashMap<String, TaskRecord>>,
     seq: AtomicU64,
@@ -111,7 +113,15 @@ impl Engine {
             guard.watch(desk.inject.clone());
         }
         let speaker = Speaker::new(&cfg.tts);
+        // The simulated app keeps no log unless a folder is given (tests, demos).
+        let audit = match (&cfg.audit_dir, cfg.audit && desk.backend != "fake") {
+            (Some(d), _) if cfg.audit => crate::audit::Audit::open(d.clone()),
+            (None, true) => crate::audit::Audit::open(crate::audit::Audit::default_dir()),
+            _ => crate::audit::Audit::none(),
+        };
         Arc::new(Self {
+            audit,
+            memory: tokio::sync::Mutex::new(None),
             cfg: RwLock::new(cfg),
             desk,
             guard,
@@ -151,17 +161,24 @@ impl Engine {
         let cfg = self.cfg();
         let max_el = cfg.max_elements;
         let want_el = opts.elements;
-        let (cap, elements, capture_ms, elements_ms) = self
-            .desk
-            .run(move |d| {
-                let t = Instant::now();
-                let cap = d.capture()?;
-                let capture_ms = t.elapsed().as_millis() as u64;
-                let t = Instant::now();
-                let els = if want_el { d.elements(max_el).unwrap_or_default() } else { Vec::new() };
-                Ok((cap, els, capture_ms, t.elapsed().as_millis() as u64))
-            })
-            .await?;
+        let (cap, elements, capture_ms, elements_ms) = if cfg.background {
+            // Background mode sees SeaDive's hidden browser, not your screen.
+            let t = Instant::now();
+            let bytes = self.with_browser(&cfg, async move |b| b.screenshot().await).await?;
+            let img = image::load_from_memory(&bytes)?.to_rgba8();
+            (crate::desk::Capture { img, origin: (0, 0) }, Vec::new(), t.elapsed().as_millis() as u64, 0)
+        } else {
+            self.desk
+                .run(move |d| {
+                    let t = Instant::now();
+                    let cap = d.capture()?;
+                    let capture_ms = t.elapsed().as_millis() as u64;
+                    let t = Instant::now();
+                    let els = if want_el { d.elements(max_el).unwrap_or_default() } else { Vec::new() };
+                    Ok((cap, els, capture_ms, t.elapsed().as_millis() as u64))
+                })
+                .await?
+        };
         let id = self.seq.fetch_add(1, Ordering::SeqCst) + 1;
         let prev_sig = self.last_observation().map(|o| o.sig.clone());
         let (max_w, q, marks) = (cfg.max_width, cfg.jpeg_quality, opts.marks && cfg.marks);
@@ -304,6 +321,23 @@ impl Engine {
     /// Runs one command through mode, safety and confirmation.
     /// `focused_label` names the control typing will go to, when known.
     pub async fn execute(&self, cmd: &Cmd, focused_label: Option<&str>, speak: bool) -> ActOutcome {
+        let o = self.execute_inner(cmd, focused_label, speak).await;
+        if !matches!(cmd, Cmd::Wait { .. }) {
+            self.audit.record(
+                "action",
+                serde_json::json!({
+                    "line": o.line,
+                    "status": format!("{:?}", o.status).to_lowercase(),
+                    "risk": o.risk,
+                    "message": o.message.chars().take(400).collect::<String>(),
+                    "autonomy": format!("{:?}", self.cfg().autonomy).to_lowercase(),
+                }),
+            );
+        }
+        o
+    }
+
+    async fn execute_inner(&self, cmd: &Cmd, focused_label: Option<&str>, speak: bool) -> ActOutcome {
         let line = cmd.to_string();
         let out = |status, message: String, risk: Risk| ActOutcome {
             line: line.clone(),
@@ -349,6 +383,13 @@ impl Engine {
         }
         if cmd.is_vault() {
             return self.execute_vault(cmd, &cfg, focused_label).await;
+        }
+        if cfg.background && cmd.is_input() {
+            return out(
+                Status::Denied,
+                "background mode: the mouse and keyboard belong to the user; use browser_, file, shell and sign-in commands".into(),
+                Risk::Safe,
+            );
         }
 
         let obs = match self.last_observation() {
@@ -521,12 +562,17 @@ impl Engine {
         let mut guard = self.browser.lock().await;
         if guard.is_none() {
             // Headless runs get their own profile so they never lock the visible one.
-            let profile = Config::data_dir().join(if cfg.browser_headless {
+            let profile = Config::data_dir().join(if cfg.browser_headless || cfg.background {
                 "browser-profile-headless"
             } else {
                 "browser-profile"
             });
-            *guard = Some(Browser::new(cfg.browser_port, cfg.browser_headless, cfg.browser_path.clone(), profile));
+            *guard = Some(Browser::new(
+                cfg.browser_port,
+                cfg.browser_headless || cfg.background,
+                cfg.browser_path.clone(),
+                profile,
+            ));
         }
         f(guard.as_mut().unwrap()).await
     }
@@ -671,6 +717,9 @@ impl Engine {
     }
 
     async fn fill(&self, place: &Place, text: Zeroizing<String>, enter: bool) -> Result<()> {
+        if !place.in_browser && self.cfg().background {
+            bail!("background mode types only into SeaDive's browser: browser_click the field first");
+        }
         if place.in_browser {
             let mut g = self.browser.lock().await;
             let b = g.as_mut().ok_or_else(|| anyhow!("the browser closed"))?;
@@ -717,6 +766,7 @@ impl Engine {
                     let Some(p) = self.prompts.secret(&ask).await else { break };
                     if v.unlock_with_passphrase(p.expose(), cfg.vault_unlock_minutes).is_ok() {
                         tracing::info!("vault opened with the passphrase");
+                        self.audit.record("vault", serde_json::json!({"event": "opened", "by": "passphrase"}));
                         return Ok(true);
                     }
                     ask = "vault passphrase again: the last one did not open it".into();
@@ -730,9 +780,13 @@ impl Engine {
                 Verdict::Yes => {
                     v.unlock_with_device(cfg.vault_unlock_minutes)?;
                     tracing::info!("vault opened by {method}");
+                    self.audit.record("vault", serde_json::json!({"event": "opened", "by": method}));
                     return Ok(true);
                 }
-                Verdict::No(why) => tracing::warn!("vault check {method}: {why}"),
+                Verdict::No(why) => {
+                    tracing::warn!("vault check {method}: {why}");
+                    self.audit.record("vault", serde_json::json!({"event": "check failed", "by": method}));
+                }
                 Verdict::Unavailable(why) => tracing::debug!("vault check {method} unavailable: {why}"),
             }
         }
@@ -1097,4 +1151,46 @@ fn vault_name(label: &str, place: &Place) -> String {
         return words.join(" ").to_lowercase();
     }
     place.url.as_deref().and_then(vault::host_of).unwrap_or_else(|| place.describe())
+}
+
+impl Engine {
+    async fn with_memory<R>(&self, f: impl FnOnce(&mut crate::memory::Memory) -> R) -> Option<R> {
+        let cfg = self.cfg();
+        if !cfg.memory {
+            return None;
+        }
+        let mut g = self.memory.lock().await;
+        if g.is_none() {
+            *g = crate::memory::Memory::load(&cfg.memory_dir()).map_err(|e| tracing::warn!("memory: {e}")).ok();
+        }
+        g.as_mut().map(f)
+    }
+
+    /// Notes and an earlier recipe that fit this task, for the planner.
+    pub async fn memory_context(&self, task: &str) -> String {
+        let k = self.cfg().memory_notes;
+        self.with_memory(|m| m.context_for(task, k)).await.unwrap_or_default()
+    }
+
+    /// Remembers the commands that finished a task, and syncs when set up.
+    pub async fn learn(&self, task: &str, steps: Vec<String>) {
+        let saved = self
+            .with_memory(|m| {
+                m.learn(task, steps);
+                m.save().map(|_| m.dir().to_path_buf())
+            })
+            .await;
+        if let (Some(Ok(dir)), Some(repo)) = (saved, self.cfg().memory_github) {
+            tokio::task::spawn_blocking(move || {
+                if let Err(e) = crate::memory::sync_github(&dir, Some(&repo)) {
+                    tracing::warn!("memory sync: {e}");
+                }
+            });
+        }
+    }
+
+    /// Forgets the loaded memory so the next task reads it fresh (after a CLI import).
+    pub async fn reload_memory(&self) {
+        *self.memory.lock().await = None;
+    }
 }

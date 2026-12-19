@@ -43,6 +43,9 @@ pub enum Autonomy {
     Balanced,
     /// Asks only before critical actions: payments, credentials, wiping data.
     Full,
+    /// Never asks. The only question left is before wiping a whole disk or
+    /// your home folder, which nothing can undo.
+    Unrestricted,
 }
 
 impl FromStr for Autonomy {
@@ -51,8 +54,9 @@ impl FromStr for Autonomy {
         match s.to_ascii_lowercase().as_str() {
             "careful" | "low" => Ok(Autonomy::Careful),
             "balanced" | "medium" | "default" => Ok(Autonomy::Balanced),
-            "full" | "high" | "max" | "autonomous" => Ok(Autonomy::Full),
-            o => Err(format!("unknown autonomy {o:?}: use careful, balanced or full")),
+            "full" | "high" | "autonomous" => Ok(Autonomy::Full),
+            "unrestricted" | "max" | "unleashed" | "yolo" | "no-asks" => Ok(Autonomy::Unrestricted),
+            o => Err(format!("unknown autonomy {o:?}: use careful, balanced, full or unrestricted")),
         }
     }
 }
@@ -181,6 +185,7 @@ pub fn assess(cmd: &Cmd, label: Option<&str>) -> Risk {
 
 pub fn needs_confirm(cmd: &Cmd, risk: &Risk, autonomy: Autonomy) -> bool {
     match (autonomy, risk) {
+        (Autonomy::Unrestricted, _) => is_wipe(cmd),
         (_, Risk::Critical(_)) => true,
         (Autonomy::Full, _) => false,
         (_, Risk::Risky(_)) => true,
@@ -192,6 +197,18 @@ pub fn needs_confirm(cmd: &Cmd, risk: &Risk, autonomy: Autonomy) -> bool {
             (cmd.is_input() || cmd.is_tool()) && !reads
         }
         (Autonomy::Balanced, Risk::Safe) => false,
+    }
+}
+
+/// Commands that would erase a whole disk or the home folder.
+pub fn is_wipe(cmd: &Cmd) -> bool {
+    let wipe = re(
+        r"(?i)(rm\s+(-{1,2}[a-z-]+\s+)*(/\*?|~/?\*?|\$home/?)(\s|$)|format(-volume)?\s+[a-z]:|mkfs|dd\s+if=.*\bof=/dev/|diskpart|clear-disk|remove-item\s+.*-recurse.*\s([a-z]:\\*|~|\$home|/)(\s|$)|remove-item\s+([a-z]:\\*|~|\$home|/)\s+.*-recurse|rd\s+/s\s+[a-z]:\\?\s*$|del\s+/[sq].*\s[a-z]:\\?\s*$)",
+    );
+    match cmd {
+        Cmd::Shell { command } => wipe.is_match(command),
+        Cmd::Type { text, .. } | Cmd::BrowserType { text, .. } => wipe.is_match(text),
+        _ => false,
     }
 }
 
@@ -275,6 +292,22 @@ pub fn dialog(summary: &str) -> Option<bool> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn unrestricted_asks_only_before_wiping_everything() {
+        let pay = Cmd::Click { button: Btn::Left, count: 1, target: Target::Element { id: 1 }, label: None };
+        let crit = Risk::Critical("targets \"Pay now\"".into());
+        assert!(needs_confirm(&pay, &crit, Autonomy::Full));
+        assert!(!needs_confirm(&pay, &crit, Autonomy::Unrestricted));
+        let push = Cmd::Shell { command: "git push --force origin main".into() };
+        assert!(!needs_confirm(&push, &assess(&push, None), Autonomy::Unrestricted));
+        for wipe in ["rm -rf ~/", "rm -rf /", "format D:", "Remove-Item -Recurse -Force C:\\", "diskpart"] {
+            let c = Cmd::Shell { command: wipe.into() };
+            assert!(needs_confirm(&c, &assess(&c, None), Autonomy::Unrestricted), "{wipe}");
+        }
+        assert!(!is_wipe(&Cmd::Shell { command: "rm -rf ./target".into() }));
+        assert_eq!("unrestricted".parse::<Autonomy>().unwrap(), Autonomy::Unrestricted);
+    }
     use super::*;
     use crate::command::{Btn, Target};
 

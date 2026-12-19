@@ -425,3 +425,46 @@ async fn a_locked_vault_asks_the_person_instead() {
     assert_eq!(state(&e).await["text"], "");
     assert!(asked.load(std::sync::atomic::Ordering::SeqCst) >= 2, "passphrase, then the PIN itself");
 }
+
+#[tokio::test]
+async fn finished_tasks_teach_similar_ones_and_memory_reaches_the_model() {
+    let dir = std::env::temp_dir().join(format!("seadive-e2e-mem-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let desk = DeskHandle::spawn(|| Ok(Box::new(Fake::default()) as Box<dyn Desktop>)).unwrap();
+    let cfg = Config {
+        settle_timeout_ms: 200,
+        memory_dir: Some(dir.join("memory")),
+        audit_dir: Some(dir.join("audit")),
+        vault_path: Some(dir.join("none.sdv")),
+        ..Config::default()
+    };
+    let e = Engine::new(cfg, desk, Confirmer::Deny, Log::none());
+    let mut m = seadive::memory::Memory::load(&dir.join("memory")).unwrap();
+    m.add("The user's favourite search topic is blue whales", "you");
+    m.save().unwrap();
+    assert!(e.memory_context("search for my favourite topic").await.contains("blue whales"));
+
+    let out =
+        run(&e, &["click #1\ntype \"blue whales\" enter", "done \"searched\""], "search for whales in the app").await;
+    assert_eq!(out.state, State::Done);
+    let ctx = e.memory_context("search for whales in the app please").await;
+    assert!(ctx.contains("type \"blue whales\" enter"), "the finished steps were learned: {ctx}");
+
+    // Every action and the task itself are in the audit log, and the chain is intact.
+    let day = chrono::Local::now().format("%Y-%m-%d").to_string();
+    let recs = seadive::audit::read_day(&dir.join("audit"), &day).unwrap();
+    assert!(recs.iter().any(|r| r["line"] == "click #1"));
+    assert!(recs.iter().any(|r| r["kind"] == "task" && r["state"] == "done"));
+    assert!(seadive::audit::verify_day(&dir.join("audit"), &day).is_ok());
+}
+
+#[tokio::test]
+async fn background_mode_never_touches_the_users_mouse() {
+    let desk = DeskHandle::spawn(|| Ok(Box::new(Fake::default()) as Box<dyn Desktop>)).unwrap();
+    let cfg = Config { background: true, settle_timeout_ms: 200, ..Config::default() };
+    let e = Engine::new(cfg, desk, Confirmer::Deny, Log::none());
+    let cmd = seadive::command::parse_line("click 10 10").unwrap().unwrap();
+    let o = e.execute(&cmd, None, false).await;
+    assert_eq!(o.status, Status::Denied, "{o:?}");
+    assert_eq!(state(&e).await["cursor"], serde_json::json!([640, 360]), "the pointer never moved");
+}

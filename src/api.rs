@@ -415,9 +415,97 @@ pub fn router(engine: Arc<Engine>, token: String) -> Router {
         .route("/v1/stt", post(stt))
         .route("/v1/tools", get(tools))
         .route("/v1/tools/{name}", post(tool))
+        .route("/v1/schedules", get(list_schedules).post(add_schedule))
+        .route("/v1/schedules/{id}", axum::routing::delete(delete_schedule))
+        .route("/v1/memory", get(memory_view).post(memory_add))
         .route("/mcp", post(mcp))
         .layer(axum::extract::DefaultBodyLimit::max(25 * 1024 * 1024))
         .with_state(state)
+}
+
+async fn list_schedules(State(s): State<AppState>, h: HeaderMap, Query(q): Query<TokenQuery>) -> Response {
+    auth!(s, h, q);
+    Json(json!({"schedules": crate::schedule::load()})).into_response()
+}
+
+#[derive(Deserialize)]
+struct NewSchedule {
+    when: String,
+    task: String,
+    #[serde(default)]
+    speak: bool,
+}
+
+async fn add_schedule(
+    State(s): State<AppState>,
+    h: HeaderMap,
+    Query(q): Query<TokenQuery>,
+    Json(b): Json<NewSchedule>,
+) -> Response {
+    auth!(s, h, q);
+    match crate::schedule::add(&b.when, &b.task, b.speak) {
+        Ok(sc) => Json(json!({"schedule": sc})).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({"error": e.to_string()}))).into_response(),
+    }
+}
+
+async fn delete_schedule(
+    State(s): State<AppState>,
+    h: HeaderMap,
+    Query(q): Query<TokenQuery>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> Response {
+    auth!(s, h, q);
+    match crate::schedule::remove(&id) {
+        Ok(found) => Json(json!({"removed": found})).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e.to_string()}))).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct MemoryQuery {
+    token: Option<String>,
+    q: Option<String>,
+}
+
+async fn memory_view(State(s): State<AppState>, h: HeaderMap, Query(mq): Query<MemoryQuery>) -> Response {
+    let q = TokenQuery { token: mq.token };
+    auth!(s, h, q);
+    let cfg = s.engine().cfg();
+    match crate::memory::Memory::load(&cfg.memory_dir()) {
+        Ok(m) => {
+            let notes: Vec<_> = match mq.q.as_deref().filter(|x| !x.trim().is_empty()) {
+                Some(query) => m.search(query, 20).into_iter().cloned().collect(),
+                None => m.notes.iter().rev().take(20).cloned().collect(),
+            };
+            Json(json!({"stats": m.stats(), "notes": notes})).into_response()
+        }
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e.to_string()}))).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct MemoryAdd {
+    text: String,
+}
+
+async fn memory_add(
+    State(s): State<AppState>,
+    h: HeaderMap,
+    Query(q): Query<TokenQuery>,
+    Json(b): Json<MemoryAdd>,
+) -> Response {
+    auth!(s, h, q);
+    let cfg = s.engine().cfg();
+    let r = crate::memory::Memory::load(&cfg.memory_dir()).and_then(|mut m| {
+        let added = m.add(&b.text, "you");
+        m.save().map(|_| added)
+    });
+    s.engine().reload_memory().await;
+    match r {
+        Ok(added) => Json(json!({"added": added})).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e.to_string()}))).into_response(),
+    }
 }
 
 /// Addresses this computer can be reached at on the local network, for the phone link.

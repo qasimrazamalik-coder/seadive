@@ -369,6 +369,14 @@ impl Browser {
         Ok(())
     }
 
+    /// A picture of the page, for background mode.
+    pub async fn screenshot(&mut self) -> Result<Vec<u8>> {
+        let r = self.call("Page.captureScreenshot", json!({"format": "jpeg", "quality": 85})).await?;
+        let data = r["data"].as_str().ok_or_else(|| anyhow::anyhow!("the browser sent no picture"))?;
+        use base64::Engine as _;
+        Ok(base64::engine::general_purpose::STANDARD.decode(data)?)
+    }
+
     pub fn is_headless(&self) -> bool {
         self.headless
     }

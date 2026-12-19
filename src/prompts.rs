@@ -18,6 +18,11 @@ pub fn system(cfg: &Config, img_w: u32, img_h: u32, has_elements: bool) -> Strin
     } else {
         ""
     };
+    let background_note = if cfg.background {
+        "\n- BACKGROUND MODE: the screenshot is SeaDive's own hidden browser, and the user is using the mouse and keyboard. Use only BROWSER, SIGN-IN, FILES AND SHELL and TALK commands; screen commands are refused."
+    } else {
+        ""
+    };
     let device_note = if android {
         "\n- This is a phone: click is a tap, scroll swipes, `press back`, `press home` and `press recents` work, and `open` takes a URL or an app package such as com.whatsapp."
     } else {
@@ -64,7 +69,7 @@ ask "question"            stop and ask the user when something is missing or amb
 done "summary"            the task is finished and you have checked it
 
 RULES
-- {coords}.{elements}{device_note}
+- {coords}.{elements}{device_note}{background_note}
 - Write only commands. No explanations, no markdown, no code fences.
 - For websites, prefer the BROWSER commands: browser_read, then browser_click / browser_type by number. Use screen commands for desktop apps.
 - For code, files and folders, prefer FILES AND SHELL over clicking through apps. To publish code to GitHub use git and gh with `run`.

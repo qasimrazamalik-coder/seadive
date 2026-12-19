@@ -2,13 +2,23 @@
 # SeaDive installer for macOS and Linux.
 #   curl -fsSL https://raw.githubusercontent.com/qasimrazamalik-coder/seadive/main/install.sh | sh
 # Options:  SEADIVE_CONNECT="claude-code,codex"   also wire up these AI tools
-#           SEADIVE_DIR=~/.local                  install prefix (binary goes to $SEADIVE_DIR/bin)
+#           SEADIVE_DIR=/mnt/data/seadive         install there and keep all data in $SEADIVE_DIR/data
+#                                                 (default: binary in ~/.local/bin, data in the usual places)
 set -eu
 
 repo="qasimrazamalik-coder/seadive"
 prefix="${SEADIVE_DIR:-$HOME/.local}"
 bin="$prefix/bin"
 mkdir -p "$bin"
+if [ -n "${SEADIVE_DIR:-}" ]; then
+  data="$prefix/data"
+  mkdir -p "$data"
+  for rc in "$HOME/.profile" "$HOME/.zshrc"; do
+    [ -f "$rc" ] || [ "$rc" = "$HOME/.profile" ] || continue
+    grep -q "SEADIVE_HOME=" "$rc" 2>/dev/null || echo "export SEADIVE_HOME=\"$data\"" >> "$rc"
+  done
+  export SEADIVE_HOME="$data"
+fi
 
 say() { printf '  \033[36m%s\033[0m\n' "$1"; }
 

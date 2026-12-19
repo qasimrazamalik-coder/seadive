@@ -31,8 +31,9 @@ mode = "drive"
 
 # careful  = asks before every click, keystroke and command
 # balanced = asks before sending, deleting, closing, publishing, pushing
-# full     = never stops to ask, except: passwords, PINs, one-time codes,
-#            payments and destructive commands (those always ask "Are you sure?")
+# full     = never stops to ask, except: typing into password fields,
+#            payments and destructive commands (those ask "Are you sure?")
+# unrestricted = never asks, except before wiping a whole disk or your home folder
 autonomy = "full"
 
 # 0 = no step limit: it keeps going until the task is done or you stop it.
@@ -98,3 +99,17 @@ vault_auto_fill = true
 # Ask once before using a saved value that is not tied to a site yet.
 vault_ask_unbound = true
 # vault_path = "D:/secure/seadive-vault.sdv"
+
+# ---- background, screens, memory, audit ----------------------------------------
+# Work only in SeaDive's hidden browser, files and shell; never touch your mouse.
+background = false
+# "primary", "all" (every monitor as one desktop) or a number.
+monitor = "primary"
+# Notes about you and the steps of finished tasks, given to the model.
+memory = true
+memory_notes = 6
+# memory_dir = "D:/SeaDive/memory"
+# Sync memory with a private GitHub repo after every finished task.
+# memory_github = "qasimrazamalik-coder/seadive-memory"
+# Every action in data/audit/<day>.jsonl; `seadive audit --verify` checks it.
+audit = true

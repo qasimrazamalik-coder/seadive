@@ -118,6 +118,30 @@ pub async fn run(
     task_id: &str,
     tx: &mpsc::UnboundedSender<Event>,
 ) -> Outcome {
+    let mut done_lines = Vec::new();
+    let out = run_inner(engine, planners, decider, task, opts, task_id, tx, &mut done_lines).await;
+    engine.audit.record(
+        "task",
+        serde_json::json!({"id": task_id, "task": task, "state": format!("{:?}", out.state).to_lowercase(), "summary": out.summary, "steps": out.steps, "ms": out.ms}),
+    );
+    // A task the model finished teaches the next similar one.
+    if out.state == State::Done && out.steps > 0 && !done_lines.is_empty() {
+        engine.learn(task, done_lines).await;
+    }
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_inner(
+    engine: &Arc<Engine>,
+    planners: &[Provider],
+    decider: Option<&Decider>,
+    task: &str,
+    opts: RunOpts,
+    task_id: &str,
+    tx: &mpsc::UnboundedSender<Event>,
+    done_lines: &mut Vec<String>,
+) -> Outcome {
     let t_task = Instant::now();
     let cfg = engine.cfg();
     let speak = opts.speak || cfg.speak || voice::wants_voice(task);
@@ -159,6 +183,7 @@ pub async fn run(
         return finish(State::Failed, "no model configured".into(), 0, answers);
     }
 
+    let memory_ctx = engine.memory_context(task).await;
     let mut history: Vec<String> = Vec::new();
     let mut recent: Vec<(String, f32)> = Vec::new();
     let mut empty_turns = 0;
@@ -192,6 +217,7 @@ pub async fn run(
         };
         let mut system = prompts::system(&cfg, obs.model_w, obs.model_h, !obs.elements.is_empty());
         system.push_str(&engine.vault_hint().await);
+        system.push_str(&memory_ctx);
         let user = prompts::step(task, &history, &obs.elements, step, limit, obs.scale, obs.origin);
         emit(
             tx,
@@ -227,6 +253,7 @@ pub async fn run(
                     verify_refusals: &mut verify_refusals,
                     clocks: &mut clocks,
                     tx,
+                    done_lines: &mut *done_lines,
                 },
             )
             .await;
@@ -295,6 +322,7 @@ struct TurnState<'a> {
     verify_refusals: &'a mut u32,
     clocks: &'a mut StepClocks,
     tx: &'a mpsc::UnboundedSender<Event>,
+    done_lines: &'a mut Vec<String>,
 }
 
 /// One model reply, its lines run as they stream in. `Err` only when the
@@ -438,6 +466,9 @@ async fn one_turn(
                 outcome: format!("{:?}", o.status),
             });
             emit(tx, Event::Action { outcome: o.clone() });
+            if o.status == Status::Done {
+                st.done_lines.push(o.line.clone());
+            }
             st.history.push(history_line(&o));
             match o.status {
                 Status::Interrupted => {

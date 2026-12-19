@@ -489,9 +489,10 @@ pub mod native {
         use super::super::Capture;
         use anyhow::{anyhow, Result};
 
-        /// Primary-monitor capture through xcap.
+        /// Capture through xcap: the primary monitor, one chosen monitor, or all
+        /// of them stitched into one picture of the whole desktop.
         pub struct Backend {
-            monitor: xcap::Monitor,
+            monitors: Vec<xcap::Monitor>,
         }
 
         impl Backend {
@@ -500,19 +501,46 @@ pub mod native {
             #[cfg(target_os = "macos")]
             pub const NAME: &'static str = "macos";
             pub fn new() -> Result<Self> {
+                let sel = std::env::var("SEADIVE_MONITOR").unwrap_or_default();
                 let mons = xcap::Monitor::all().map_err(|e| anyhow!("monitors: {e}"))?;
-                let monitor = mons
+                let primary = mons
                     .iter()
                     .find(|m| m.is_primary().unwrap_or(false))
                     .or_else(|| mons.first())
                     .cloned()
                     .ok_or_else(|| anyhow!("no monitor found"))?;
-                Ok(Self { monitor })
+                let monitors = match sel.trim() {
+                    "all" => mons,
+                    "" | "primary" => vec![primary],
+                    n => {
+                        let i: usize = n.parse().map_err(|_| anyhow!("monitor must be primary, all or a number"))?;
+                        let m = mons.get(i.saturating_sub(1)).cloned();
+                        vec![m.ok_or_else(|| anyhow!("there is no monitor {i}; this computer has {}", mons.len()))?]
+                    }
+                };
+                Ok(Self { monitors })
             }
             pub fn grab(&mut self) -> Result<Capture> {
-                let img = self.monitor.capture_image().map_err(|e| anyhow!("capture: {e}"))?;
-                let origin = (self.monitor.x().unwrap_or(0), self.monitor.y().unwrap_or(0));
-                Ok(Capture { img, origin })
+                if self.monitors.len() == 1 {
+                    let m = &self.monitors[0];
+                    let img = m.capture_image().map_err(|e| anyhow!("capture: {e}"))?;
+                    return Ok(Capture { img, origin: (m.x().unwrap_or(0), m.y().unwrap_or(0)) });
+                }
+                // Several monitors: place each picture where it sits on the desktop.
+                let mut shots = Vec::with_capacity(self.monitors.len());
+                for m in &self.monitors {
+                    let img = m.capture_image().map_err(|e| anyhow!("capture: {e}"))?;
+                    shots.push((m.x().unwrap_or(0), m.y().unwrap_or(0), img));
+                }
+                let min_x = shots.iter().map(|s| s.0).min().unwrap_or(0);
+                let min_y = shots.iter().map(|s| s.1).min().unwrap_or(0);
+                let max_x = shots.iter().map(|s| s.0 + s.2.width() as i32).max().unwrap_or(1);
+                let max_y = shots.iter().map(|s| s.1 + s.2.height() as i32).max().unwrap_or(1);
+                let mut canvas = image::RgbaImage::new((max_x - min_x) as u32, (max_y - min_y) as u32);
+                for (x, y, img) in &shots {
+                    image::imageops::replace(&mut canvas, img, (*x - min_x) as i64, (*y - min_y) as i64);
+                }
+                Ok(Capture { img: canvas, origin: (min_x, min_y) })
             }
 
             #[cfg(target_os = "windows")]

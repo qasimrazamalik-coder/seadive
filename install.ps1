@@ -1,13 +1,19 @@
 # SeaDive installer for Windows.
 #   irm https://raw.githubusercontent.com/qasimrazamalik-coder/seadive/main/install.ps1 | iex
-# Options (set before running):  $env:SEADIVE_CONNECT = "claude-code,codex"   # also wire up these AI tools
-# It installs to %LOCALAPPDATA%\SeaDive and adds it to your PATH (current user only, no admin).
+# Options (set before running):
+#   $env:SEADIVE_DIR = "D:\SeaDive"              # install and keep all data on another drive
+#   $env:SEADIVE_CONNECT = "claude-code,codex"   # also wire up these AI tools
+# By default it installs to %LOCALAPPDATA%\SeaDive and adds it to your PATH (current user only, no admin).
 
 $ErrorActionPreference = 'Stop'
 $repo = 'qasimrazamalik-coder/seadive'
-$root = Join-Path $env:LOCALAPPDATA 'SeaDive'
+$root = if ($env:SEADIVE_DIR) { $env:SEADIVE_DIR } else { Join-Path $env:LOCALAPPDATA 'SeaDive' }
 $bin = Join-Path $root 'bin'
-New-Item -ItemType Directory -Force -Path $bin | Out-Null
+$data = Join-Path $root 'data'
+New-Item -ItemType Directory -Force -Path $bin, $data | Out-Null
+# Settings, vault, memory, schedules, logs and the browser profile all go here.
+[Environment]::SetEnvironmentVariable('SEADIVE_HOME', $data, 'User')
+$env:SEADIVE_HOME = $data
 
 function Say($m) { Write-Host "  $m" -ForegroundColor Cyan }
 
@@ -47,6 +53,8 @@ if (($userPath -split ';') -notcontains $bin) {
 }
 
 $exe = Join-Path $bin 'seadive.exe'
+Say "Program: $bin"
+Say "Data:    $data"
 & $exe doctor
 
 if ($env:SEADIVE_CONNECT) {
