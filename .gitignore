@@ -1,0 +1,5 @@
+/target
+*.jpg
+*.png
+!assets/**
+.env

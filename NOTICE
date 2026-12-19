@@ -1,0 +1,23 @@
+Shaheen
+Copyright (c) 2026 Qasim Raza Malik
+Licensed under MIT OR Apache-2.0.
+
+Shaheen is an independent project with no affiliation with OpenAI or any of
+the projects below. Its code was written from scratch. Its design learned from
+reading these open-source projects, and thanks are due to their authors:
+
+- Freefall (MIT): streaming one command per line, instant commands with no
+  model, a separate fast decision model, timing clocks.
+  https://github.com/walidboulanouar/freefall
+- DeskDive (MIT OR Apache-2.0): a native Rust single binary, physical takeover,
+  local confirmation that MCP clients cannot approve.
+  https://github.com/lymvista/DeskDive
+- localdive (Apache-2.0): accessibility tree first with visual fallback, a
+  one-forward-pass logprob decider, fully local operation.
+  https://github.com/EschatiaLabs/localdive
+- Opendive (MIT): change-based action verification, control modes, treating
+  screen text as untrusted data.
+  https://github.com/BOT-HARI-01/opendive
+
+Shaheen depends on many Rust crates, each under its own license; see
+Cargo.lock and `cargo license` for the full list.

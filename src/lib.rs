@@ -1,0 +1,37 @@
+//! Shaheen: a fast, local-first, any-model computer-use agent.
+//!
+//! Layers, from the screen up:
+//! - [`desk`]: one thread that owns screen capture, accessibility and input.
+//! - [`frame`] and [`marks`]: change detection, downscaling, numbered element marks.
+//! - [`command`]: the one-line command grammar models write, plus instant commands
+//!   that need no model at all.
+//! - [`safety`] and [`guard`]: a local policy outside the model, local-only
+//!   confirmation, double-Escape stop and physical takeover.
+//! - [`provider`] and [`decider`]: thin HTTP clients for any OpenAI-compatible
+//!   server (Ollama, llama.cpp, vLLM, LM Studio, OpenRouter, Qwen, DeepSeek...)
+//!   and Anthropic, plus a one-token logprob decider.
+//! - [`agent`]: the observe, stream, act, verify loop.
+//! - [`mcp`] and [`api`]: the same engine for Claude Code, Codex, Cursor and any
+//!   HTTP client.
+
+pub mod agent;
+pub mod api;
+pub mod command;
+pub mod config;
+pub mod decider;
+pub mod desk;
+pub mod engine;
+pub mod frame;
+pub mod guard;
+pub mod marks;
+pub mod mcp;
+pub mod prompts;
+pub mod provider;
+pub mod safety;
+pub mod timing;
+pub mod voice;
+
+/// Milliseconds since the Unix epoch.
+pub fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
