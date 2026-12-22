@@ -84,7 +84,9 @@ pub async fn shell(command: &str, cwd: &Path, timeout_s: u64) -> Result<String> 
     #[cfg(target_os = "windows")]
     {
         cmd = tokio::process::Command::new("powershell");
-        cmd.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", command]);
+        // Without this, Windows PowerShell answers in an old code page and Urdu turns into "????".
+        let command = format!("[Console]::OutputEncoding = New-Object Text.UTF8Encoding $false; {command}");
+        cmd.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &command]);
     }
     #[cfg(not(target_os = "windows"))]
     {
@@ -334,9 +336,15 @@ mod tests {
     #[tokio::test]
     async fn shell_returns_exit_code_and_output() {
         let tmp = std::env::temp_dir();
-        let out = shell("echo hello && echo oops 1>&2", &tmp, 10).await.unwrap();
-        assert!(out.starts_with("exit 0") && out.contains("hello") && out.contains("[stderr] oops"), "{out}");
-        let out = shell("exit 3", &tmp, 10).await.unwrap();
+        let both = if cfg!(windows) {
+            "Write-Output 'hello سلام'; [Console]::Error.WriteLine('oops')"
+        } else {
+            "echo 'hello سلام' && echo oops 1>&2"
+        };
+        // The first PowerShell on a busy computer can take many seconds.
+        let out = shell(both, &tmp, 90).await.unwrap();
+        assert!(out.starts_with("exit 0") && out.contains("hello سلام") && out.contains("[stderr] oops"), "{out}");
+        let out = shell("exit 3", &tmp, 90).await.unwrap();
         assert!(out.starts_with("exit 3"), "{out}");
         assert!(shell("sleep 5", &tmp, 1).await.unwrap_err().to_string().contains("timed out"));
     }

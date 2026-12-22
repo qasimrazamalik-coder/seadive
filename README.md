@@ -14,7 +14,7 @@
 
 <p align="center"><img src="assets/demo.gif" alt="SeaDive carrying out a task: it asks for a detail, types it and finishes" width="92%"><br><sub>The real app with a scripted model and a simulated screen.</sub></p>
 
-> **Beta.** Best tested on Linux. The Windows version is tested under Wine, not yet on a real PC. The macOS version and Android control have not run on real hardware. No success rate has been measured with a real model yet. See [Limits](docs/limits.md).
+> **Beta.** Best tested on Linux. The Windows version is tested under Wine, not yet on a real PC. The macOS version passes its automated tests on a real Mac, but nobody has used it for daily work yet. Android control has not run on a real phone. No success rate has been measured with a real model yet. See [Limits](docs/limits.md).
 
 ## Install
 

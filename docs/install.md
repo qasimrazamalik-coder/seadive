@@ -32,7 +32,7 @@ Windows may show "Windows protected your PC" because the program is not signed y
 
 ## macOS
 
-The macOS version is built automatically and has not been tested on a real Mac yet.
+The macOS version passes its automated tests on a real Mac, but it has not been used for daily work yet.
 
 1. Open **Terminal** and paste:
 

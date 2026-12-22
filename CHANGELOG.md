@@ -12,6 +12,7 @@ First public release.
 - `seadive stop`, and Stop now closes an open question.
 - The model cannot reach SeaDive's own vault, settings or logs.
 - macOS: `/etc` and `/var` are now protected from deletion like the other system folders.
+- Windows: command output in Urdu and other scripts is read correctly.
 - Feedback button in the app.
 
 ## Before the first public release
