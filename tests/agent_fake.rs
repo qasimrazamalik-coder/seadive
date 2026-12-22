@@ -1,5 +1,7 @@
 //! End-to-end: the real agent loop, engine, safety gate and settle logic,
 //! against the simulated app with a scripted model.
+// The vault tests use a Unix shell as the unlock check.
+#![cfg_attr(windows, allow(dead_code, unused_imports))]
 
 use std::sync::Arc;
 

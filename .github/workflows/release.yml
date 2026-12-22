@@ -22,7 +22,7 @@ jobs:
     env:
       RUSTFLAGS: ${{ matrix.os == 'windows-latest' && '-C target-feature=+crt-static' || '' }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
@@ -38,7 +38,7 @@ jobs:
           cp -r skills dist/
           cd dist
           if [ "${{ runner.os }}" = "Windows" ]; then 7z a ../seadive-${{ matrix.target }}.zip .; else tar czf ../seadive-${{ matrix.target }}.tar.gz *; fi
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: seadive-${{ matrix.target }}
           path: seadive-${{ matrix.target }}.*
@@ -52,8 +52,8 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           path: files
           merge-multiple: true
@@ -72,7 +72,7 @@ jobs:
         os: [windows-latest, macos-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install as a person would (Windows)
         if: runner.os == 'Windows'
         shell: pwsh

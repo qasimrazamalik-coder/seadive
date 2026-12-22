@@ -57,6 +57,8 @@ pub fn is_protected(path: &Path) -> bool {
     }
     let s = canon.to_string_lossy().to_lowercase().replace('\\', "/");
     let s = s.trim_start_matches("//?/");
+    // On macOS /etc, /var and /tmp are links into /private.
+    let s = s.strip_prefix("/private").filter(|r| r.starts_with('/')).unwrap_or(s);
     const SYSTEM: &[&str] = &[
         "c:/windows",
         "c:/program files",
@@ -301,6 +303,8 @@ mod tests {
         assert!(is_protected(&home()));
         assert!(is_protected(Path::new("/usr")));
         assert!(is_protected(Path::new("/etc")));
+        assert!(is_protected(Path::new("/private/etc")));
+        assert!(is_protected(Path::new("/private/var")));
         let tmp = std::env::temp_dir().join("seadive-protect-test");
         std::fs::create_dir_all(&tmp).unwrap();
         assert!(!is_protected(&tmp));
