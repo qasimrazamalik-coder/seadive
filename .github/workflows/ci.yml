@@ -30,3 +30,8 @@ jobs:
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
       - run: cargo build --release
+      # A real desktop of each system: does the program start, see and act?
+      - run: cargo run --release -- demo
+      - name: What this machine can do
+        run: cargo run --release -- doctor
+        continue-on-error: true

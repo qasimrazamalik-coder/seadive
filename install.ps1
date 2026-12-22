@@ -19,6 +19,7 @@ function Say($m) { Write-Host "  $m" -ForegroundColor Cyan }
 
 Say 'Installing SeaDive...'
 $installed = $false
+$badFile = $false
 try {
     $rel = Invoke-RestMethod -UseBasicParsing "https://api.github.com/repos/$repo/releases/latest"
     $asset = $rel.assets | Where-Object { $_.name -like '*x86_64-pc-windows-msvc.zip' } | Select-Object -First 1
@@ -26,6 +27,15 @@ try {
         $zip = Join-Path $env:TEMP 'seadive.zip'
         Say "Downloading $($rel.tag_name)"
         Invoke-WebRequest -UseBasicParsing $asset.browser_download_url -OutFile $zip
+        $sums = $rel.assets | Where-Object { $_.name -eq 'SHA256SUMS' } | Select-Object -First 1
+        if ($sums) {
+            $sumFile = Join-Path $env:TEMP 'seadive-SHA256SUMS'
+            Invoke-WebRequest -UseBasicParsing $sums.browser_download_url -OutFile $sumFile
+            $line = Get-Content $sumFile | Where-Object { $_ -like "*$($asset.name)" } | Select-Object -First 1
+            $hash = (Get-FileHash $zip -Algorithm SHA256).Hash
+            if (-not $line -or ($line -split '\s+')[0] -ne $hash) { $badFile = $true; throw 'checksum' }
+            Say 'Checksum matches.'
+        }
         $tmp = Join-Path $env:TEMP 'seadive-unpack'
         if (Test-Path $tmp) { Remove-Item -Recurse -Force $tmp }
         Expand-Archive $zip -DestinationPath $tmp -Force
@@ -34,7 +44,8 @@ try {
         $installed = $true
     }
 } catch {
-    Say 'No prebuilt release found.'
+    if ($badFile) { throw 'The download does not match its published checksum. Nothing was installed.' }
+    Say 'No prebuilt release could be installed.'
 }
 
 if (-not $installed) {

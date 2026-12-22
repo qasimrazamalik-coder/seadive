@@ -1,0 +1,43 @@
+---
+title: "Command reference"
+description: "The one-line commands the AI model writes in SeaDive, and the command-line programs you run yourself."
+---
+
+# Commands
+
+## Commands the model writes
+
+```text
+Screen   click X Y ["label"] | click #N | double_click | right_click | move | drag X1 Y1 X2 Y2
+         type "text" [enter] | press ctrl+t | scroll down 5 | open "url, file or app" | wait 500
+Sign-in  type_secret "name" [enter] | type_otp "name" [enter] | type_otp "sms" | new_password "name" | save_totp "name" "key"
+Browser  browser_open "url" | browser_read | browser_click "[N]" | browser_type "[N]" "text" [enter] | browser_back
+         browser_select "[N]" "option" | browser_upload "[N]" "file" | browser_scroll down 2 | browser_press "Enter"
+         browser_wait "text" | browser_tabs | browser_tab 2 | browser_tab new | browser_tab close
+Windows  windows | focus_window "title" | maximize_window | minimize_window | restore_window | close_window
+See      read_text [X Y W H] | clipboard_get | clipboard_set "text"
+Files    run "command" | write_file "path" "content" | read_file | list | mkdir | move_file | delete
+Talk     say "…" | answer "…" | ask "…" | note "a fact to keep for this task" | done "…"
+```
+
+Some requests need no model at all and run in a fraction of a millisecond. Examples: "scroll down", "new tab", "zoom in", "go back", "open github.com", `press ctrl+t`, and Roman Urdu like "neeche scroll karo".
+
+## Commands you run
+
+| Command | What it does |
+|---|---|
+| `seadive ui` | Opens the app in your browser |
+| `seadive run "…"` | Does one task |
+| `seadive stop` | Stops every running task |
+| `seadive doctor` | Checks capture, input, model and voice |
+| `seadive demo` | Plays a scripted task in a simulated app; touches nothing |
+| `seadive listen` | Waits for "Hey SeaDive" |
+| `seadive schedule` | Tasks on a timetable |
+| `seadive memory` | What SeaDive remembers |
+| `seadive vault` | Saved passwords, PINs and 2FA keys |
+| `seadive audit` | Every action it took |
+| `seadive connect` | Sets it up in Claude Code, Codex and others |
+| `seadive record` | Films the screen |
+| `seadive bench` | Measures speed on your computer |
+
+Add `--help` to any command for its options.

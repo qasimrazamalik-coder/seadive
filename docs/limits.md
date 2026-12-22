@@ -1,0 +1,31 @@
+---
+title: "Limits: what is not tested or not built yet"
+description: "An honest list of what SeaDive 0.7 cannot do yet and which parts have not run on real hardware."
+---
+
+# Limits
+
+SeaDive 0.7 is a **beta**. It has been tested with a scripted stand-in model, not yet measured on real tasks with a real AI model, so no success rate is claimed.
+
+- **Windows Hello, fingerprint readers and phone codes have not run on real hardware.** Filling saved values, binding them to sites and apps, authenticator codes, unlocking with your own check or a spoken passphrase, and refusing wrong sites are tested on Linux, the simulated app and headless Chrome.
+- **Windows is tested under Wine, not on a real PC.** Wine has no PowerShell, Windows OCR, Windows Hello or full UI Automation, so those paths and the numbered controls there are unproven. macOS code has not been compiled or run by its author yet; CI does the first build. Android control is unit-tested against real `uiautomator` output but has not driven a phone yet.
+- **No numbered controls on macOS yet** (AX is next); there the model targets pixels. On Linux they come from AT-SPI, which needs the accessibility bus that GNOME, KDE and most desktops start. Set `SEADIVE_NO_ATSPI=1` to turn it off.
+- **Multi-monitor capture on Windows and macOS has not run on real screens yet** (it type-checks against the same library). On Linux it always sees the whole desktop.
+- **Wayland works on compositors that offer the wlroots protocols** (tested on Sway; window control is Sway only) and needs `grim`. GNOME and KDE do not offer them, so choose an X11 session there. The overlay, Esc twice and pausing when you touch the mouse do not work on Wayland.
+- **Frames from another website** inside a page are not readable through `browser_*`; SeaDive says so and uses the screen for them.
+- **`seadive listen` is tested with a recorded WAV file and a stand-in speech server, not with a real microphone or a real Whisper model yet.**
+- **The overlay draws on Linux X11, where its look and click-through are tested.** The Windows version type-checks against the Windows API but has not run on Windows yet. macOS has no overlay yet.
+- **iPhones can't be controlled** (an iOS restriction); the web app works on them as a remote.
+- **The stop guard samples input every 12 ms.** A key tapped faster than that can be missed, but normal presses are caught.
+- **Accuracy depends on the model.** Small local models miss more than large ones. Numbered controls and DOM-level browser commands help most.
+
+## Roadmap
+
+- Realtime voice-and-screen mode (Gemini Live, OpenAI Realtime)
+- Wayland on GNOME and KDE (desktop portals)
+- Numbered controls on macOS (AX)
+- DXGI Desktop Duplication capture on Windows
+- Blink and head-turn liveness check for webcam face unlock
+- macOS overlay
+- A public task benchmark with success rates per model
+- A native Android companion app

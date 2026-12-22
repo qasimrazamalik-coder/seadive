@@ -1,0 +1,15 @@
+cff-version: 1.2.0
+message: "If you use SeaDive in research, please cite it."
+title: "SeaDive: an open-source computer-use agent"
+type: software
+authors:
+  - given-names: Qasim Raza
+    family-names: Malik
+version: 0.7.0
+date-released: 2026-12-22
+license:
+  - MIT
+  - Apache-2.0
+repository-code: "https://github.com/qasimrazamalik-coder/seadive"
+url: "https://qasimrazamalik-coder.github.io/seadive/"
+keywords: [computer-use agent, desktop automation, MCP server, Rust, local LLM]

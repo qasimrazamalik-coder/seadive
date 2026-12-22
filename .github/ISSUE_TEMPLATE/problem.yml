@@ -1,0 +1,29 @@
+name: Report a problem
+description: Something is broken, slow, or did the wrong thing
+title: "[Problem] "
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: This page is public. Remove passwords, keys and private details first.
+  - type: textarea
+    id: details
+    attributes:
+      label: What happened, and what did you expect?
+    validations: { required: true }
+  - type: dropdown
+    id: system
+    attributes:
+      label: Your system
+      options: [Windows, macOS, Linux X11, Linux Wayland, Android, Not sure]
+    validations: { required: true }
+  - type: input
+    id: version
+    attributes:
+      label: SeaDive version and model
+      placeholder: "0.7.0, ollama:qwen3-vl:8b"
+  - type: textarea
+    id: doctor
+    attributes:
+      label: What does "seadive doctor" print?
+      render: text

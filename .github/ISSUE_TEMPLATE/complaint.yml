@@ -1,0 +1,14 @@
+name: Make a complaint
+description: Something about SeaDive or how the project is run upset you
+title: "[Complaint] "
+body:
+  - type: textarea
+    id: details
+    attributes:
+      label: What went wrong?
+      description: Be as direct as you like. This page is public; to complain privately, email iamqasimrazamalik@gmail.com.
+    validations: { required: true }
+  - type: textarea
+    id: fix
+    attributes:
+      label: What would put it right?

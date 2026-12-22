@@ -1,0 +1,70 @@
+---
+title: "SeaDive FAQ"
+description: "Short answers about SeaDive - what it is, price, privacy, supported systems and models, safety, MCP, and how it relates to OpenAI Skydive."
+---
+
+# Frequently asked questions
+
+## What is SeaDive?
+
+SeaDive is a free, open-source computer-use agent written in Rust. You type or say what you want, and it uses your screen, mouse, keyboard, browser, files and terminal to do it.
+
+## What is a computer-use agent?
+
+A computer-use agent is an AI program that operates a computer the way a person does: it looks at the screen, then clicks, types and scrolls until a task is finished.
+
+## Is SeaDive free?
+
+Yes. The code is free under the MIT or Apache-2.0 licence. Running a local model costs nothing per task. If you use an API model, you pay that provider.
+
+## Does SeaDive work offline?
+
+Yes, with a local model through Ollama, llama.cpp, vLLM or LM Studio. You need the internet to download SeaDive and the model, and for tasks that use websites.
+
+## Does SeaDive send my screen anywhere?
+
+Not with a local model. With an API model, screenshots and task text go to the provider you chose. SeaDive itself has no account and no telemetry.
+
+## Which systems does it run on?
+
+Windows, macOS and Linux, and it can control Android phones over ADB. Linux is the most tested. Windows has been tested under Wine, and macOS and Android have not been tested on real hardware yet.
+
+## Which AI models work with SeaDive?
+
+Any vision model with an OpenAI-compatible, Anthropic or Gemini API. That includes local models in Ollama and models from Anthropic, OpenAI, Google, xAI, Alibaba and OpenRouter.
+
+## What hardware do I need?
+
+SeaDive itself is small and needs no GPU. A local 8B vision model needs a graphics card with about 8 GB of memory. With an API model, any ordinary laptop will do.
+
+## Is it safe to let an AI control my computer?
+
+There is always some risk. By default, SeaDive asks before payments and destructive commands, never shows saved passwords to the model, logs every action and stops when you press Esc twice. Start in dry-run or careful mode and watch it work.
+
+## Can I use SeaDive with Claude Code, Codex or Cursor?
+
+Yes. SeaDive is an MCP server. Run `seadive connect claude-code --apply`, or use `codex`, `cursor`, `claude-desktop`, `windsurf`, `gemini` or `vscode` in its place.
+
+## Is SeaDive an alternative to OpenAI Skydive?
+
+It does a similar job in an open-source way, with any model, on more systems. SeaDive is independent and not connected to OpenAI. See the [comparison](comparison.md) for the differences, including where Skydive is ahead.
+
+## Can SeaDive control an iPhone?
+
+No. iOS does not allow it. You can open the SeaDive web app on an iPhone and use it as a remote for your computer.
+
+## How do I stop SeaDive?
+
+Press Esc twice, press the red Stop button, or run `seadive stop` in any terminal. On Linux Wayland use the button or `seadive stop`.
+
+## Which languages can I speak?
+
+The app's microphone offers 46 languages. With a local Whisper server, SeaDive understands the languages Whisper supports, about 99.
+
+## Who makes SeaDive?
+
+[Qasim Raza Malik](https://github.com/qasimrazamalik-coder), a developer from Pakistan. Anyone can contribute.
+
+## How do I suggest something or complain?
+
+Use the [feedback page](feedback.md) or the **Feedback** button in the app.

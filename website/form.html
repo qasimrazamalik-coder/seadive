@@ -1,0 +1,34 @@
+<form class="feedback" id="fb" action="https://github.com/qasimrazamalik-coder/seadive/issues/new/choose">
+<fieldset><legend>What kind of feedback is it?</legend>
+<label><input type="radio" name="kind" value="suggestion" checked> Suggestion</label>
+<label><input type="radio" name="kind" value="problem"> Problem</label>
+<label><input type="radio" name="kind" value="complaint"> Complaint</label></fieldset>
+<label for="fb-text">Your message</label>
+<textarea id="fb-text" rows="6" maxlength="4000" required placeholder="What should be better?"></textarea>
+<p class="error" id="fb-error" role="alert"></p>
+<div class="cta"><button type="submit">Continue on GitHub</button><button type="button" class="second" id="fb-mail">Send by email</button></div>
+<p class="hint">GitHub needs a free account and your post is public. Email is private. Nothing is sent until you press send there.</p>
+</form>
+<script>
+(() => {
+  const f = document.getElementById('fb'), t = document.getElementById('fb-text'), e = document.getElementById('fb-error');
+  const read = () => {
+    const text = t.value.trim();
+    e.textContent = text ? '' : 'Write a few words first.';
+    if (!text) { t.focus(); return null; }
+    const kind = f.elements.kind.value;
+    return { kind, name: kind[0].toUpperCase() + kind.slice(1), text };
+  };
+  f.noValidate = true;
+  f.addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    const m = read(); if (!m) return;
+    const q = new URLSearchParams({ template: m.kind + '.yml', title: `[${m.name}] ${m.text.split('\n')[0].slice(0, 60)}`, details: m.text });
+    window.open('https://github.com/qasimrazamalik-coder/seadive/issues/new?' + q, '_blank', 'noopener');
+  });
+  document.getElementById('fb-mail').addEventListener('click', () => {
+    const m = read(); if (!m) return;
+    location.href = `mailto:iamqasimrazamalik@gmail.com?subject=${encodeURIComponent('SeaDive: ' + m.name)}&body=${encodeURIComponent(m.text)}`;
+  });
+})();
+</script>

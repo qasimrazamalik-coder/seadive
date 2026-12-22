@@ -39,6 +39,16 @@ if [ -n "$target" ] && command -v curl >/dev/null 2>&1; then
     say "Downloading $url"
     tmp="$(mktemp -d)"
     curl -fsSL "$url" -o "$tmp/seadive.tar.gz"
+    if curl -fsSL "${url%/*}/SHA256SUMS" -o "$tmp/sums" 2>/dev/null; then
+      want="$(grep "$target" "$tmp/sums" | cut -d' ' -f1)"
+      if command -v sha256sum >/dev/null 2>&1; then got="$(sha256sum "$tmp/seadive.tar.gz" | cut -d' ' -f1)"
+      else got="$(shasum -a 256 "$tmp/seadive.tar.gz" | cut -d' ' -f1)"; fi
+      if [ "$want" != "$got" ]; then
+        echo "The download does not match its published checksum. Nothing was installed." >&2
+        exit 1
+      fi
+      say "Checksum matches."
+    fi
     tar -xzf "$tmp/seadive.tar.gz" -C "$tmp"
     install -m 755 "$tmp/seadive" "$bin/seadive"
     rm -rf "$tmp"
@@ -78,4 +88,4 @@ fi
 
 printf '\n  \033[32mSeaDive is ready.\033[0m Try:\n'
 echo '    seadive ui'
-echo '    seadive run "open the browser and search for the weather in Abbottabad"'
+echo '    seadive run "open the browser and search for sea turtles"'

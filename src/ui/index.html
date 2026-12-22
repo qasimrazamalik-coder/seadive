@@ -129,6 +129,7 @@ pre { margin: 6px 0 0; padding: 10px; max-height: 260px; overflow: auto; border-
 .modal p { margin: 0 0 14px; color: var(--text); white-space: pre-wrap; word-break: break-word; }
 .modal .note { font-size: 12px; color: var(--muted); }
 .modal input { width: 100%; padding: 12px 14px; border-radius: 12px; border: 1px solid var(--line); background: rgba(2, 12, 25, .7); color: var(--foam); font-size: 16px; margin-bottom: 12px; }
+.modal select, .modal textarea { width: 100%; padding: 12px 14px; border-radius: 12px; border: 1px solid var(--line); background: #03172a; color: var(--foam); font: inherit; font-size: 16px; margin-bottom: 12px; resize: vertical; }
 .row { display: flex; gap: 10px; justify-content: flex-end; }
 .btn { padding: 10px 18px; border-radius: 12px; font-weight: 600; border: 1px solid var(--line); background: rgba(95, 242, 223, .06); }
 .btn.primary { background: linear-gradient(135deg, var(--aqua), var(--teal)); color: var(--abyss); border: 0; }
@@ -182,6 +183,9 @@ pre { margin: 6px 0 0; padding: 10px; max-height: 260px; overflow: auto; border-
   <div class="spacer"></div>
   <button class="icon-btn only-mobile" id="btn-screen" title="Show the screen" aria-label="Show the screen">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>
+  </button>
+  <button class="icon-btn" id="btn-feedback" title="Feedback: suggest, report a problem or complain" aria-label="Feedback">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M4 5h16v11H10l-4 4v-4H4z"/><path d="M8 9.2h8M8 12.2h5" stroke-linecap="round"/></svg>
   </button>
   <button class="icon-btn" id="btn-settings" title="Settings" aria-label="Settings">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
@@ -241,6 +245,15 @@ pre { margin: 6px 0 0; padding: 10px; max-height: 260px; overflow: auto; border-
   <input id="prompt-secret" type="password" autocomplete="off" placeholder="Type it here">
   <p class="note" id="prompt-note"></p>
   <div class="row"><button class="btn" id="prompt-mic" title="Answer by voice">🎤 Say it</button><button class="btn" id="prompt-no">Cancel</button><button class="btn primary" id="prompt-yes">Allow</button></div>
+</div></div>
+
+<div class="scrim" id="feedback"><div class="modal" role="dialog" aria-modal="true" aria-labelledby="fb-title">
+  <h2 id="fb-title">Tell us what to improve</h2>
+  <p>Suggestions, problems and complaints are all welcome.</p>
+  <select id="fb-kind" aria-label="Kind of feedback"><option value="suggestion">Suggestion</option><option value="problem">Problem</option><option value="complaint">Complaint</option></select>
+  <textarea id="fb-text" rows="5" maxlength="4000" aria-label="Your feedback" placeholder="What should be better?"></textarea>
+  <p class="note">GitHub opens with your text filled in, and posts there are public. Email is private. Nothing is sent until you press send there.</p>
+  <div class="row"><button class="btn" id="fb-close">Cancel</button><button class="btn" id="fb-mail">Email</button><button class="btn primary" id="fb-github">GitHub</button></div>
 </div></div>
 
 <div class="scrim" id="connect"><div class="modal">
@@ -700,10 +713,29 @@ pre { margin: 6px 0 0; padding: 10px; max-height: 260px; overflow: auto; border-
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') return;
     if ($('prompt').classList.contains('show')) { answer(false); return; }
+    if ($('feedback').classList.contains('show')) { closeFeedback(); return; }
     if ($('drawer').classList.contains('show')) { closeDrawer(); return; }
     const now = Date.now(); if (now - lastEsc < 1000 && running) stop(); lastEsc = now;
   });
   $('btn-screen').onclick = () => { document.body.classList.toggle('show-screen'); refreshShot(false); };
+
+  // ---------- feedback ----------
+  const REPO = 'https://github.com/qasimrazamalik-coder/seadive', MAIL = 'iamqasimrazamalik@gmail.com';
+  const closeFeedback = () => $('feedback').classList.remove('show');
+  const feedback = () => ({ kind: $('fb-kind').value, name: $('fb-kind').selectedOptions[0].text, text: $('fb-text').value.trim(), about: $('about').textContent.split(' \u00b7 ')[0] || 'SeaDive' });
+  const sendFeedback = (go) => {
+    const f = feedback();
+    if (!f.text) { toast('Write a few words first'); $('fb-text').focus(); return; }
+    go(f); closeFeedback(); $('fb-text').value = '';
+  };
+  $('btn-feedback').onclick = () => { $('feedback').classList.add('show'); $('fb-text').focus(); };
+  $('fb-close').onclick = closeFeedback;
+  $('fb-github').onclick = () => sendFeedback((f) => {
+    const q = new URLSearchParams({ template: f.kind + '.yml', title: `[${f.name}] ${f.text.split('\n')[0].slice(0, 60)}`, details: f.text });
+    if (f.kind === 'problem') q.set('version', f.about);
+    window.open(`${REPO}/issues/new?${q}`, '_blank', 'noopener');
+  });
+  $('fb-mail').onclick = () => sendFeedback((f) => { location.href = `mailto:${MAIL}?subject=${encodeURIComponent('SeaDive: ' + f.name)}&body=${encodeURIComponent(f.text + '\n\n' + f.about)}`; });
 
   // ---------- connect ----------
   function showConnect() { $('connect').classList.add('show'); $('token-input').focus(); }

@@ -1,0 +1,49 @@
+---
+title: "Use SeaDive as an MCP server in Claude Code, Codex and Cursor"
+description: "Give Claude Code, Codex, Claude Desktop, Cursor, Windsurf, Gemini CLI or VS Code eyes and hands on your desktop with the SeaDive MCP server, skill or HTTP API."
+---
+
+# MCP, skill and HTTP API
+
+SeaDive is an MCP server for computer use. One command connects it to your AI tool, and that tool can then see your screen and act through SeaDive's safety gate.
+
+```sh
+seadive connect claude-code --apply     # claude mcp add --scope user seadive -- seadive mcp
+seadive connect codex --apply           # adds [mcp_servers.seadive] to ~/.codex/config.toml
+seadive connect claude-desktop --apply  # merges into claude_desktop_config.json (keeps a .bak)
+seadive connect cursor --apply          # also: windsurf, gemini, vscode, lmstudio
+seadive skill --install all             # SKILL.md into ~/.claude/skills and ~/.codex/skills
+seadive skill                           # prints the skill, to paste into ChatGPT, Grok or any AI's instructions
+```
+
+Your AI becomes the brain and SeaDive the eyes and hands:
+
+| MCP tool | What it does |
+|---|---|
+| `screen_observe` | Screenshot plus numbered controls |
+| `screen_act` | Runs command lines (screen, browser, files, shell) through the safety gate and returns a fresh screenshot |
+| `screen_ask` | Asks SeaDive's own vision model about the screen |
+| `run_task` / `task_status` | Hands a whole task to SeaDive's loop and model |
+| `stop`, `speak`, `set_mode` | Stop at once, talk, switch drive / guide / dry run |
+
+Any agent with a shell can also use the CLI directly: `seadive observe`, `seadive act "click #4"`, `seadive run "…"`. Any program can use the HTTP API (below). Grok, Mistral, Qwen and the rest can also be SeaDive's own brain through `--planner`.
+
+## HTTP API
+
+```sh
+seadive serve                         # http://127.0.0.1:8770, token saved in the data folder
+curl -H "Authorization: Bearer $TOKEN" -H "content-type: application/json" \
+     -X POST localhost:8770/v1/tasks -d '{"task":"open notepad"}'
+```
+
+| Route | |
+|---|---|
+| `GET /` | the web app |
+| `GET /v1/events` | live timeline and prompts (server-sent events) |
+| `GET /v1/screen.jpg` | the latest screenshot |
+| `POST /v1/tasks`, `/v1/stop`, `/v1/answer` | start, stop, answer a prompt |
+| `GET\|POST /v1/settings` | model, fallbacks, autonomy, mode, language |
+| `POST /v1/tools/{name}` | any MCP tool |
+| `POST /mcp` | one MCP JSON-RPC message |
+
+It binds to 127.0.0.1 and refuses other addresses unless you pass `--allow-remote` (which `ui --phone` does).

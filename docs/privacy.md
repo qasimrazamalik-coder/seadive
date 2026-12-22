@@ -1,0 +1,29 @@
+---
+title: "SeaDive privacy"
+description: "What SeaDive stores on your computer, what goes to a model provider, and why there is no account and no telemetry."
+---
+
+# Privacy
+
+**SeaDive has no account, no telemetry and no server of its own.** Its maker receives nothing about you unless you send feedback.
+
+## What stays on your computer
+
+Settings, the encrypted vault, memory, schedules, the audit log, recordings and SeaDive's browser profile. `seadive config` shows where. Delete the data folder to remove all of it.
+
+## What can leave your computer
+
+| When | What is sent | To whom |
+|---|---|---|
+| You use an API model | Screenshots, control names, task text and command output | The model provider you chose |
+| You use a cloud voice or speech service | Text to speak, or your recorded speech | That service |
+| You use the app's microphone in Chrome or Edge | Your speech, through the browser's own speech recognition | The browser's maker |
+| You turn on GitHub memory sync | Your SeaDive notes | Your own GitHub repository |
+| You connect an MCP client | Screenshots and results it asks for | That client and its model |
+| A task uses websites | Whatever the task does there | Those websites |
+
+With a local model and local voice, none of the first three apply.
+
+## Secrets
+
+Saved passwords, PINs and codes are never sent to a model or written to the log. A model can still see anything else visible on your screen, so close private windows before you start a task with an API model.

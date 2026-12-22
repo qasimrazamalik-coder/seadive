@@ -9,3 +9,4 @@
 .claude/.skipper-*
 .skipper/*
 !.skipper/receipts/
+website/out/
