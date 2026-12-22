@@ -1,6 +1,6 @@
 SeaDive is a free, open-source computer-use agent. You type or say a task, and it uses your screen, browser, files and terminal to do it.
 
-**This is a beta.** It is best tested on Linux. The Windows version is tested under Wine and the macOS version has only had automated tests on a real Mac. See [Limits](https://github.com/qasimrazamalik-coder/seadive/blob/main/docs/limits.md).
+**This is a beta.** It is best tested on Linux. The Windows and macOS versions pass automated tests on real machines but have not been used for daily work yet. See [Limits](https://github.com/qasimrazamalik-coder/seadive/blob/main/docs/limits.md).
 
 | Your computer | Download |
 |---|---|
