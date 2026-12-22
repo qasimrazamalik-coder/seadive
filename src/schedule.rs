@@ -246,7 +246,7 @@ pub async fn run_forever(engine: Arc<Engine>) {
 pub async fn tick(engine: &Arc<Engine>) -> Result<usize> {
     let now = Local::now();
     let mut list = load();
-    let busy = engine.tasks.lock().unwrap().values().any(|r| r.state == "running");
+    let busy = engine.busy();
     if busy {
         return Ok(0);
     }
@@ -279,7 +279,13 @@ pub async fn tick(engine: &Arc<Engine>) -> Result<usize> {
     // Wait for it, then keep the result next to the schedule.
     loop {
         tokio::time::sleep(Duration::from_millis(500)).await;
-        let done = engine.tasks.lock().unwrap().get(&id).filter(|r| r.state != "running").map(|r| r.result.clone());
+        let done = engine
+            .tasks
+            .lock()
+            .unwrap()
+            .get(&id)
+            .filter(|r| !matches!(r.state.as_str(), "running" | "queued"))
+            .map(|r| r.result.clone());
         if let Some(result) = done {
             let mut list = load();
             if let Some(x) = list.iter_mut().find(|x| x.id == s.id) {

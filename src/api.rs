@@ -212,6 +212,7 @@ async fn stop(State(s): State<AppState>, h: HeaderMap, Query(q): Query<TokenQuer
 
 #[derive(Deserialize)]
 struct AnswerBody {
+    text: Option<String>,
     id: String,
     ok: Option<bool>,
     secret: Option<String>,
@@ -224,10 +225,11 @@ async fn answer(
     Json(b): Json<AnswerBody>,
 ) -> Response {
     auth!(s, h, q);
-    let a = match (b.secret, b.ok) {
-        (Some(sec), _) => Answer::Secret(Some(sec)),
-        (None, Some(ok)) => Answer::Confirm(ok),
-        (None, None) => Answer::Secret(None),
+    let a = match (b.secret, b.ok, b.text) {
+        (Some(sec), _, _) => Answer::Secret(Some(sec)),
+        (None, _, Some(t)) => Answer::Text(Some(t)),
+        (None, Some(ok), None) => Answer::Confirm(ok),
+        (None, None, None) => Answer::Secret(None),
     };
     let found = s.engine().prompts.answer(&b.id, a);
     Json(json!({"ok": found})).into_response()

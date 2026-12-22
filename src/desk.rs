@@ -10,7 +10,7 @@ use anyhow::{anyhow, bail, Result};
 use image::RgbaImage;
 use serde::Serialize;
 
-use crate::command::Btn;
+use crate::command::{Btn, WinAction};
 
 /// One accessible control, in physical screen pixels.
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -63,6 +63,18 @@ pub trait Desktop {
     /// Title of the window that has the keyboard focus, when the OS tells.
     fn window_title(&mut self) -> Option<String> {
         None
+    }
+    /// Program behind the focused window (`chrome`, `notepad`...), when the OS tells.
+    fn window_app(&mut self) -> Option<String> {
+        None
+    }
+    /// Titles of the open windows, front one first where known.
+    fn windows(&mut self) -> Result<Vec<String>> {
+        bail!("listing windows is not supported here")
+    }
+    /// Acts on the first window whose title contains `title` (any case). Returns its full title.
+    fn window(&mut self, _action: WinAction, _title: &str) -> Result<String> {
+        bail!("window control is not supported here")
     }
     fn open(&mut self, target: &str) -> Result<()> {
         open_with_os(target)
@@ -253,6 +265,8 @@ pub mod native {
     pub struct Native {
         enigo: Enigo,
         cap: capture::Backend,
+        /// Where we last put the pointer, for desktops that do not say (Wayland).
+        last: Option<(i32, i32)>,
         #[cfg(target_os = "windows")]
         uia: Option<a11y::Uia>,
         #[cfg(target_os = "linux")]
@@ -274,6 +288,7 @@ pub mod native {
             Ok(Self {
                 enigo,
                 cap: capture::Backend::new()?,
+                last: None,
                 #[cfg(target_os = "windows")]
                 uia: a11y::Uia::new().ok(),
                 #[cfg(target_os = "linux")]
@@ -337,7 +352,7 @@ pub mod native {
 
     impl Desktop for Native {
         fn name(&self) -> &'static str {
-            capture::Backend::NAME
+            self.cap.name()
         }
         fn capture(&mut self) -> Result<Capture> {
             self.cap.grab()
@@ -350,7 +365,8 @@ pub mod native {
             #[cfg(target_os = "linux")]
             if let Some(t) = self.atspi.as_ref() {
                 let title = self.cap.active_title();
-                return t.foreground(limit, title.as_deref());
+                let (origin, wayland) = self.cap.control_origin();
+                return t.foreground(limit, title.as_deref(), origin, wayland);
             }
             let _ = limit;
             Ok(Vec::new())
@@ -358,8 +374,19 @@ pub mod native {
         fn window_title(&mut self) -> Option<String> {
             self.cap.active_title().filter(|t| !t.trim().is_empty())
         }
+        fn window_app(&mut self) -> Option<String> {
+            self.cap.active_app().filter(|t| !t.trim().is_empty())
+        }
+        fn windows(&mut self) -> Result<Vec<String>> {
+            self.cap.windows()
+        }
+        fn window(&mut self, action: WinAction, title: &str) -> Result<String> {
+            self.cap.window(action, title)
+        }
         fn move_to(&mut self, x: i32, y: i32) -> Result<()> {
-            self.enigo.move_mouse(x, y, Coordinate::Abs).map_err(|e| anyhow!("move: {e}"))
+            self.enigo.move_mouse(x, y, Coordinate::Abs).map_err(|e| anyhow!("move: {e}"))?;
+            self.last = Some((x, y));
+            Ok(())
         }
         fn button(&mut self, b: Btn, down: bool) -> Result<()> {
             let d = if down { Direction::Press } else { Direction::Release };
@@ -417,7 +444,10 @@ pub mod native {
             Ok(())
         }
         fn cursor(&mut self) -> Result<(i32, i32)> {
-            self.enigo.location().map_err(|e| anyhow!("cursor: {e}"))
+            match (self.enigo.location(), self.last) {
+                (Ok(p), _) | (Err(_), Some(p)) => Ok(p),
+                (Err(e), None) => Err(anyhow!("cursor: {e}")),
+            }
         }
     }
 
@@ -425,15 +455,74 @@ pub mod native {
 
     #[cfg(target_os = "linux")]
     pub mod capture {
-        use super::super::Capture;
+        use super::super::{Capture, WinAction};
         use anyhow::{anyhow, Result};
         use image::RgbaImage;
         use x11rb::connection::Connection;
-        use x11rb::protocol::xproto::{ConnectionExt, ImageFormat};
+        use x11rb::protocol::xproto::{AtomEnum, ClientMessageEvent, ConnectionExt, EventMask, ImageFormat};
         use x11rb::rust_connection::RustConnection;
 
+        /// X11, or Wayland when that is the session.
+        pub enum Backend {
+            X11(Box<X11>),
+            Wayland(super::wayland::Wayland),
+        }
+
+        impl Backend {
+            pub fn new() -> Result<Self> {
+                if super::wayland::is_session() {
+                    return Ok(Backend::Wayland(super::wayland::Wayland::new()?));
+                }
+                Ok(Backend::X11(Box::new(X11::new()?)))
+            }
+            pub fn name(&self) -> &'static str {
+                match self {
+                    Backend::X11(_) => "x11",
+                    Backend::Wayland(_) => "wayland",
+                }
+            }
+            pub fn grab(&mut self) -> Result<Capture> {
+                match self {
+                    Backend::X11(b) => b.grab(),
+                    Backend::Wayland(b) => b.grab(),
+                }
+            }
+            pub fn active_title(&self) -> Option<String> {
+                match self {
+                    Backend::X11(b) => b.active_title(),
+                    Backend::Wayland(b) => b.active().map(|w| w.title),
+                }
+            }
+            pub fn active_app(&self) -> Option<String> {
+                match self {
+                    Backend::X11(b) => b.active_app(),
+                    Backend::Wayland(b) => b.active().map(|w| w.app),
+                }
+            }
+            pub fn windows(&self) -> Result<Vec<String>> {
+                match self {
+                    Backend::X11(b) => b.windows(),
+                    Backend::Wayland(b) => b.windows(),
+                }
+            }
+            pub fn window(&self, action: WinAction, title: &str) -> Result<String> {
+                match self {
+                    Backend::X11(b) => b.window(action, title),
+                    Backend::Wayland(b) => b.window(action, title),
+                }
+            }
+            /// Where the focused window starts on the screen, and whether its app is a
+            /// Wayland one (those do not know where they are; the compositor does).
+            pub fn control_origin(&self) -> ((i32, i32), bool) {
+                match self {
+                    Backend::X11(b) => (b.active_origin().unwrap_or((0, 0)), false),
+                    Backend::Wayland(b) => b.active().map(|w| ((w.x, w.y), !w.xwayland)).unwrap_or(((0, 0), true)),
+                }
+            }
+        }
+
         /// X11 root-window capture. Pure Rust, no C libraries.
-        pub struct Backend {
+        pub struct X11 {
             conn: RustConnection,
             root: u32,
             w: u16,
@@ -441,11 +530,9 @@ pub mod native {
             depth: u8,
         }
 
-        impl Backend {
-            pub const NAME: &'static str = "x11";
+        impl X11 {
             pub fn new() -> Result<Self> {
-                let (conn, screen_num) = x11rb::connect(None)
-                    .map_err(|e| anyhow!("X11 display: {e} (Wayland: use an X11 session or XWayland)"))?;
+                let (conn, screen_num) = x11rb::connect(None).map_err(|e| anyhow!("X11 display: {e}"))?;
                 let s = &conn.setup().roots[screen_num];
                 Ok(Self { root: s.root, w: s.width_in_pixels, h: s.height_in_pixels, depth: s.root_depth, conn })
             }
@@ -466,36 +553,100 @@ pub mod native {
                 Ok(Capture { img, origin: (0, 0) })
             }
 
-            /// `_NET_ACTIVE_WINDOW`, then its `_NET_WM_NAME` (or `WM_NAME`).
-            pub fn active_title(&self) -> Option<String> {
-                use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _};
-                let atom = |n: &str| self.conn.intern_atom(false, n.as_bytes()).ok()?.reply().ok().map(|r| r.atom);
-                let active = atom("_NET_ACTIVE_WINDOW")?;
-                let r = self.conn.get_property(false, self.root, active, AtomEnum::WINDOW, 0, 1).ok()?.reply().ok()?;
-                let win = r.value32()?.next()?;
-                if win == 0 {
-                    return None;
-                }
-                let utf8 = atom("UTF8_STRING")?;
-                let name = atom("_NET_WM_NAME")?;
+            fn atom(&self, n: &str) -> Option<u32> {
+                Some(self.conn.intern_atom(false, n.as_bytes()).ok()?.reply().ok()?.atom)
+            }
+
+            fn active(&self) -> Option<u32> {
+                let a = self.atom("_NET_ACTIVE_WINDOW")?;
+                let r = self.conn.get_property(false, self.root, a, AtomEnum::WINDOW, 0, 1).ok()?.reply().ok()?;
+                let w = r.value32()?.next()?;
+                (w != 0).then_some(w)
+            }
+
+            /// `_NET_WM_NAME`, or the older `WM_NAME`.
+            fn title_of(&self, win: u32) -> Option<String> {
+                let (utf8, name) = (self.atom("UTF8_STRING")?, self.atom("_NET_WM_NAME")?);
                 let r = self.conn.get_property(false, win, name, utf8, 0, 1024).ok()?.reply().ok()?;
                 if !r.value.is_empty() {
                     return Some(String::from_utf8_lossy(&r.value).into_owned());
                 }
-                let r = self
-                    .conn
-                    .get_property(false, win, AtomEnum::WM_NAME, AtomEnum::STRING, 0, 1024)
-                    .ok()?
-                    .reply()
-                    .ok()?;
+                let old = AtomEnum::WM_NAME;
+                let r = self.conn.get_property(false, win, old, AtomEnum::STRING, 0, 1024).ok()?.reply().ok()?;
                 Some(String::from_utf8_lossy(&r.value).into_owned())
+            }
+
+            pub fn active_title(&self) -> Option<String> {
+                self.title_of(self.active()?)
+            }
+
+            fn active_origin(&self) -> Option<(i32, i32)> {
+                let r = self.conn.translate_coordinates(self.active()?, self.root, 0, 0).ok()?.reply().ok()?;
+                Some((r.dst_x as i32, r.dst_y as i32))
+            }
+
+            /// The window's class, e.g. `google-chrome`.
+            pub fn active_app(&self) -> Option<String> {
+                let (win, class) = (self.active()?, AtomEnum::WM_CLASS);
+                let r = self.conn.get_property(false, win, class, AtomEnum::STRING, 0, 256).ok()?.reply().ok()?;
+                let s = String::from_utf8_lossy(&r.value).into_owned();
+                s.split('\0').rfind(|p| !p.is_empty()).map(String::from)
+            }
+
+            fn list(&self) -> Result<Vec<(u32, String)>> {
+                let a = self.atom("_NET_CLIENT_LIST_STACKING").ok_or_else(|| anyhow!("no window list"))?;
+                let r = self.conn.get_property(false, self.root, a, AtomEnum::WINDOW, 0, 1024)?.reply()?;
+                let mut v: Vec<u32> = r.value32().map(|i| i.collect()).unwrap_or_default();
+                if v.is_empty() {
+                    let a = self.atom("_NET_CLIENT_LIST").ok_or_else(|| anyhow!("no window list"))?;
+                    let r = self.conn.get_property(false, self.root, a, AtomEnum::WINDOW, 0, 1024)?.reply()?;
+                    v = r.value32().map(|i| i.collect()).unwrap_or_default();
+                }
+                v.reverse(); // the front window first
+                Ok(v.into_iter().filter_map(|w| Some((w, self.title_of(w)?))).filter(|(_, t)| !t.is_empty()).collect())
+            }
+
+            pub fn windows(&self) -> Result<Vec<String>> {
+                Ok(self.list()?.into_iter().map(|(_, t)| t).collect())
+            }
+
+            pub fn window(&self, action: WinAction, title: &str) -> Result<String> {
+                let want = title.to_lowercase();
+                let (win, full) =
+                    self.list()?.into_iter().find(|(_, t)| t.to_lowercase().contains(&want)).ok_or_else(|| {
+                        anyhow!("no open window has {title:?} in its title; use windows for the list")
+                    })?;
+                let send = |name: &str, d: [u32; 5]| -> Result<()> {
+                    let ty = self.atom(name).ok_or_else(|| anyhow!("no {name}"))?;
+                    let ev = ClientMessageEvent::new(32, win, ty, d);
+                    let mask = EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY;
+                    self.conn.send_event(false, self.root, mask, ev)?;
+                    self.conn.flush()?;
+                    Ok(())
+                };
+                let horz = self.atom("_NET_WM_STATE_MAXIMIZED_HORZ").unwrap_or(0);
+                let vert = self.atom("_NET_WM_STATE_MAXIMIZED_VERT").unwrap_or(0);
+                match action {
+                    WinAction::Focus => send("_NET_ACTIVE_WINDOW", [2, 0, 0, 0, 0])?,
+                    WinAction::Maximize => {
+                        send("_NET_ACTIVE_WINDOW", [2, 0, 0, 0, 0])?;
+                        send("_NET_WM_STATE", [1, horz, vert, 2, 0])?
+                    }
+                    WinAction::Restore => {
+                        send("_NET_WM_STATE", [0, horz, vert, 2, 0])?;
+                        send("_NET_ACTIVE_WINDOW", [2, 0, 0, 0, 0])?
+                    }
+                    WinAction::Minimize => send("WM_CHANGE_STATE", [3, 0, 0, 0, 0])?,
+                    WinAction::Close => send("_NET_CLOSE_WINDOW", [0, 2, 0, 0, 0])?,
+                }
+                Ok(full)
             }
         }
     }
 
     #[cfg(any(target_os = "windows", target_os = "macos"))]
     pub mod capture {
-        use super::super::Capture;
+        use super::super::{Capture, WinAction};
         use anyhow::{anyhow, Result};
 
         /// Capture through xcap: the primary monitor, one chosen monitor, or all
@@ -506,9 +657,12 @@ pub mod native {
 
         impl Backend {
             #[cfg(target_os = "windows")]
-            pub const NAME: &'static str = "windows";
+            const NAME: &'static str = "windows";
             #[cfg(target_os = "macos")]
-            pub const NAME: &'static str = "macos";
+            const NAME: &'static str = "macos";
+            pub fn name(&self) -> &'static str {
+                Self::NAME
+            }
             pub fn new() -> Result<Self> {
                 let sel = std::env::var("SEADIVE_MONITOR").unwrap_or_default();
                 let mons = xcap::Monitor::all().map_err(|e| anyhow!("monitors: {e}"))?;
@@ -566,6 +720,116 @@ pub mod native {
                 (n > 0).then(|| String::from_utf16_lossy(&buf[..n as usize]))
             }
 
+            /// Program name of the focused window, e.g. `chrome.exe`.
+            #[cfg(target_os = "windows")]
+            pub fn active_app(&self) -> Option<String> {
+                use windows_sys::Win32::Foundation::CloseHandle;
+                use windows_sys::Win32::System::Threading::{
+                    OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
+                };
+                use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+                let mut buf = [0u16; 1024];
+                let mut len = buf.len() as u32;
+                unsafe {
+                    let hwnd = GetForegroundWindow();
+                    if hwnd.is_null() {
+                        return None;
+                    }
+                    let mut pid = 0;
+                    GetWindowThreadProcessId(hwnd, &mut pid);
+                    let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+                    if p.is_null() {
+                        return None;
+                    }
+                    let ok = QueryFullProcessImageNameW(p, 0, buf.as_mut_ptr(), &mut len);
+                    CloseHandle(p);
+                    if ok == 0 {
+                        return None;
+                    }
+                }
+                String::from_utf16_lossy(&buf[..len as usize]).rsplit('\\').next().map(String::from)
+            }
+
+            #[cfg(target_os = "windows")]
+            fn list() -> Vec<(isize, String)> {
+                use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM};
+                use windows_sys::Win32::UI::WindowsAndMessaging::{
+                    EnumWindows, GetWindowLongW, GetWindowTextW, IsWindowVisible, GWL_EXSTYLE, WS_EX_TOOLWINDOW,
+                };
+                unsafe extern "system" fn each(h: HWND, l: LPARAM) -> BOOL {
+                    let out = &mut *(l as *mut Vec<(isize, String)>);
+                    if IsWindowVisible(h) != 0 && GetWindowLongW(h, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW == 0 {
+                        let mut buf = [0u16; 512];
+                        let n = GetWindowTextW(h, buf.as_mut_ptr(), buf.len() as i32);
+                        if n > 0 {
+                            out.push((h as isize, String::from_utf16_lossy(&buf[..n as usize])));
+                        }
+                    }
+                    1
+                }
+                let mut v: Vec<(isize, String)> = Vec::new();
+                unsafe { EnumWindows(Some(each), &mut v as *mut _ as LPARAM) };
+                v.retain(|(_, t)| t != "Program Manager");
+                v
+            }
+
+            #[cfg(target_os = "windows")]
+            pub fn windows(&self) -> Result<Vec<String>> {
+                Ok(Self::list().into_iter().map(|(_, t)| t).collect())
+            }
+
+            #[cfg(target_os = "windows")]
+            pub fn window(&self, action: WinAction, title: &str) -> Result<String> {
+                use windows_sys::Win32::Foundation::HWND;
+                use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+                use windows_sys::Win32::UI::WindowsAndMessaging::{
+                    BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId, IsIconic, PostMessageW,
+                    SetForegroundWindow, ShowWindow, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, WM_CLOSE,
+                };
+                let want = title.to_lowercase();
+                let (h, full) = Self::list()
+                    .into_iter()
+                    .find(|(_, t)| t.to_lowercase().contains(&want))
+                    .ok_or_else(|| anyhow!("no open window has {title:?} in its title; use windows for the list"))?;
+                let h = h as HWND;
+                unsafe {
+                    let front = || {
+                        // Windows only lets the foreground thread hand the focus on.
+                        let fg = GetWindowThreadProcessId(GetForegroundWindow(), std::ptr::null_mut());
+                        let me = GetCurrentThreadId();
+                        let joined = fg != 0 && fg != me && AttachThreadInput(me, fg, 1) != 0;
+                        BringWindowToTop(h);
+                        SetForegroundWindow(h);
+                        if joined {
+                            AttachThreadInput(me, fg, 0);
+                        }
+                    };
+                    match action {
+                        WinAction::Focus => {
+                            if IsIconic(h) != 0 {
+                                ShowWindow(h, SW_RESTORE);
+                            }
+                            front();
+                        }
+                        WinAction::Maximize => {
+                            ShowWindow(h, SW_MAXIMIZE);
+                            front();
+                        }
+                        WinAction::Restore => {
+                            ShowWindow(h, SW_RESTORE);
+                            front();
+                        }
+                        WinAction::Minimize => {
+                            ShowWindow(h, SW_MINIMIZE);
+                        }
+                        WinAction::Close => {
+                            PostMessageW(h, WM_CLOSE, 0, 0);
+                        }
+                    }
+                }
+                Ok(full)
+            }
+
             #[cfg(target_os = "macos")]
             pub fn active_title(&self) -> Option<String> {
                 let out = std::process::Command::new("osascript")
@@ -573,6 +837,42 @@ pub mod native {
                     .output()
                     .ok()?;
                 out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+            }
+
+            /// On macOS the title already is the program's name.
+            #[cfg(target_os = "macos")]
+            pub fn active_app(&self) -> Option<String> {
+                self.active_title()
+            }
+
+            #[cfg(target_os = "macos")]
+            pub fn windows(&self) -> Result<Vec<String>> {
+                let out = std::process::Command::new("osascript")
+                    .args(["-e", "tell application \"System Events\" to get name of every application process whose visible is true"])
+                    .output()?;
+                Ok(String::from_utf8_lossy(&out.stdout).trim().split(", ").map(String::from).collect())
+            }
+
+            #[cfg(target_os = "macos")]
+            pub fn window(&self, action: WinAction, title: &str) -> Result<String> {
+                let want = title.to_lowercase();
+                let app = self
+                    .windows()?
+                    .into_iter()
+                    .find(|t| t.to_lowercase().contains(&want))
+                    .ok_or_else(|| anyhow!("no open app matches {title:?}; use windows for the list"))?;
+                let verb = match action {
+                    WinAction::Focus | WinAction::Restore => "tell application (system attribute \"SEADIVE_APP\") to activate",
+                    WinAction::Minimize => "tell application \"System Events\" to set visible of process (system attribute \"SEADIVE_APP\") to false",
+                    WinAction::Close => "tell application (system attribute \"SEADIVE_APP\") to quit",
+                    WinAction::Maximize => "tell application \"System Events\" to tell process (system attribute \"SEADIVE_APP\") to set value of attribute \"AXFullScreen\" of window 1 to true",
+                };
+                let st =
+                    std::process::Command::new("osascript").args(["-e", verb]).env("SEADIVE_APP", &app).status()?;
+                if !st.success() {
+                    return Err(anyhow!("macOS refused to {} {app}", action.name()));
+                }
+                Ok(app)
             }
         }
     }
@@ -583,7 +883,9 @@ pub mod native {
         use anyhow::{bail, Result};
         pub struct Backend;
         impl Backend {
-            pub const NAME: &'static str = "unsupported";
+            pub fn name(&self) -> &'static str {
+                "unsupported"
+            }
             pub fn new() -> Result<Self> {
                 bail!("screen capture is not supported on this OS")
             }
@@ -592,6 +894,167 @@ pub mod native {
             }
             pub fn active_title(&self) -> Option<String> {
                 None
+            }
+            pub fn active_app(&self) -> Option<String> {
+                None
+            }
+            pub fn windows(&self) -> Result<Vec<String>> {
+                bail!("not supported on this OS")
+            }
+            pub fn window(&self, _: super::super::WinAction, _: &str) -> Result<String> {
+                bail!("not supported on this OS")
+            }
+        }
+    }
+
+    // ----------------------------------------------------------- Wayland ---
+
+    /// Wayland on wlroots compositors (Sway, Hyprland, river...): pictures come
+    /// from `grim`, input goes through the virtual pointer and keyboard
+    /// protocols, and Sway also tells about its windows. GNOME and KDE do not
+    /// offer these protocols; there an X11 session is needed.
+    #[cfg(target_os = "linux")]
+    pub mod wayland {
+        use super::super::{Capture, WinAction};
+        use anyhow::{anyhow, bail, Context, Result};
+        use serde_json::Value;
+        use std::process::Command;
+
+        pub fn is_session() -> bool {
+            let set = |k: &str| std::env::var_os(k).is_some_and(|v| !v.is_empty());
+            let forced = std::env::var("SEADIVE_BACKEND").unwrap_or_default();
+            forced == "wayland" || (forced != "x11" && set("WAYLAND_DISPLAY"))
+        }
+
+        pub struct Wayland {
+            sway: bool,
+        }
+
+        #[derive(Debug, Clone)]
+        pub struct Win {
+            pub id: i64,
+            pub title: String,
+            pub app: String,
+            pub x: i32,
+            pub y: i32,
+            pub focused: bool,
+            pub xwayland: bool,
+        }
+
+        fn collect(n: &Value, out: &mut Vec<Win>) {
+            if n["pid"].is_i64() && n["name"].is_string() && n["type"] != "output" {
+                let (r, w) = (&n["rect"], &n["window_rect"]);
+                let g = |v: &Value, k: &str| v[k].as_i64().unwrap_or(0) as i32;
+                let xwayland = n["shell"] == "xwayland";
+                let app = n["app_id"].as_str().or(n["window_properties"]["class"].as_str()).unwrap_or("").to_string();
+                out.push(Win {
+                    id: n["id"].as_i64().unwrap_or(0),
+                    title: n["name"].as_str().unwrap_or("").to_string(),
+                    app,
+                    x: g(r, "x") + g(w, "x"),
+                    y: g(r, "y") + g(w, "y"),
+                    focused: n["focused"] == true,
+                    xwayland,
+                });
+            }
+            for k in ["nodes", "floating_nodes"] {
+                for c in n[k].as_array().into_iter().flatten() {
+                    collect(c, out);
+                }
+            }
+        }
+
+        impl Wayland {
+            pub fn new() -> Result<Self> {
+                let mut me = Self { sway: std::env::var_os("SWAYSOCK").is_some() };
+                me.grab().context(
+                    "Wayland capture needs `grim` and a wlroots compositor such as Sway or Hyprland; on GNOME or KDE choose an X11 session",
+                )?;
+                Ok(me)
+            }
+
+            pub fn grab(&mut self) -> Result<Capture> {
+                let out = Command::new("grim").args(["-t", "ppm", "-"]).output().context("starting grim")?;
+                if !out.status.success() {
+                    bail!("grim: {}", String::from_utf8_lossy(&out.stderr).trim());
+                }
+                Ok(Capture { img: ppm(&out.stdout)?, origin: (0, 0) })
+            }
+
+            fn list(&self) -> Result<Vec<Win>> {
+                if !self.sway {
+                    bail!("window control on Wayland works on Sway only");
+                }
+                let out =
+                    Command::new("swaymsg").args(["-r", "-t", "get_tree"]).output().context("starting swaymsg")?;
+                let mut v = vec![];
+                collect(&serde_json::from_slice(&out.stdout).context("swaymsg get_tree")?, &mut v);
+                v.sort_by_key(|w| !w.focused);
+                Ok(v)
+            }
+
+            pub fn active(&self) -> Option<Win> {
+                self.list().ok()?.into_iter().find(|w| w.focused)
+            }
+
+            pub fn windows(&self) -> Result<Vec<String>> {
+                Ok(self.list()?.into_iter().map(|w| w.title).collect())
+            }
+
+            pub fn window(&self, action: WinAction, title: &str) -> Result<String> {
+                let want = title.to_lowercase();
+                let w = self
+                    .list()?
+                    .into_iter()
+                    .find(|w| w.title.to_lowercase().contains(&want) || w.app.to_lowercase().contains(&want))
+                    .ok_or_else(|| anyhow!("no open window has {title:?} in its title; use windows for the list"))?;
+                let what = match action {
+                    WinAction::Focus => "focus",
+                    WinAction::Maximize => "focus, fullscreen enable",
+                    WinAction::Restore => "fullscreen disable, scratchpad show",
+                    WinAction::Minimize => "move scratchpad",
+                    WinAction::Close => "kill",
+                };
+                let out = Command::new("swaymsg").arg(format!("[con_id={}] {what}", w.id)).output()?;
+                if !out.status.success() && action != WinAction::Restore {
+                    bail!("sway: {}", String::from_utf8_lossy(&out.stdout).trim());
+                }
+                Ok(w.title)
+            }
+        }
+
+        /// A binary PPM (P6, 8 bit) picture.
+        pub fn ppm(b: &[u8]) -> Result<image::RgbaImage> {
+            let mut nums = [0usize; 3];
+            let mut i = 2;
+            if b.get(..2) != Some(b"P6".as_slice()) {
+                bail!("not a PPM picture");
+            }
+            for n in nums.iter_mut() {
+                while b.get(i).is_some_and(|c| c.is_ascii_whitespace()) {
+                    i += 1;
+                }
+                while let Some(d) = b.get(i).filter(|c| c.is_ascii_digit()) {
+                    *n = *n * 10 + (d - b'0') as usize;
+                    i += 1;
+                }
+            }
+            let (w, h) = (nums[0], nums[1]);
+            let px = b.get(i + 1..i + 1 + w * h * 3).ok_or_else(|| anyhow!("the picture is cut off"))?;
+            let mut rgba = Vec::with_capacity(w * h * 4);
+            for p in px.chunks_exact(3) {
+                rgba.extend_from_slice(&[p[0], p[1], p[2], 255]);
+            }
+            image::RgbaImage::from_raw(w as u32, h as u32, rgba).ok_or_else(|| anyhow!("bad picture size"))
+        }
+
+        #[cfg(test)]
+        mod tests {
+            #[test]
+            fn reads_ppm() {
+                let i = super::ppm(b"P6\n2 1\n255\n\x01\x02\x03\x0a\x0b\x0c").unwrap();
+                assert_eq!((i.width(), i.height(), i.get_pixel(1, 0).0), (2, 1, [10, 11, 12, 255]));
+                assert!(super::ppm(b"P6 9 9 255 xx").is_err());
             }
         }
     }
@@ -643,7 +1106,15 @@ pub mod native {
             }
 
             /// Interactive controls of the active window (or the one titled `title`).
-            pub fn foreground(&self, limit: usize, title: Option<&str>) -> Result<Vec<Element>> {
+            /// `origin` is where that window starts on the screen: Wayland apps and GTK 4
+            /// only know positions inside their own window.
+            pub fn foreground(
+                &self,
+                limit: usize,
+                title: Option<&str>,
+                origin: (i32, i32),
+                wayland: bool,
+            ) -> Result<Vec<Element>> {
                 let conn = self.conn.connection();
                 let fut = async {
                     let root = self.conn.root_accessible_on_registry().await?;
@@ -663,12 +1134,15 @@ pub mod native {
                             frames.push((f, st.contains(State::Active), named));
                         }
                     }
-                    // The active window, else the one with the focused title, else the newest.
+                    // The focused window by title, else the active one. The newest is a guess
+                    // for when the desktop does not say; with a title that matches nothing
+                    // the focused app just has no controls to offer.
                     let pick = frames
                         .iter()
-                        .position(|f| f.1)
+                        .position(|f| f.1 && f.2)
                         .or_else(|| frames.iter().position(|f| f.2))
-                        .or_else(|| frames.len().checked_sub(1));
+                        .or_else(|| frames.iter().position(|f| f.1))
+                        .or_else(|| if title.is_none() { frames.len().checked_sub(1) } else { None });
                     let Some(i) = pick else { return Ok::<_, anyhow::Error>(vec![]) };
                     let frame = frames.swap_remove(i).0;
                     let t0 = Instant::now();
@@ -688,7 +1162,19 @@ pub mod native {
                         if let Some(k) = kind(role) {
                             if let Ok(c) = a.proxies().await {
                                 if let Ok(comp) = c.component().await {
-                                    if let Ok((x, y, w, h)) = comp.get_extents(CoordType::Screen).await {
+                                    let screen = match wayland {
+                                        false => comp.get_extents(CoordType::Screen).await.ok(),
+                                        true => None,
+                                    };
+                                    let place = match screen {
+                                        Some(p) if (p.0, p.1) != (0, 0) => Some(p),
+                                        _ => comp
+                                            .get_extents(CoordType::Window)
+                                            .await
+                                            .ok()
+                                            .map(|(x, y, w, h)| (x + origin.0, y + origin.1, w, h)),
+                                    };
+                                    if let Some((x, y, w, h)) = place {
                                         if w > 2 && h > 2 {
                                             let mut name = a.name().await.unwrap_or_default();
                                             if name.is_empty() {

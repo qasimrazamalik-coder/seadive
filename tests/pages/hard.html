@@ -1,0 +1,22 @@
+<!doctype html><title>Hard page</title>
+<body style="margin:0;font:16px sans-serif">
+<label>Country <select id="country"><option>Choose</option><option value="pk">Pakistan</option><option value="ae">United Arab Emirates</option></select></label>
+<label><input type="checkbox" id="gift">Gift wrap</label>
+<input type="file" id="f" style="display:none"><button id="up" onclick="f.click()">Attach file</button>
+<a href="second.html" target="_blank">Open details</a>
+<button onclick="out('confirm=' + confirm('Delete everything in this account?'))">Remove all</button>
+<button onclick="out('ok=' + confirm('Show the results?'))">Show results</button>
+<button onclick="alert('Saved your draft'); out('alerted')">Save draft</button>
+<my-box></my-box>
+<iframe id="fr" srcdoc="<label>Frame field <input id=ff></label><button onclick='parent.out(`frame:`+ff.value)'>Frame go</button>" style="width:400px;height:80px"></iframe>
+<p id="log">ready</p>
+<div style="height:3000px"></div><button onclick="out('bottom')">Far below</button>
+<script>
+function out(t) { document.getElementById('log').textContent = t; }
+country.onchange = () => out('country=' + country.value);
+f.onchange = () => out('file=' + f.files[0].name + ':' + f.files[0].size);
+customElements.define('my-box', class extends HTMLElement { constructor() { super(); const r = this.attachShadow({ mode: 'open' });
+  r.innerHTML = '<label>Shadow name <input id="n"></label><input id="p" type="password" placeholder="Shadow password"><button>Shadow save</button>';
+  r.querySelector('button').onclick = () => out('shadow:' + r.getElementById('n').value + ':' + r.getElementById('p').value.length); } });
+setTimeout(() => { const d = document.createElement('div'); d.textContent = 'Late news'; document.body.prepend(d); }, 1200);
+</script>

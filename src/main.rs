@@ -67,6 +67,8 @@ enum Command {
     },
     /// Run command lines directly: `seadive act "press ctrl+t" "type \"hi\""`.
     Act { lines: Vec<String> },
+    /// Stop every running task, whichever SeaDive window, app or client started it.
+    Stop,
     /// Speak text out loud.
     Say { text: Vec<String> },
     /// Turn an audio file into text with the configured speech-to-text server.
@@ -739,6 +741,10 @@ async fn main() -> Result<()> {
             }
             e.speaker.say_and_wait("").await.ok();
         }
+        Command::Stop => {
+            seadive::guard::Guard::stop_all()?;
+            println!("told every running SeaDive to stop");
+        }
         Command::Say { text } => {
             let s = seadive::voice::Speaker::new(if cfg.tts == "off" { "system" } else { &cfg.tts });
             s.say_and_wait(&text.join(" ")).await?;
@@ -900,6 +906,9 @@ async fn doctor(cfg: Config) -> Result<()> {
     let cur = e.desk.run(|d| d.cursor()).await;
     match &cur {
         Ok((x, y)) => println!("{} input: pointer at {x},{y}", ok(true)),
+        Err(_) if e.desk.backend == "wayland" => {
+            println!("{} input: ready (Wayland does not tell where the pointer is)", ok(true))
+        }
         Err(e) => println!("{} input: {e}", ok(false)),
     }
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;

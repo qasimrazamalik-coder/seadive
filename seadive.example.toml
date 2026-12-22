@@ -22,6 +22,10 @@ model_retries = 2
 # Needs first-token logprobs (Ollama 0.12.11+, llama.cpp, vLLM, OpenAI).
 # decider = "ollama:qwen3-vl:4b"
 
+# When every model is down in the middle of a task, wait this many minutes for one
+# to come back. 0 = end the task.
+wait_for_model_min = 30
+
 # ---- what it controls -------------------------------------------------------
 # "desktop", or "android" / "android:<serial>" for a phone over ADB (USB or Wi-Fi).
 device = "desktop"
@@ -59,7 +63,7 @@ max_width = 1280
 jpeg_quality = 70
 # "pixels" for most models; "norm-1000" for models that answer on a 0-1000 grid.
 coords = "pixels"
-# Numbered boxes on controls, so the model can write `click #7` (Windows and Android).
+# Numbered boxes on controls, so the model can write `click #7` (Windows, Linux and Android).
 marks = true
 max_elements = 120
 settle_timeout_ms = 1200
@@ -123,5 +127,7 @@ record_tasks = false
 suggest_every_min = 0
 # A ring shows where SeaDive is about to click (Windows and Linux X11).
 overlay = true
+# How long the ring shows before the click, in ms. Lower is faster.
+overlay_ms = 90
 # For `seadive listen`: a local Whisper server, e.g.
 # stt = "whispercpp@http://127.0.0.1:8080"

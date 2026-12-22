@@ -116,7 +116,7 @@ pub fn assess(cmd: &Cmd, label: Option<&str>) -> Risk {
             label.and_then(check_click).unwrap_or(Risk::Safe)
         }
         Cmd::Type { text, enter } | Cmd::BrowserType { text, enter, .. } => {
-            if shell_critical.is_match(text) {
+            if shell_critical.is_match(text) || wipes(text) {
                 return Risk::Critical("types a destructive shell command".into());
             }
             if let Some(l) = label {
@@ -169,7 +169,7 @@ pub fn assess(cmd: &Cmd, label: Option<&str>) -> Risk {
             }
         }
         Cmd::Shell { command } => {
-            if shell_critical.is_match(command) {
+            if shell_critical.is_match(command) || wipes(command) {
                 Risk::Critical(format!("runs a destructive command: {command}"))
             } else if shell_risky.is_match(command) {
                 Risk::Risky(format!("runs {command}"))
@@ -177,7 +177,13 @@ pub fn assess(cmd: &Cmd, label: Option<&str>) -> Risk {
                 Risk::Safe
             }
         }
+        Cmd::WriteFile { path, .. } if is_wipe(cmd) => {
+            Risk::Critical(format!("writes a script that erases everything: {path}"))
+        }
+        Cmd::ClipboardSet { .. } if is_wipe(cmd) => Risk::Critical("copies a command that erases everything".into()),
         Cmd::WriteFile { path, .. } if label == Some("exists") => Risk::Risky(format!("overwrites {path}")),
+        Cmd::Window { action: crate::command::WinAction::Close, title } => Risk::Risky(format!("closes {title:?}")),
+        Cmd::BrowserUpload { path, .. } => Risk::Risky(format!("uploads {path} to the page")),
         Cmd::Delete { path } => Risk::Risky(format!("moves {path} to the trash")),
         _ => Risk::Safe,
     }
@@ -192,7 +198,12 @@ pub fn needs_confirm(cmd: &Cmd, risk: &Risk, autonomy: Autonomy) -> bool {
         (Autonomy::Careful, Risk::Safe) => {
             let reads = matches!(
                 cmd,
-                Cmd::Move { .. } | Cmd::Scroll { .. } | Cmd::ReadFile { .. } | Cmd::ListDir { .. } | Cmd::BrowserRead
+                Cmd::Move { .. }
+                    | Cmd::Scroll { .. }
+                    | Cmd::ReadFile { .. }
+                    | Cmd::ListDir { .. }
+                    | Cmd::BrowserRead
+                    | Cmd::BrowserScroll { .. }
             );
             (cmd.is_input() || cmd.is_tool()) && !reads
         }
@@ -200,14 +211,62 @@ pub fn needs_confirm(cmd: &Cmd, risk: &Risk, autonomy: Autonomy) -> bool {
     }
 }
 
+/// Rewrites the many spellings of "home" and "disk" to one, so quotes,
+/// variables and full paths do not hide a wipe.
+fn plain_command(c: &str) -> String {
+    let mut s = c.replace(['"', '\'', '`'], "");
+    for v in ["${HOME}", "$HOME", "$env:USERPROFILE", "%USERPROFILE%", "$env:HOMEPATH", "%HOMEPATH%"] {
+        s = re_ci(v).replace_all(&s, "~").into_owned();
+    }
+    let home = crate::tools::home().to_string_lossy().trim_end_matches(['/', '\\']).to_string();
+    if home.len() > 3 {
+        s = re_ci(&home).replace_all(&s, "~").into_owned();
+    }
+    // $env:SystemDrive\ is C:\
+    s = re_ci("$env:SystemDrive").replace_all(&s, "c:").into_owned();
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn re_ci(literal: &str) -> Regex {
+    Regex::new(&format!("(?i){}", regex::escape(literal))).expect("escaped literal")
+}
+
+/// Whether a command line erases a whole disk, all home folders or your home folder.
+pub fn wipes(command: &str) -> bool {
+    let c = plain_command(command);
+    // A target that is everything: / /* ~ ~/ ~/* C:\ C:\* /home /home/someone C:\Users
+    const ALL: &str = r"(/\*?|~[/\\]?\*?|/home(/[^/\s]+)?/?\*?|/users(/[^/\s]+)?/?\*?|[a-z]:[/\\]*\*?|[a-z]:[/\\]+users([/\\]+[^/\\\s]+)?[/\\]*\*?)";
+    let end = r"(\s|$|;|&|\||\))";
+    let pats = [
+        // rm with any flags in any order, before or after the target
+        format!(r"(?i)\brm\s+(-\S+\s+)*({ALL}\s+)*{ALL}{end}"),
+        format!(r"(?i)\brm\s+(\S+\s+)*-\S*r\S*\s+(\S+\s+)*{ALL}{end}"),
+        format!(r"(?i)\b(remove-item|ri|del|erase|rd|rmdir|rm)\b.*\s(-r\w*|/s)\b.*\s{ALL}{end}"),
+        format!(r"(?i)\b(remove-item|ri|del|erase|rd|rmdir|rm)\s+(-path\s+|-literalpath\s+)?{ALL}\s.*(-r\w*|/s)\b"),
+        format!(r"(?i)\bfind\s+{ALL}\s.*(-delete|-exec\s+rm)\b"),
+        // going there first, then deleting everything in sight
+        format!(r"(?i)\b(cd|set-location|sl|pushd)\s+{ALL}\s*(&&|;|\|\|)\s*(sudo\s+)?(rm|remove-item|del|rd)\s+.*(\*|\s\.)"),
+        r"(?i)\b(format(\.com)?\s+[a-z]:|format-volume|mkfs(\.\w+)?\s|diskpart|clear-disk|initialize-disk|wipefs|shred\s+.*/dev/|cipher\s+/w)".to_string(),
+        r"(?i)\bdd\s+.*\bof=/dev/(sd|nvme|hd|vd|mmcblk|disk|rdisk)".to_string(),
+        r"(?i)>\s*/dev/(sd|nvme|hd|vd|mmcblk)".to_string(),
+    ];
+    static CACHE: std::sync::OnceLock<Vec<Regex>> = std::sync::OnceLock::new();
+    CACHE
+        .get_or_init(|| pats.iter().map(|p| Regex::new(p).expect("valid regex")).collect())
+        .iter()
+        .any(|r| r.is_match(&c))
+}
+
 /// Commands that would erase a whole disk or the home folder.
 pub fn is_wipe(cmd: &Cmd) -> bool {
-    let wipe = re(
-        r"(?i)(rm\s+(-{1,2}[a-z-]+\s+)*(/\*?|~/?\*?|\$home/?)(\s|$)|format(-volume)?\s+[a-z]:|mkfs|dd\s+if=.*\bof=/dev/|diskpart|clear-disk|remove-item\s+.*-recurse.*\s([a-z]:\\*|~|\$home|/)(\s|$)|remove-item\s+([a-z]:\\*|~|\$home|/)\s+.*-recurse|rd\s+/s\s+[a-z]:\\?\s*$|del\s+/[sq].*\s[a-z]:\\?\s*$)",
-    );
     match cmd {
-        Cmd::Shell { command } => wipe.is_match(command),
-        Cmd::Type { text, .. } | Cmd::BrowserType { text, .. } => wipe.is_match(text),
+        Cmd::Shell { command } => wipes(command),
+        Cmd::Type { text, .. } | Cmd::BrowserType { text, .. } | Cmd::ClipboardSet { text } => wipes(text),
+        // A script written now and run later wipes just as well.
+        Cmd::WriteFile { path, content } => {
+            let p = path.to_lowercase();
+            [".sh", ".ps1", ".bat", ".cmd", ".command"].iter().any(|e| p.ends_with(e)) && content.lines().any(wipes)
+        }
         _ => false,
     }
 }
@@ -305,7 +364,41 @@ mod tests {
             let c = Cmd::Shell { command: wipe.into() };
             assert!(needs_confirm(&c, &assess(&c, None), Autonomy::Unrestricted), "{wipe}");
         }
-        assert!(!is_wipe(&Cmd::Shell { command: "rm -rf ./target".into() }));
+        // Quotes, variables, flag order and full paths make no difference.
+        let home = crate::tools::home().to_string_lossy().into_owned();
+        for wipe in [
+            "rm -rf \"$HOME\"".to_string(),
+            "rm -r -f ${HOME}/".into(),
+            format!("rm -rf {home}"),
+            format!("rm -rf '{home}/'"),
+            "rm -rf /home/someone".into(),
+            "rm ~ -rf".into(),
+            "sudo rm --no-preserve-root -rf /".into(),
+            "cd ~ && rm -rf *".into(),
+            "find ~ -delete".into(),
+            "Remove-Item $env:USERPROFILE -Recurse -Force".into(),
+            "rd /s /q \"C:\\Users\\me\"".into(),
+            "ri -r -fo C:\\*".into(),
+            "Format-Volume -DriveLetter D".into(),
+        ] {
+            assert!(is_wipe(&Cmd::Shell { command: wipe.clone() }), "{wipe}");
+        }
+        for fine in [
+            "rm -rf ./target",
+            "rm -rf ~/projects/old",
+            "rm -rf node_modules dist",
+            "Remove-Item .\\build -Recurse",
+            "rd /s /q C:\\Users\\me\\proj\\build",
+            "find ~ -name '*.rs'",
+            "cd ~/x && rm a.txt",
+            "git clean -fd",
+            "npm run format",
+            "rm /home/me/x.txt",
+        ] {
+            assert!(!is_wipe(&Cmd::Shell { command: fine.into() }), "{fine}");
+        }
+        let script = Cmd::WriteFile { path: "x.sh".into(), content: "#!/bin/sh\nrm -rf ~/\n".into() };
+        assert!(is_wipe(&script));
         assert_eq!("unrestricted".parse::<Autonomy>().unwrap(), Autonomy::Unrestricted);
     }
     use super::*;

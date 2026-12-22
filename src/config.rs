@@ -55,6 +55,11 @@ pub struct Config {
     pub suggest_every_min: u64,
     /// Show where SeaDive is about to click on the screen.
     pub overlay: bool,
+    /// How long the ring stays before each click. Lower is faster.
+    pub overlay_ms: u64,
+    /// When every model stops answering in the middle of a task (internet or
+    /// server down), keep trying for this many minutes. 0 = give up at once.
+    pub wait_for_model_min: u64,
     /// Which screen it sees and uses: "primary", "all" (every monitor as one
     /// desktop) or a number. On Linux X11 it always sees the whole desktop.
     pub monitor: String,
@@ -135,6 +140,8 @@ impl Default for Config {
             record_tasks: false,
             suggest_every_min: 0,
             overlay: true,
+            overlay_ms: 90,
+            wait_for_model_min: 30,
             background: false,
             monitor: "primary".into(),
             max_width: 1280,

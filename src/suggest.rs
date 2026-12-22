@@ -56,7 +56,7 @@ pub async fn run_forever(engine: Arc<Engine>) {
             continue;
         }
         tokio::time::sleep(Duration::from_secs(every * 60)).await;
-        let busy = engine.tasks.lock().unwrap().values().any(|r| r.state == "running");
+        let busy = engine.busy();
         let away = engine.guard.user_idle_ms() > 10 * 60 * 1000;
         if busy || away || !engine.prompts.has_ui() {
             continue;

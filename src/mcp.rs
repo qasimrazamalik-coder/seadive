@@ -33,7 +33,7 @@ pub fn tools() -> Value {
         },
         {
             "name": "screen_act",
-            "description": "Run commands on the user's computer, one per line, through the local safety gate. Screen: click X Y [\"label\"] | click #ID | double_click X Y | right_click X Y | move X Y | drag X1 Y1 X2 Y2 | type \"text\" [enter] | press ctrl+t | scroll up|down N [at X Y] | open \"url or app\" | wait MS. Browser (works on the DOM, exact): browser_open \"url\" | browser_read | browser_click \"[N] or text\" | browser_type \"[N]\" \"text\" [enter] | browser_back. See and edit: read_text [X Y W H] (OCR of the screen or a region) | clipboard_get | clipboard_set \"text\". Files and shell: run \"command\" | write_file \"path\" \"content\" | read_file \"path\" | list \"path\" | mkdir \"path\" | move_file \"a\" \"b\" | delete \"path\" (to the trash). X Y are pixels of the latest screen_observe image. Sign-in: type_secret \"name\" [enter] | type_otp \"name\" [enter] | type_otp \"sms\" | new_password \"name\" | save_totp \"name\" \"key\". Values come from the user's encrypted vault, only for the site or app they belong to, or the person is asked; you never see them. Risky and critical actions ask the person at the computer, not you.",
+            "description": "Run commands on the user's computer, one per line, through the local safety gate. Screen: click X Y [\"label\"] | click #ID | double_click X Y | right_click X Y | move X Y | drag X1 Y1 X2 Y2 | type \"text\" [enter] | press ctrl+t | scroll up|down N [at X Y] | open \"url or app\" | wait MS. Browser (works on the DOM, exact): browser_open \"url\" | browser_read | browser_click \"[N] or text\" | browser_type \"[N]\" \"text\" [enter] | browser_back | browser_select \"[N]\" \"option\" | browser_upload \"[N]\" \"path\" | browser_scroll down 2 | browser_press escape | browser_wait \"text\" | browser_tabs | browser_tab 2. Windows: windows | focus_window \"title\" | maximize_window / minimize_window / close_window \"title\". See and edit: read_text [X Y W H] (OCR of the screen or a region) | clipboard_get | clipboard_set \"text\". Files and shell: run \"command\" | write_file \"path\" \"content\" | read_file \"path\" | list \"path\" | mkdir \"path\" | move_file \"a\" \"b\" | delete \"path\" (to the trash). X Y are pixels of the latest screen_observe image. Sign-in: type_secret \"name\" [enter] | type_otp \"name\" [enter] | type_otp \"sms\" | new_password \"name\" | save_totp \"name\" \"key\". Values come from the user's encrypted vault, only for the site or app they belong to, or the person is asked; you never see them. Risky and critical actions ask the person at the computer, not you.",
             "inputSchema": {"type": "object", "required": ["commands"], "properties": {
                 "commands": {"type": "string", "description": "Command lines separated by newlines."},
                 "screenshot_after": {"type": "boolean", "description": "Return a fresh screenshot after the last command (default true)."}
@@ -202,7 +202,14 @@ impl Server {
                     max_steps: args["max_steps"].as_u64().map(|n| n as u32),
                 };
                 let id = spawn_task(e.clone(), planners, decider, task, opts);
-                Ok(vec![text(format!("started task {id}; poll task_status with this id"))])
+                Ok(vec![text(format!(
+                    "{} task {id}; poll task_status with this id",
+                    if e.task(&id).is_some_and(|r| r.state == "queued") {
+                        "queued (one task runs at a time)"
+                    } else {
+                        "started"
+                    }
+                ))])
             }
             "task_status" => {
                 let id = args["task_id"].as_str().ok_or_else(|| anyhow!("task_id is required"))?;
@@ -272,10 +279,12 @@ pub fn spawn_task(
     opts: RunOpts,
 ) -> String {
     let id = uuid::Uuid::new_v4().simple().to_string()[..12].to_string();
+    let first = if engine.busy() { "queued" } else { "running" };
+    let stops = engine.guard.stops.load(std::sync::atomic::Ordering::SeqCst);
     engine.record_task(TaskRecord {
         id: id.clone(),
         task: task.clone(),
-        state: "running".into(),
+        state: first.into(),
         result: String::new(),
         steps: 0,
         log: Vec::new(),
@@ -286,10 +295,34 @@ pub fn spawn_task(
     engine.prompts.emit(UiEvent::TaskState {
         task_id: id.clone(),
         task: task.clone(),
-        state: "running".into(),
+        state: first.into(),
         result: String::new(),
     });
     tokio::spawn(async move {
+        // Two tasks must never share the mouse: wait for the one before.
+        let _turn = engine.turn.lock().await;
+        if engine.guard.stops.load(std::sync::atomic::Ordering::SeqCst) != stops {
+            let result = "stopped before it started".to_string();
+            engine.update_task(&tid, |r| {
+                r.state = "stopped".into();
+                r.result = result.clone();
+                r.ended_ms = Some(crate::now_ms());
+            });
+            engine.prompts.emit(UiEvent::TaskState { task_id: tid, task, state: "stopped".into(), result });
+            return;
+        }
+        if first == "queued" {
+            engine.update_task(&tid, |r| {
+                r.state = "running".into();
+                r.started_ms = crate::now_ms();
+            });
+            engine.prompts.emit(UiEvent::TaskState {
+                task_id: tid.clone(),
+                task: task.clone(),
+                state: "running".into(),
+                result: String::new(),
+            });
+        }
         let (tx, mut rx) = mpsc::unbounded_channel::<agent::Event>();
         let e2 = engine.clone();
         let tid2 = tid.clone();

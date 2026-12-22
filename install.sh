@@ -52,7 +52,7 @@ if [ "$installed" = 0 ]; then
     exit 1
   fi
   if [ "$os" = "Linux" ]; then
-    say "Linux needs X11 headers to build: sudo apt install libx11-dev libxtst-dev libxi-dev (or your distro's equivalent)"
+    say "Linux needs X11 headers to build: sudo apt install libx11-dev libxtst-dev libxi-dev libasound2-dev libxkbcommon-dev (or your distro's equivalent)"
   fi
   say "Building from source with cargo (a few minutes)..."
   cargo install --locked --git "https://github.com/$repo" --root "$prefix"

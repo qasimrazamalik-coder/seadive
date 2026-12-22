@@ -22,6 +22,8 @@ pub struct Guard {
     active: AtomicBool,
     /// Set while a confirmation dialog is open: the person needs the mouse.
     suspended: AtomicU32,
+    /// Counts stops, so tasks still waiting in the queue know they were stopped too.
+    pub stops: AtomicU64,
     pub available: AtomicBool,
     /// When the person last moved the mouse or pressed a key (not counting our input).
     pub last_user_ms: AtomicU64,
@@ -46,6 +48,11 @@ impl Guard {
 
     fn run(&self, inject: Arc<InjectState>) {
         use device_query::{DeviceQuery, DeviceState, Keycode};
+        #[cfg(target_os = "linux")]
+        if crate::desk::native::wayland::is_session() {
+            tracing::warn!("Wayland hides the keyboard from programs, so Esc twice cannot stop a task; bind a key to `seadive stop`");
+            return;
+        }
         let Some(state) = DeviceState::checked_new() else {
             tracing::warn!("input guard unavailable: no input device access");
             return;
@@ -68,7 +75,7 @@ impl Guard {
                 for k in &newly {
                     if **k == Keycode::Escape {
                         if now.saturating_sub(last_esc) < 1000 {
-                            self.stop.store(true, Ordering::SeqCst);
+                            self.request_stop();
                             tracing::warn!("double Escape: stopping");
                             last_esc = 0;
                         } else {
@@ -111,7 +118,40 @@ impl Guard {
     }
 
     pub fn request_stop(&self) {
+        self.stops.fetch_add(1, Ordering::SeqCst);
         self.stop.store(true, Ordering::SeqCst);
+    }
+
+    /// `seadive stop` writes this file; every running SeaDive watches it, so one
+    /// command (or a key bound to it) stops tasks in any of them.
+    pub fn watch_file(self: &Arc<Self>, path: std::path::PathBuf) {
+        let g = Arc::downgrade(self);
+        let stamp = move || std::fs::read_to_string(&path).unwrap_or_default();
+        let mut seen = stamp();
+        let _ = std::thread::Builder::new().name("seadive-stop".into()).spawn(move || loop {
+            std::thread::sleep(Duration::from_millis(150));
+            let Some(g) = g.upgrade() else { return };
+            let now = stamp();
+            if !now.is_empty() && now != seen {
+                g.request_stop();
+                seen = now;
+            }
+        });
+    }
+
+    pub fn stop_file() -> std::path::PathBuf {
+        crate::config::Config::data_dir().join("stop")
+    }
+
+    /// Tells every running SeaDive on this computer to stop.
+    pub fn stop_all() -> std::io::Result<()> {
+        let f = Self::stop_file();
+        if let Some(d) = f.parent() {
+            std::fs::create_dir_all(d)?;
+        }
+        let tmp = f.with_extension("new");
+        std::fs::write(&tmp, format!("{}-{}", now_ms(), std::process::id()))?;
+        std::fs::rename(tmp, f)
     }
 
     /// Checked before every action.

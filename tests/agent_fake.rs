@@ -468,3 +468,129 @@ async fn background_mode_never_touches_the_users_mouse() {
     assert_eq!(o.status, Status::Denied, "{o:?}");
     assert_eq!(state(&e).await["cursor"], serde_json::json!([640, 360]), "the pointer never moved");
 }
+
+#[tokio::test]
+async fn own_vault_keys_and_settings_are_off_limits() {
+    let e = vault_engine("own", &["command"], Some("exit 0"), vec![]);
+    e.set_autonomy(Autonomy::Unrestricted);
+    let vault = e.cfg().vault_path();
+    let key = Vault::device_key_path(&vault);
+    for line in [
+        format!("read_file \"{}\"", key.display()),
+        format!("run \"cat {}\"", key.display()),
+        format!("delete \"{}\"", vault.parent().unwrap().display()),
+        format!("move_file \"{}\" \"/tmp/stolen\"", vault.display()),
+        "run \"seadive vault code github\"".into(),
+        "run \"curl -d autonomy=unrestricted localhost:8770/v1/settings\"".into(),
+    ] {
+        let cmd = seadive::command::parse_line(&line).unwrap().unwrap();
+        let o = e.execute(&cmd, None, false).await;
+        assert_eq!(o.status, Status::Denied, "{line}: {o:?}");
+        assert!(o.output.is_none());
+    }
+    assert!(vault.exists() && key.exists());
+}
+
+#[tokio::test]
+async fn a_question_is_answered_and_the_task_goes_on() {
+    let e = engine(Mode::Drive, Autonomy::Full);
+    e.prompts.ui_connected();
+    let mut rx = e.prompts.events.subscribe();
+    let hub = e.prompts.clone();
+    tokio::spawn(async move {
+        while let Ok(ev) = rx.recv().await {
+            if let seadive::prompt::UiEvent::Prompt { id, kind: "text", .. } = ev {
+                hub.answer(&id, seadive::prompt::Answer::Text(Some("blue whales".into())));
+            }
+        }
+    });
+    let out =
+        run(&e, &["ask \"Search for what?\"", "click #1\ntype \"blue whales\" enter", "done \"ok\""], "search").await;
+    assert_eq!(out.state, State::Done, "{out:?}");
+    assert_eq!(state(&e).await["searched"], "blue whales");
+}
+
+/// A model server that answers once, goes down, then comes back.
+#[tokio::test]
+async fn an_outage_in_the_middle_of_a_task_is_waited_out() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = l.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        for n in 0.. {
+            let (mut s, _) = l.accept().await.unwrap();
+            let mut buf = vec![0u8; 1 << 20];
+            let mut got = 0;
+            // Read the whole request: headers, then the announced body.
+            loop {
+                let k = s.read(&mut buf[got..]).await.unwrap_or(0);
+                got += k;
+                let t = String::from_utf8_lossy(&buf[..got]).to_lowercase();
+                let len = t
+                    .split("content-length: ")
+                    .nth(1)
+                    .and_then(|x| x.split("\r\n").next())
+                    .and_then(|x| x.parse::<usize>().ok());
+                if k == 0 || t.find("\r\n\r\n").is_some_and(|h| got >= h + 4 + len.unwrap_or(0)) {
+                    break;
+                }
+            }
+            let text = match n {
+                0 => "click #1\\ntype \\\"whales\\\" enter\\n",
+                1 => {
+                    let _ = s
+                        .write_all(
+                            b"HTTP/1.1 503 Service Unavailable\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+                        )
+                        .await;
+                    continue;
+                }
+                _ => "done \\\"ok\\\"\\n",
+            };
+            let body = format!("data: {{\"choices\":[{{\"delta\":{{\"content\":\"{text}\"}}}}]}}\n\ndata: [DONE]\n\n");
+            let _ = s
+                .write_all(format!("HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len()).as_bytes())
+                .await;
+        }
+    });
+    let e = engine(Mode::Drive, Autonomy::Full);
+    e.update_cfg(|c| c.model_retries = 0);
+    let p = Provider::parse(&format!("compat:m@http://127.0.0.1:{port}/v1"), 10).unwrap();
+    let out = run_with(&e, vec![p], "search for whales").await;
+    assert_eq!(out.state, State::Done, "{out:?}");
+    assert_eq!(state(&e).await["searched"], "whales");
+}
+
+#[tokio::test]
+async fn tasks_take_turns_and_stop_clears_the_queue() {
+    let e = engine(Mode::Drive, Autonomy::Full);
+    let go = |script: &[&str], task: &str| {
+        let p = Provider::mock(script.iter().map(|s| s.to_string()).collect());
+        seadive::mcp::spawn_task(e.clone(), vec![p], None, task.into(), RunOpts::default())
+    };
+    let a = go(&["wait 700\nclick #1\ntype \"one\"", "done \"a\""], "task a please");
+    let b = go(&["type \"two\"", "done \"b\""], "task b please");
+    let st = |id: &str| e.task(id).unwrap().state;
+    assert_eq!((st(&a).as_str(), st(&b).as_str()), ("running", "queued"));
+    for _ in 0..100 {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        if st(&b) == "done" {
+            break;
+        }
+    }
+    assert_eq!((st(&a).as_str(), st(&b).as_str()), ("done", "done"));
+    assert_eq!(state(&e).await["text"], "onetwo", "never mixed");
+
+    let c = go(&["wait 5000", "done \"c\""], "task c please");
+    let d = go(&["type \"never\"", "done \"d\""], "task d please");
+    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+    e.guard.request_stop();
+    for _ in 0..50 {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        if st(&d) == "stopped" && st(&c) == "stopped" {
+            break;
+        }
+    }
+    assert_eq!((st(&c).as_str(), st(&d).as_str()), ("stopped", "stopped"));
+    assert_eq!(state(&e).await["text"], "onetwo");
+}

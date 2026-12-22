@@ -77,6 +77,7 @@ main { flex: 1; display: grid; grid-template-columns: minmax(0, 1fr) minmax(320p
 .run { margin-top: 10px; padding: 12px 14px; }
 .run-head { display: flex; align-items: center; gap: 10px; font-size: 13px; color: var(--muted); }
 .pill { font-size: 11px; font-weight: 700; letter-spacing: .5px; text-transform: uppercase; padding: 2px 8px; border-radius: 999px; }
+.pill.queued { color: var(--aqua); background: transparent; box-shadow: inset 0 0 0 1px var(--aqua); }
 .pill.running { color: var(--abyss); background: var(--aqua); }
 .pill.done { color: var(--abyss); background: #7ee8a8; }
 .pill.failed, .pill.stopped, .pill.out_of_steps { color: #fff; background: var(--coral); }
@@ -513,9 +514,11 @@ pre { margin: 6px 0 0; padding: 10px; max-height: 260px; overflow: auto; border-
   function onState(e) {
     const g = tasks.get(e.task_id) || group(e.task_id, e.task);
     g.pill.className = 'pill ' + e.state; g.pill.textContent = e.state.replace(/_/g, ' ');
-    if (e.state === 'running') { running++; startedAt = Date.now(); stepNo = 0; }
+    const was = g.state; g.state = e.state;
+    if (e.state === 'queued') { $('btn-stop').disabled = false; scroll(); return; }
+    if (e.state === 'running') { running++; startedAt = g.t0 = Date.now(); stepNo = 0; }
     else {
-      running = Math.max(0, running - 1);
+      if (was !== 'queued') running = Math.max(0, running - 1);
       if (g.status && g.status.classList.contains('thinking')) g.status.remove();
       if (e.result) {
         const answered = !!g.run.querySelector('.answer');
@@ -532,19 +535,21 @@ pre { margin: 6px 0 0; padding: 10px; max-height: 260px; overflow: auto; border-
   }
 
   // ---------- prompts: "Are you sure?" and secrets ----------
-  let promptId = null, promptTimer = null;
+  let promptId = null, promptTimer = null, promptKind = '';
   function openPrompt(p) {
     promptId = p.id;
     pauseWake();
-    const secret = p.kind === 'secret';
-    $('prompt-title').textContent = secret ? '🔐 SeaDive needs a secret' : '⚠️ Are you sure?';
+    const secret = p.kind === 'secret', open = p.kind === 'text';
+    promptKind = p.kind;
+    $('prompt-secret').type = open ? 'text' : 'password';
+    $('prompt-title').textContent = secret ? '🔐 SeaDive needs a secret' : open ? '💬 SeaDive asks' : '⚠️ Are you sure?';
     $('prompt-text').textContent = secret ? `Type your ${p.text}.` : p.text;
-    $('prompt-note').textContent = secret ? 'It goes straight to your computer and is never sent to the AI model.' : 'Only you can approve this. Nothing happens if you cancel.';
-    $('prompt-secret').style.display = secret ? 'block' : 'none'; $('prompt-secret').value = '';
-    $('prompt-yes').textContent = secret ? 'Type it' : 'Yes, do it';
-    $('prompt-yes').className = 'btn ' + (secret ? 'primary' : 'danger');
+    $('prompt-note').textContent = secret ? 'It goes straight to your computer and is never sent to the AI model.' : open ? 'Your answer lets it carry on with the task.' : 'Only you can approve this. Nothing happens if you cancel.';
+    $('prompt-secret').style.display = secret || open ? 'block' : 'none'; $('prompt-secret').value = '';
+    $('prompt-yes').textContent = secret ? 'Type it' : open ? 'Answer' : 'Yes, do it';
+    $('prompt-yes').className = 'btn ' + (secret || open ? 'primary' : 'danger');
     $('prompt').classList.add('show');
-    (secret ? $('prompt-secret') : $('prompt-no')).focus();
+    (secret || open ? $('prompt-secret') : $('prompt-no')).focus();
     let left = 180; const bar = $('prompt-timer'); bar.style.width = '100%';
     clearInterval(promptTimer);
     promptTimer = setInterval(() => { left--; bar.style.width = (left / 180 * 100) + '%'; if (left <= 0) closePrompt(); }, 1000);
@@ -553,28 +558,28 @@ pre { margin: 6px 0 0; padding: 10px; max-height: 260px; overflow: auto; border-
     if (handsFree()) {
       (async () => {
         for (let tries = 0; tries < 3 && promptId === myId; tries++) {
-          await say(secret ? 'Say your ' + p.text : p.text + '. Say yes or no.', true);
+          await say(secret ? 'Say your ' + p.text : open ? p.text : p.text + '. Say yes or no.', true);
           if (promptId !== myId) return;
           $('prompt-mic').classList.add('rec');
           const heard = await listenOnce(secret ? 9000 : 6000);
           $('prompt-mic').classList.remove('rec');
           if (promptId !== myId) return;
           if (!heard) continue;
-          if (secret) { $('prompt-secret').value = heard; answer(true); return; }
+          if (secret || open) { $('prompt-secret').value = heard; answer(true); return; }
           if (NO.test(heard)) { answer(false); return; }
           if (YES.test(heard)) { answer(true); return; }
           toast('Heard "' + heard + '": say yes or no');
         }
       })();
     } else {
-      say(secret ? 'I need your ' + p.text : 'Please confirm: ' + p.text);
+      say(secret ? 'I need your ' + p.text : open ? p.text : 'Please confirm: ' + p.text);
     }
   }
   function closePrompt() { resumeWake(); $('prompt').classList.remove('show'); clearInterval(promptTimer); promptId = null; $('prompt-secret').value = ''; }
   async function answer(yes) {
     if (!promptId) return;
-    const secret = $('prompt-secret').style.display !== 'none';
-    const body = secret ? (yes ? { id: promptId, secret: $('prompt-secret').value } : { id: promptId }) : { id: promptId, ok: yes };
+    const secret = promptKind === 'secret';
+    const body = promptKind === 'text' ? { id: promptId, text: yes ? $('prompt-secret').value : '' } : secret ? (yes ? { id: promptId, secret: $('prompt-secret').value } : { id: promptId }) : { id: promptId, ok: yes };
     const id = promptId; closePrompt();
     try { await api('/v1/answer', { method: 'POST', body: JSON.stringify(body) }); } catch (err) { toast(err.message); }
     void id;
@@ -639,7 +644,7 @@ pre { margin: 6px 0 0; padding: 10px; max-height: 260px; overflow: auto; border-
     $('about').textContent = `SeaDive ${s.version} · ${s.backend} · stop guard ${s.guard ? 'on' : 'off'} · speech-to-text server ${s.stt ? 'set' : 'not set'}`;
     const ul = $('recent'); ul.innerHTML = '';
     for (const t of s.tasks || []) { const li = el('li', null, t.task); li.appendChild(el('span', null, t.state)); li.onclick = () => { input.value = t.task; grow(); closeDrawer(); input.focus(); }; ul.appendChild(li); }
-    running = (s.tasks || []).filter(t => t.state === 'running').length; $('btn-stop').disabled = running === 0;
+    running = (s.tasks || []).filter(t => t.state === 'running').length; $('btn-stop').disabled = !(s.tasks || []).some(t => t.state === 'running' || t.state === 'queued');
   }
   async function loadSettings() { try { applySettings(await api('/v1/settings')); } catch (err) { if (token) toast(err.message); } }
   const openDrawer = () => { loadSettings(); loadSchedules(); loadMemory(); $('drawer').classList.add('show'); };

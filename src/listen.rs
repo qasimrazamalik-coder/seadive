@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use anyhow::{anyhow, bail, Context, Result};
 
 use crate::engine::Engine;
+use crate::prompt::UiEvent;
 
 pub const RATE: u32 = 16_000;
 const FRAME: usize = 480; // 30 ms
@@ -190,6 +191,85 @@ pub fn is_stop(text: &str) -> bool {
     ) || after_wake(text).is_some_and(|r| matches!(r.to_lowercase().as_str(), "stop" | "ruk jao" | "bas"))
 }
 
+/// "yes" / "haan" or "no" / "nahi" in a short spoken answer. Anything longer or
+/// unclear is not an answer, so talk in the room does not approve anything.
+pub fn yes_or_no(text: &str) -> Option<bool> {
+    let t: String = text.to_lowercase().chars().map(|c| if c.is_alphanumeric() { c } else { ' ' }).collect();
+    let words: Vec<&str> = t.split_whitespace().collect();
+    // Its own "say yes or no" coming back through the microphone is no answer either.
+    if words.is_empty() || words.len() > 5 || t.contains("yes or no") {
+        return None;
+    }
+    const NO: &[&str] = &[
+        "no", "nope", "nah", "nahi", "nahin", "nai", "mat", "cancel", "stop", "dont", "don", "never", "ruko", "نہیں",
+        "لا",
+    ];
+    const YES: &[&str] = &[
+        "yes", "yeah", "yep", "sure", "okay", "ok", "haan", "han", "ha", "ji", "jee", "allow", "confirm", "ہاں", "جی",
+        "نعم",
+    ];
+    if words.iter().any(|w| NO.contains(w)) {
+        return Some(false);
+    }
+    words.iter().any(|w| YES.contains(w)).then_some(true)
+}
+
+/// Digits from a spoken PIN or code: "five one, 0 0" and "5 100" become 5100.
+pub fn spoken_digits(text: &str) -> Option<String> {
+    let mut out = String::new();
+    for w in text.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()) {
+        if w.chars().all(|c| c.is_ascii_digit()) {
+            out.push_str(w);
+            continue;
+        }
+        out.push(match w {
+            "zero" | "oh" | "o" | "sifar" => '0',
+            "one" | "ek" | "aik" => '1',
+            "two" | "to" | "too" | "do" => '2',
+            "three" | "teen" => '3',
+            "four" | "for" | "char" | "chaar" => '4',
+            "five" | "paanch" | "panch" => '5',
+            "six" | "che" | "chay" => '6',
+            "seven" | "saat" => '7',
+            "eight" | "aath" => '8',
+            "nine" | "nau" => '9',
+            _ => return None,
+        });
+    }
+    (3..=12).contains(&out.len()).then_some(out)
+}
+
+/// A question SeaDive is waiting on, asked out loud.
+struct Asked {
+    id: String,
+    kind: &'static str,
+    text: String,
+    tries: u32,
+    /// When it was asked.
+    at: Instant,
+}
+
+/// Turns what was heard into the answer to `q`, or says what is missing.
+fn spoken_answer(q: &Asked, heard: &str) -> Result<crate::prompt::Answer, &'static str> {
+    use crate::prompt::Answer;
+    match q.kind {
+        "confirm" => yes_or_no(heard).map(Answer::Confirm).ok_or("Say yes or no."),
+        "text" => Ok(Answer::Text(Some(heard.trim().to_string()))),
+        _ => {
+            let l = q.text.to_lowercase();
+            if yes_or_no(heard) == Some(false) {
+                Ok(Answer::Secret(None))
+            } else if l.contains("passphrase") {
+                Ok(Answer::Secret(Some(heard.trim().to_string())))
+            } else if ["pin", "code", "otp"].iter().any(|w| l.contains(w)) {
+                spoken_digits(heard).map(|d| Answer::Secret(Some(d))).ok_or("Say only the digits, one by one.")
+            } else {
+                Err("I cannot take a password by voice. Type it in the SeaDive app, or say cancel.")
+            }
+        }
+    }
+}
+
 /// Opens the default microphone and sends 16 kHz mono samples.
 fn microphone(tx: std_mpsc::Sender<Vec<f32>>) -> Result<cpal::Stream> {
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -247,6 +327,8 @@ pub async fn run(engine: Arc<Engine>, file: Option<std::path::PathBuf>, on_text:
                     if tx.send(c.to_vec()).is_err() {
                         return;
                     }
+                    // At the speed it was spoken, so questions fall between the sentences.
+                    std::thread::sleep(Duration::from_millis(100));
                 }
                 // A second of quiet ends the last sentence.
                 let _ = tx.send(vec![0.0; RATE as usize]);
@@ -255,18 +337,22 @@ pub async fn run(engine: Arc<Engine>, file: Option<std::path::PathBuf>, on_text:
         }
         None => Some(microphone(tx)?),
     };
-    let (atx, mut arx) = tokio::sync::mpsc::unbounded_channel::<Vec<f32>>();
+    let (atx, mut arx) = tokio::sync::mpsc::unbounded_channel::<(Instant, Vec<f32>)>();
     let speaker_probe = engine.clone();
     std::thread::spawn(move || {
         let mut vad = Vad::default();
+        let mut started = Instant::now();
         while let Ok(chunk) = rx.recv() {
             vad.boost = if speaker_probe.speaker.is_speaking() { 4.0 } else { 1.0 };
             for ev in vad.push(&chunk) {
                 match ev {
                     // You talk over SeaDive: it stops talking.
-                    VadEvent::Started => speaker_probe.speaker.stop(),
+                    VadEvent::Started => {
+                        started = Instant::now();
+                        speaker_probe.speaker.stop();
+                    }
                     VadEvent::Utterance(u) => {
-                        if atx.send(u).is_err() {
+                        if atx.send((started, u)).is_err() {
                             return;
                         }
                     }
@@ -275,7 +361,35 @@ pub async fn run(engine: Arc<Engine>, file: Option<std::path::PathBuf>, on_text:
         }
     });
     let mut armed: Option<Instant> = None;
-    while let Some(utt) = arx.recv().await {
+    // This listener can answer questions, so nothing waits for a hand on the mouse.
+    engine.prompts.ui_connected();
+    let mut events = engine.prompts.events.subscribe();
+    let mut asked: Option<Asked> = None;
+    loop {
+        let (spoken_at, utt) = tokio::select! {
+            biased;
+            ev = events.recv() => {
+                match ev {
+                    Ok(UiEvent::Prompt { id, kind, text }) => {
+                        let line = match kind {
+                            "confirm" => format!("Are you sure? {text}. Say yes or no."),
+                            "text" => text.clone(),
+                            _ => format!("I need {text}."),
+                        };
+                        asked = Some(Asked { id, kind, text, tries: 0, at: Instant::now() });
+                        on_text(&format!("(asking) {line}"));
+                        let _ = engine.speaker.say(&line).await;
+                    }
+                    Ok(UiEvent::PromptClosed { id }) if asked.as_ref().is_some_and(|q| q.id == id) => asked = None,
+                    _ => {}
+                }
+                continue;
+            }
+            u = arx.recv() => match u {
+                Some(u) => u,
+                None => break,
+            },
+        };
         let path = std::env::temp_dir().join(format!("seadive-heard-{}.wav", uuid::Uuid::new_v4().simple()));
         std::fs::write(&path, wav(&utt))?;
         let text = crate::voice::transcribe(&stt, &path, None).await;
@@ -288,8 +402,30 @@ pub async fn run(engine: Arc<Engine>, file: Option<std::path::PathBuf>, on_text:
                 continue;
             }
         };
+        // Only words spoken after the question answer it: a "yes" said to someone
+        // else a moment earlier must not confirm anything.
+        if let Some(q) = asked.as_mut().filter(|q| spoken_at >= q.at) {
+            // Secrets are not printed.
+            on_text(if q.kind == "secret" { "(an answer to a secret question)" } else { &text });
+            if is_stop(&text) && q.kind != "confirm" {
+                engine.guard.request_stop();
+            }
+            match spoken_answer(q, &text) {
+                Ok(a) => {
+                    engine.prompts.answer(&q.id, a);
+                    asked = None;
+                }
+                Err(help) => {
+                    q.tries += 1;
+                    if q.tries <= 3 {
+                        let _ = engine.speaker.say(help).await;
+                    }
+                }
+            }
+            continue;
+        }
         on_text(&text);
-        let running = engine.tasks.lock().unwrap().values().any(|r| r.state == "running");
+        let running = engine.busy();
         if running && is_stop(&text) {
             engine.guard.request_stop();
             engine.speaker.stop();
@@ -308,8 +444,7 @@ pub async fn run(engine: Arc<Engine>, file: Option<std::path::PathBuf>, on_text:
         let Some(task) = task else { continue };
         armed = None;
         if running {
-            let _ = engine.speaker.say("I am still working on the last task. Say stop to stop it.").await;
-            continue;
+            let _ = engine.speaker.say("Okay, I will do that next.").await;
         }
         let planners = crate::provider::chain(&cfg, None)?;
         let decider = cfg
@@ -326,8 +461,9 @@ pub async fn run(engine: Arc<Engine>, file: Option<std::path::PathBuf>, on_text:
             crate::agent::RunOpts { speak: true, max_steps: None },
         );
     }
+    engine.prompts.ui_disconnected();
     // With a file: wait for what it started.
-    while engine.tasks.lock().unwrap().values().any(|r| r.state == "running") {
+    while engine.busy() {
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
     Ok(())
@@ -348,6 +484,31 @@ mod tests {
         assert!(is_stop("ruk jao"));
         assert!(is_stop("Hey SeaDive, stop"));
         assert!(!is_stop("stop the music in spotify after this song"));
+    }
+
+    #[test]
+    fn spoken_answers() {
+        use crate::prompt::Answer;
+        let q = |kind, text: &str| Asked { id: "1".into(), kind, text: text.into(), tries: 0, at: Instant::now() };
+        assert_eq!(yes_or_no("Haan, ji."), Some(true));
+        assert_eq!(yes_or_no("No, don't"), Some(false));
+        assert_eq!(yes_or_no("yes no wait"), Some(false), "a no always wins");
+        assert_eq!(yes_or_no("Say yes or no."), None, "SeaDive hearing itself");
+        assert_eq!(yes_or_no("yes I told her we would be there on Sunday"), None, "talk in the room is no answer");
+        assert_eq!(spoken_digits("five one zero zero").as_deref(), Some("5100"));
+        assert_eq!(spoken_digits("48 29 13.").as_deref(), Some("482913"));
+        assert_eq!(spoken_digits("my code is"), None);
+        assert!(
+            matches!(spoken_answer(&q("secret", "one-time code for github"), "4 8 2 9 1 3"), Ok(Answer::Secret(Some(d))) if d == "482913")
+        );
+        assert!(spoken_answer(&q("secret", "github password for github.com"), "hunter two").is_err());
+        assert!(matches!(
+            spoken_answer(&q("secret", "SeaDive vault passphrase"), "Blue river"),
+            Ok(Answer::Secret(Some(_)))
+        ));
+        assert!(
+            matches!(spoken_answer(&q("text", "Which folder?"), "Downloads"), Ok(Answer::Text(Some(t))) if t == "Downloads")
+        );
     }
 
     #[test]

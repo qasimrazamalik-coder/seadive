@@ -9,12 +9,13 @@
 use std::collections::HashMap;
 use std::io::{IsTerminal, Write};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde::Serialize;
 use tokio::sync::{broadcast, oneshot};
 
+use crate::guard::Guard;
 use crate::safety::Confirmer;
 
 /// A secret string whose Debug and Display never show the value.
@@ -56,6 +57,7 @@ pub enum UiEvent {
 pub enum Answer {
     Confirm(bool),
     Secret(Option<String>),
+    Text(Option<String>),
 }
 
 pub struct PromptHub {
@@ -63,6 +65,8 @@ pub struct PromptHub {
     pub events: broadcast::Sender<UiEvent>,
     pending: Mutex<HashMap<String, oneshot::Sender<Answer>>>,
     ui_clients: AtomicUsize,
+    /// A stop closes the open question, as if it was answered with no.
+    guard: Option<Arc<Guard>>,
 }
 
 pub struct UiClient<'a>(&'a PromptHub);
@@ -75,7 +79,27 @@ impl Drop for UiClient<'_> {
 impl PromptHub {
     pub fn new(fallback: Confirmer) -> Self {
         let (events, _) = broadcast::channel(512);
-        Self { fallback, events, pending: Mutex::new(HashMap::new()), ui_clients: AtomicUsize::new(0) }
+        Self { fallback, events, pending: Mutex::new(HashMap::new()), ui_clients: AtomicUsize::new(0), guard: None }
+    }
+
+    pub fn with_guard(mut self, guard: Arc<Guard>) -> Self {
+        self.guard = Some(guard);
+        self
+    }
+
+    /// Waits for `f`, or gives `None` as soon as somebody stops SeaDive.
+    async fn unless_stopped<T>(&self, f: impl std::future::Future<Output = T>) -> Option<T> {
+        let Some(g) = &self.guard else { return Some(f.await) };
+        let before = g.stops.load(Ordering::SeqCst);
+        let stopped = async {
+            while g.stops.load(Ordering::SeqCst) == before {
+                tokio::time::sleep(Duration::from_millis(60)).await;
+            }
+        };
+        tokio::select! {
+            v = f => Some(v),
+            _ = stopped => None,
+        }
     }
 
     pub fn emit(&self, e: UiEvent) {
@@ -88,6 +112,10 @@ impl PromptHub {
     }
     pub fn ui_disconnected(&self) {
         self.ui_clients.fetch_sub(1, Ordering::SeqCst);
+    }
+    /// How many apps and listeners can answer.
+    pub fn ui_count(&self) -> usize {
+        self.ui_clients.load(Ordering::SeqCst)
     }
     pub fn has_ui(&self) -> bool {
         self.ui_clients.load(Ordering::SeqCst) > 0
@@ -113,13 +141,14 @@ impl PromptHub {
         let (tx, rx) = oneshot::channel();
         self.pending.lock().unwrap().insert(id.clone(), tx);
         self.emit(UiEvent::Prompt { id: id.clone(), kind, text: text.to_string() });
-        let r = tokio::time::timeout(Duration::from_secs(180), rx).await;
+        let r = self.unless_stopped(tokio::time::timeout(Duration::from_secs(180), rx)).await;
         self.pending.lock().unwrap().remove(&id);
         self.emit(UiEvent::PromptClosed { id });
         match r {
-            Ok(Ok(a)) => Some(a),
+            Some(Ok(Ok(a))) => Some(a),
             _ => Some(match kind {
                 "secret" => Answer::Secret(None),
+                "text" => Answer::Text(None),
                 _ => Answer::Confirm(false),
             }),
         }
@@ -132,7 +161,30 @@ impl PromptHub {
         }
         let c = self.fallback;
         let s = summary.to_string();
-        tokio::task::spawn_blocking(move || c.ask(&s)).await.unwrap_or(false)
+        let local = tokio::task::spawn_blocking(move || c.ask(&s));
+        self.unless_stopped(local).await.is_some_and(|r| r.unwrap_or(false))
+    }
+
+    /// Asks the person a question in the middle of a task. `None` when nobody answers.
+    pub async fn ask(&self, question: &str) -> Option<String> {
+        if let Some(a) = self.via_ui("text", question).await {
+            return match a {
+                Answer::Text(t) => t.map(|t| t.trim().to_string()).filter(|t| !t.is_empty()),
+                _ => None,
+            };
+        }
+        if self.fallback != Confirmer::Terminal || !std::io::stdin().is_terminal() {
+            return None;
+        }
+        let q = question.to_string();
+        let local = tokio::task::spawn_blocking(move || {
+            eprint!("\n\x1b[1;36m? {q}\x1b[0m\n> ");
+            let _ = std::io::stderr().flush();
+            let mut s = String::new();
+            std::io::stdin().read_line(&mut s).ok()?;
+            Some(s.trim().to_string()).filter(|s| !s.is_empty())
+        });
+        self.unless_stopped(local).await?.ok().flatten()
     }
 
     /// Asks for a password, PIN or code. `None` when refused or nobody can be asked.
@@ -142,7 +194,8 @@ impl PromptHub {
         }
         let c = self.fallback;
         let l = label.to_string();
-        tokio::task::spawn_blocking(move || ask_secret_locally(c, &l)).await.ok().flatten().map(Secret)
+        let local = tokio::task::spawn_blocking(move || ask_secret_locally(c, &l));
+        self.unless_stopped(local).await?.ok().flatten().map(Secret)
     }
 }
 
@@ -209,6 +262,21 @@ mod tests {
         let s = Secret("hunter2".into());
         assert_eq!(format!("{s:?}"), "Secret(***)");
         assert_eq!(s.expose(), "hunter2");
+    }
+
+    #[tokio::test]
+    async fn a_stop_closes_the_open_question() {
+        let g = Guard::new();
+        let hub = Arc::new(PromptHub::new(Confirmer::Deny).with_guard(g.clone()));
+        hub.ui_connected();
+        let mut ev = hub.events.subscribe();
+        let h = hub.clone();
+        let t = tokio::spawn(async move { h.confirm("send it").await });
+        assert!(matches!(ev.recv().await.unwrap(), UiEvent::Prompt { .. }));
+        g.request_stop();
+        let ok = tokio::time::timeout(Duration::from_secs(2), t).await.expect("still open after a stop").unwrap();
+        assert!(!ok);
+        assert!(matches!(ev.recv().await.unwrap(), UiEvent::PromptClosed { .. }));
     }
 
     #[tokio::test]

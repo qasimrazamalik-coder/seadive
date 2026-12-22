@@ -104,6 +104,8 @@ async fn wait_for_idle(engine: &Engine, idle_ms: u64, tx: &mpsc::UnboundedSender
 enum Turn {
     /// The model's reply ran; carry on.
     Next,
+    /// No model answered; look again and retry the same step.
+    Retry,
     /// Stop the loop with this outcome.
     End(Outcome),
 }
@@ -203,6 +205,8 @@ async fn run_inner(
     let mut focused_label: Option<String> = None;
     let mut current = 0usize;
     let mut step = 0u32;
+    let mut notes: Vec<String> = Vec::new();
+    let mut outage: Option<Instant> = None;
 
     while step < max_steps {
         match engine.guard.check() {
@@ -230,7 +234,7 @@ async fn run_inner(
         let mut system = prompts::system(&cfg, obs.model_w, obs.model_h, !obs.elements.is_empty());
         system.push_str(&engine.vault_hint().await);
         system.push_str(&memory_ctx);
-        let user = prompts::step(task, &history, &obs.elements, step, limit, obs.scale, obs.origin);
+        let user = prompts::step(task, &notes, &history, &obs.elements, step, limit, obs.scale, obs.origin);
         emit(
             tx,
             Event::Status {
@@ -263,6 +267,7 @@ async fn run_inner(
                     answers: &mut answers,
                     focused_label: &mut focused_label,
                     verify_refusals: &mut verify_refusals,
+                    notes: &mut notes,
                     clocks: &mut clocks,
                     tx,
                     done_lines: &mut *done_lines,
@@ -271,6 +276,7 @@ async fn run_inner(
             .await;
             match r {
                 Ok((turn, ran)) => {
+                    outage = None;
                     if ran == 0 && matches!(turn, Turn::Next) {
                         empty_turns += 1;
                         history.push("your last reply had no valid command; write commands from the list only".into());
@@ -303,6 +309,25 @@ async fn run_inner(
                         );
                         continue;
                     }
+                    // It worked before, so this is an outage: wait it out rather than drop the task.
+                    let since = *outage.get_or_insert_with(Instant::now);
+                    if step > 0 && since.elapsed() < Duration::from_secs(cfg.wait_for_model_min * 60) {
+                        let pause = (5 + since.elapsed().as_secs() / 2).min(60);
+                        emit(
+                            tx,
+                            Event::Status { text: format!("no model is answering ({e}); trying again in {pause} s") },
+                        );
+                        let t = Instant::now();
+                        while t.elapsed() < Duration::from_secs(pause) {
+                            if matches!(engine.guard.check(), Some(Interrupt::Stop)) {
+                                break;
+                            }
+                            tokio::time::sleep(Duration::from_millis(100)).await;
+                        }
+                        current = 0;
+                        // Back to the top: checks for a stop and takes a fresh look.
+                        break Turn::Retry;
+                    }
                     break Turn::End(finish(
                         State::Failed,
                         format!("every model failed; last error: {e}"),
@@ -312,6 +337,9 @@ async fn run_inner(
                 }
             }
         };
+        if matches!(turn, Turn::Retry) {
+            continue;
+        }
         engine.log.write(&clocks);
         step += 1;
         engine.update_task(task_id, |r| r.steps = step);
@@ -332,6 +360,7 @@ struct TurnState<'a> {
     answers: &'a mut Vec<String>,
     focused_label: &'a mut Option<String>,
     verify_refusals: &'a mut u32,
+    notes: &'a mut Vec<String>,
     clocks: &'a mut StepClocks,
     tx: &'a mpsc::UnboundedSender<Event>,
     done_lines: &'a mut Vec<String>,
@@ -456,8 +485,25 @@ async fn one_turn(
                     if speak {
                         let _ = engine.speaker.say(question).await;
                     }
+                    // Someone there to answer (app, voice, terminal)? Then carry on with it.
+                    let said = {
+                        let _pause = engine.guard.suspend();
+                        engine.prompts.ask(question).await
+                    };
+                    if let Some(a) = said {
+                        emit(tx, Event::Status { text: format!("you answered: {a}") });
+                        st.notes.push(format!("asked the user \"{question}\", who answered: {a}"));
+                        stop_reading = true;
+                        break 'turn;
+                    }
                     end = Some(finish(State::NeedsInput, question.clone(), st.answers));
                     break 'turn;
+                }
+                Cmd::Note { text } => {
+                    st.notes.push(crate::tools::clip(text, 600));
+                    if st.notes.len() > 40 {
+                        st.notes.remove(0);
+                    }
                 }
                 Cmd::Answer { text } => {
                     st.answers.push(text.clone());
@@ -498,19 +544,7 @@ async fn one_turn(
                 _ => {}
             }
             // Results the model has to read before it can write the next line.
-            if matches!(
-                cmd,
-                Cmd::Shell { .. }
-                    | Cmd::ReadFile { .. }
-                    | Cmd::ListDir { .. }
-                    | Cmd::BrowserRead
-                    | Cmd::ReadText { .. }
-                    | Cmd::ClipboardGet
-                    | Cmd::BrowserOpen { .. }
-                    | Cmd::BrowserClick { .. }
-                    | Cmd::BrowserBack
-            ) || matches!(cmd, Cmd::BrowserType { enter: true, .. })
-            {
+            if cmd.needs_reading() {
                 stop_reading = true;
                 break 'turn;
             }

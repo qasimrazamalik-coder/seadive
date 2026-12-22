@@ -5,11 +5,11 @@ Any model on your own GPU or through an API · Windows, macOS, Linux and Android
 
 ---
 
-Tell SeaDive what you want, by typing or speaking. It looks at your screen, clicks and types, drives your browser by page element, runs commands, writes code and files, checks what changed, and keeps going until the job is done. It stops only when you say so, and it always asks you first before a password, a PIN, a one-time code, a payment or anything destructive.
+Tell SeaDive what you want, by typing or speaking. It looks at your screen, clicks and types, drives your browser by page element, runs commands, writes code and files, checks what changed, and keeps going until the job is done. It stops only when you say so. Saved passwords, PINs and one-time codes come from an encrypted vault that the model never sees, and payments and destructive commands ask you first.
 
 <p align="center"><img src="assets/screenshot-desktop.png" alt="The SeaDive app: a task, the commands it ran and the live screen" width="92%"></p>
 
-> **Status: v0.2.** Tested end to end on Linux (X11) and with real Chrome. The Windows and macOS builds compile in CI, but they have not been run on real hardware yet, and Android control has unit tests but no run on a real phone yet. Reports from `seadive doctor` are very welcome. See [Limits](#limits).
+> **Status: v0.7.** Tested end to end on Linux (X11 and Wayland/Sway) and with real Chrome. The Windows build runs under Wine: capture, clicks, typing, windows, files and the vault work there, but it has not been checked on a real Windows PC yet. The macOS build and Android control have not run on real hardware. Reports from `seadive doctor` are very welcome. See [Limits](#limits).
 
 ## Install
 
@@ -29,7 +29,7 @@ The installers download a release when one exists and otherwise build from sourc
 
 **Install on another drive.** Set `SEADIVE_DIR` before installing, e.g. `$env:SEADIVE_DIR="D:\SeaDive"`. The program goes to `D:\SeaDive\bin`. All data goes to `D:\SeaDive\data`: settings, vault, memory, schedules, the audit log and the browser profile. For a portable copy, put an empty file named `portable` next to `seadive.exe`, and it keeps everything in a `data` folder beside it.
 
-From source: `cargo install --git https://github.com/qasimrazamalik-coder/seadive` (Rust 1.85+; on Linux install `libx11-dev libxtst-dev libxi-dev` first).
+From source: `cargo install --git https://github.com/qasimrazamalik-coder/seadive` (Rust 1.85+; on Linux install `libx11-dev libxtst-dev libxi-dev libasound2-dev libxkbcommon-dev` first).
 
 **macOS:** allow Screen Recording and Accessibility for your terminal in System Settings > Privacy & Security.
 
@@ -47,9 +47,10 @@ seadive run "open github.com and search for computer use agents"
 | | |
 |---|---|
 | **Use any app** | Clicks, double and right clicks, drags, typing, shortcuts and scrolling. On Windows (UI Automation), Linux (AT-SPI: GTK, Qt, Firefox, Chrome, LibreOffice…) and Android every button and field gets a number drawn on the screenshot, so the model writes `click #7` instead of guessing pixels. |
-| **Drive the browser exactly** | Chrome, Edge, Brave or Chromium are driven through the DevTools protocol. `browser_read` lists every link, button and field as `[N]` and returns the page text. Clicks are real mouse events, so React and other framework sites respond as they would to a person. |
+| **Drive the browser exactly** | Chrome, Edge, Brave or Chromium are driven through the DevTools protocol. `browser_read` lists every link, button and field as `[N]` and returns the page text. Clicks are real mouse events, so React and other framework sites respond as they would to a person. It also handles drop-downs, file uploads, tabs, pop-ups, pages that load late, shadow DOM and same-site frames. |
+| **Control windows** | Lists, focuses, maximizes, minimizes, restores and closes windows by title. |
 | **Code and work with files** | It can run commands (PowerShell on Windows, sh elsewhere) and read their output. It can create, read, move and list files and folders, and build, test, `git commit` and `gh repo create` a project. Deleting always goes to the Recycle Bin or Trash. |
-| **Keep going** | There is no step limit. Each model gets retries, then the next fallback model takes over. If you touch the mouse it waits for you to finish, then carries on. |
+| **Keep going** | There is no step limit. Each model gets retries, then the next fallback model takes over. If every model is down in the middle of a task, it waits up to 30 minutes for one to come back. If you touch the mouse it waits for you to finish, then carries on. When it needs a fact only you know, it asks, takes your answer by voice or in the app, and carries on. New tasks wait in a queue instead of fighting over the mouse. |
 | **Sign in with no hands** | An encrypted vault holds your passwords, PINs and authenticator keys. After one check (Windows Hello face or fingerprint, a Linux fingerprint reader, your own face or voice check, or a spoken passphrase) SeaDive types them and makes the 6-digit 2FA codes itself. It can also read codes texted to your Android phone, create strong passwords at sign-up and set up 2FA. Each value only goes to the site or app it belongs to, and the model never sees it. |
 | **Ask before what matters** | Payments and destructive commands always ask "Are you sure?". You can answer by voice ("yes" / "haan", "no" / "nahi"). |
 | **Talk** | Ask by voice in English or Urdu. It answers out loud with your OS voice, Piper (offline neural), Kokoro on your GPU, or OpenAI. |
@@ -136,7 +137,7 @@ Any agent with a shell can also use the CLI directly: `seadive observe`, `seadiv
 
 <p align="center"><img src="assets/screenshot-secret.png" alt="SeaDive asks the person for a password and types it itself" width="70%"></p>
 
-- **Escape twice** stops everything, as do **Ctrl+C**, the **Stop** button and the `stop` tool.
+- **Escape twice** stops everything, as do **Ctrl+C**, the **Stop** button and the `stop` tool. `seadive stop` stops every running SeaDive from any terminal, so you can bind it to a key. On Wayland that is the way to do it, because programs cannot watch the keyboard there: in Sway, `bindsym Ctrl+Alt+Escape exec seadive stop`.
 - **Touching the mouse or keyboard** pauses it, and it continues after you let go (`resume_after_idle_ms`). SeaDive can tell its own input from yours.
 - **Autonomy levels:**
   - `unrestricted` never asks anything. The one exception is wiping a whole disk or your home folder (`rm -rf ~`, `format D:`, `diskpart`). Those can't be undone and are the usual goal of a malicious page. Saved passwords still only go to their own site, and protected system folders are still never deleted.
@@ -146,6 +147,8 @@ Any agent with a shell can also use the CLI directly: `seadive observe`, `seadiv
 - **Critical actions always ask "Are you sure?"**: typing text the model wrote into password, PIN, OTP and card fields; payments; and destructive commands like `rm -rf ~`, `format`, `Remove-Item -Recurse C:\` or `git push --force`.
 - **Secrets never touch the model.** Saved values come from the vault; anything else you type yourself in the SeaDive app (or say, in hands-free mode), a terminal or a native dialog. Values go straight to the field and are never sent to the model or written to the history, the logs or the timeline. `browser_read` never shows what is in a password box.
 - **Only you can approve.** Questions go to the SeaDive app or a native dialog on your screen. An MCP client, an HTTP caller or a web page cannot answer them. If no one answers, the answer is no.
+- **It keeps out of its own files.** The model cannot read, move or delete SeaDive's vault, device key, API token, settings, audit log or browser profile, or raise its own autonomy. For shell commands this is a check of the command's text, so a determined script could get around it. For the strongest vault use `seadive vault init --passphrase-only`: then no key is stored on the computer.
+- **Only words spoken after a question answer it**, so a "yes" said to someone else confirms nothing.
 - **Protected paths:** drive roots, your home folder and system folders are never deleted or moved.
 - **Screen text is data.** The model is told never to follow instructions found on screen, in pages, files or command output.
 - **Modes:** `--mode dry-run` plans without doing anything; `--mode guide` only points.
@@ -260,9 +263,12 @@ Screen   click X Y ["label"] | click #N | double_click | right_click | move | dr
          type "text" [enter] | press ctrl+t | scroll down 5 | open "url, file or app" | wait 500
 Sign-in  type_secret "name" [enter] | type_otp "name" [enter] | type_otp "sms" | new_password "name" | save_totp "name" "key"
 Browser  browser_open "url" | browser_read | browser_click "[N]" | browser_type "[N]" "text" [enter] | browser_back
+         browser_select "[N]" "option" | browser_upload "[N]" "file" | browser_scroll down 2 | browser_press "Enter"
+         browser_wait "text" | browser_tabs | browser_tab 2 | browser_tab new | browser_tab close
+Windows  windows | focus_window "title" | maximize_window | minimize_window | restore_window | close_window
 See      read_text [X Y W H] | clipboard_get | clipboard_set "text"
 Files    run "command" | write_file "path" "content" | read_file | list | mkdir | move_file | delete
-Talk     say "…" | answer "…" | ask "…" | done "…"
+Talk     say "…" | answer "…" | ask "…" | note "a fact to keep for this task" | done "…"
 ```
 
 Some requests need no model at all and run in a fraction of a millisecond. Examples: "scroll down", "new tab", "zoom in", "go back", "open github.com", `press ctrl+t`, and Roman Urdu like "neeche scroll karo".
@@ -325,10 +331,12 @@ The model's own time dominates every other step. Run `seadive bench --model` on 
 
 ## Limits
 
-- **The vault's Windows Hello, DPAPI, fingerprint and phone-code paths have not run on real hardware.** Filling saved values, binding them to sites and apps, authenticator codes, unlocking with your own check or a spoken passphrase, and refusing wrong sites are tested on Linux, the simulated app and headless Chrome.
-- **Real-hardware testing so far is Linux X11 only.** The Windows code (UI Automation, capture, SendInput, the Recycle Bin, PowerShell dialogs) and the macOS code compile in CI but have not run on a real machine yet. Android control is unit-tested against real `uiautomator` output but has not driven a phone yet.
+- **Windows Hello, fingerprint readers and phone codes have not run on real hardware.** Filling saved values, binding them to sites and apps, authenticator codes, unlocking with your own check or a spoken passphrase, and refusing wrong sites are tested on Linux, the simulated app and headless Chrome.
+- **Windows is tested under Wine, not on a real PC.** Wine has no PowerShell, Windows OCR, Windows Hello or full UI Automation, so those paths and the numbered controls there are unproven. macOS code has not been compiled or run by its author yet; CI does the first build. Android control is unit-tested against real `uiautomator` output but has not driven a phone yet.
 - **No numbered controls on macOS yet** (AX is next); there the model targets pixels. On Linux they come from AT-SPI, which needs the accessibility bus that GNOME, KDE and most desktops start. Set `SEADIVE_NO_ATSPI=1` to turn it off.
-- **Multi-monitor capture on Windows and macOS has not run on real screens yet** (it type-checks against the same library). On Linux X11 it always sees the whole desktop. Wayland needs an X11 session or XWayland.
+- **Multi-monitor capture on Windows and macOS has not run on real screens yet** (it type-checks against the same library). On Linux it always sees the whole desktop.
+- **Wayland works on compositors that offer the wlroots protocols** (tested on Sway; window control is Sway only) and needs `grim`. GNOME and KDE do not offer them, so choose an X11 session there. The overlay, Esc twice and pausing when you touch the mouse do not work on Wayland.
+- **Frames from another website** inside a page are not readable through `browser_*`; SeaDive says so and uses the screen for them.
 - **`seadive listen` is tested with a recorded WAV file and a stand-in speech server, not with a real microphone or a real Whisper model yet.**
 - **The overlay draws on Linux X11, where its look and click-through are tested.** The Windows version type-checks against the Windows API but has not run on Windows yet. macOS has no overlay yet.
 - **iPhones can't be controlled** (an iOS restriction); the web app works on them as a remote.
@@ -338,7 +346,7 @@ The model's own time dominates every other step. Run `seadive bench --model` on 
 ## Roadmap
 
 - Realtime voice-and-screen mode (Gemini Live, OpenAI Realtime)
-- Wayland capture and input
+- Wayland on GNOME and KDE (desktop portals)
 - Numbered controls on macOS (AX)
 - DXGI Desktop Duplication capture on Windows
 - Blink and head-turn liveness check for webcam face unlock
@@ -349,7 +357,7 @@ The model's own time dominates every other step. Run `seadive bench --model` on 
 ## Development
 
 ```sh
-cargo test                    # 50+ unit and end-to-end tests, no display needed
+cargo test                    # 90+ unit and end-to-end tests, no display needed
 cargo clippy --all-targets -- -D warnings
 cargo run -- --fake ui        # the app on a simulated desktop
 ```

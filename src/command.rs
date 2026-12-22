@@ -153,6 +153,65 @@ pub enum Cmd {
         enter: bool,
     },
     BrowserBack,
+    /// Choose an option of a drop-down by its text.
+    BrowserSelect {
+        target: String,
+        option: String,
+    },
+    /// Put a file into a file field, with no file dialog.
+    BrowserUpload {
+        target: String,
+        path: String,
+    },
+    BrowserScroll {
+        dir: ScrollDir,
+        amount: i32,
+    },
+    BrowserPress {
+        key: String,
+    },
+    /// Wait until some text is on the page.
+    BrowserWait {
+        text: String,
+    },
+    BrowserTabs,
+    /// `which`: a number from browser_tabs, `new` or `close`.
+    BrowserTab {
+        which: String,
+    },
+    /// List the open windows.
+    Windows,
+    /// focus, maximize, minimize, restore or close the window whose title has `title`.
+    Window {
+        action: WinAction,
+        title: String,
+    },
+    /// Keep a fact for the rest of this task.
+    Note {
+        text: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WinAction {
+    Focus,
+    Maximize,
+    Minimize,
+    Restore,
+    Close,
+}
+
+impl WinAction {
+    pub fn name(self) -> &'static str {
+        match self {
+            WinAction::Focus => "focus",
+            WinAction::Maximize => "maximize",
+            WinAction::Minimize => "minimize",
+            WinAction::Restore => "restore",
+            WinAction::Close => "close",
+        }
+    }
 }
 
 impl Cmd {
@@ -197,6 +256,37 @@ impl Cmd {
                 | Cmd::BrowserClick { .. }
                 | Cmd::BrowserType { .. }
                 | Cmd::BrowserBack
+                | Cmd::BrowserSelect { .. }
+                | Cmd::BrowserUpload { .. }
+                | Cmd::BrowserScroll { .. }
+                | Cmd::BrowserPress { .. }
+                | Cmd::BrowserWait { .. }
+                | Cmd::BrowserTabs
+                | Cmd::BrowserTab { .. }
+                | Cmd::Windows
+                | Cmd::Window { .. }
+        )
+    }
+
+    /// Whether the model must read the result before it can write its next line.
+    pub fn needs_reading(&self) -> bool {
+        matches!(
+            self,
+            Cmd::Shell { .. }
+                | Cmd::ReadFile { .. }
+                | Cmd::ListDir { .. }
+                | Cmd::ReadText { .. }
+                | Cmd::ClipboardGet
+                | Cmd::Windows
+                | Cmd::BrowserRead
+                | Cmd::BrowserOpen { .. }
+                | Cmd::BrowserClick { .. }
+                | Cmd::BrowserBack
+                | Cmd::BrowserScroll { .. }
+                | Cmd::BrowserWait { .. }
+                | Cmd::BrowserTabs
+                | Cmd::BrowserTab { .. }
+                | Cmd::BrowserType { enter: true, .. }
         )
     }
 }
@@ -333,6 +423,18 @@ impl fmt::Display for Cmd {
                 Ok(())
             }
             Cmd::BrowserBack => write!(f, "browser_back"),
+            Cmd::BrowserSelect { target, option } => write!(f, "browser_select {} {}", quote(target), quote(option)),
+            Cmd::BrowserUpload { target, path } => write!(f, "browser_upload {} {}", quote(target), quote(path)),
+            Cmd::BrowserScroll { dir, amount } => {
+                write!(f, "browser_scroll {} {amount}", format!("{dir:?}").to_lowercase())
+            }
+            Cmd::BrowserPress { key } => write!(f, "browser_press {key}"),
+            Cmd::BrowserWait { text } => write!(f, "browser_wait {}", quote(text)),
+            Cmd::BrowserTabs => write!(f, "browser_tabs"),
+            Cmd::BrowserTab { which } => write!(f, "browser_tab {which}"),
+            Cmd::Windows => write!(f, "windows"),
+            Cmd::Window { action, title } => write!(f, "{}_window {}", action.name(), quote(title)),
+            Cmd::Note { text } => write!(f, "note {}", quote(text)),
         }
     }
 }
@@ -638,6 +740,49 @@ pub fn parse_line(raw: &str) -> Result<Option<Cmd>> {
             Cmd::BrowserType { target, text, enter: a.enter_flag() }
         }
         "browser_back" => Cmd::BrowserBack,
+        "browser_select" | "browser_choose" => {
+            let target = unescape(&a.need_str("target")?);
+            let option = unescape(&a.need_str("option")?);
+            Cmd::BrowserSelect { target, option }
+        }
+        "browser_upload" => {
+            let target = unescape(&a.need_str("target")?);
+            let path = path_arg(&a.need_str("path")?);
+            Cmd::BrowserUpload { target, path }
+        }
+        "browser_scroll" => {
+            let dir = match a.peek_word().map(|w| w.to_ascii_lowercase()).as_deref() {
+                Some("up") => ScrollDir::Up,
+                Some("left") => ScrollDir::Left,
+                Some("right") => ScrollDir::Right,
+                _ => ScrollDir::Down,
+            };
+            if a.peek_word().is_some_and(|w| w.parse::<f32>().is_err()) {
+                a.i += 1;
+            }
+            Cmd::BrowserScroll { dir, amount: a.number().map(|n| n as i32).unwrap_or(1).clamp(1, 50) }
+        }
+        "browser_press" | "browser_key" => Cmd::BrowserPress { key: a.text()? },
+        "browser_wait" | "browser_wait_for" => Cmd::BrowserWait { text: a.text_esc()? },
+        "browser_tabs" => Cmd::BrowserTabs,
+        "browser_tab" | "browser_new_tab" | "browser_close_tab" => {
+            let which = match verb.as_str() {
+                "browser_new_tab" => "new".to_string(),
+                "browser_close_tab" => "close".to_string(),
+                _ => a.text()?.to_lowercase(),
+            };
+            if !matches!(which.as_str(), "new" | "close") && which.parse::<usize>().is_err() {
+                bail!("browser_tab takes a number from browser_tabs, new or close");
+            }
+            Cmd::BrowserTab { which }
+        }
+        "windows" | "list_windows" => Cmd::Windows,
+        "focus_window" | "switch_to" | "focus" => Cmd::Window { action: WinAction::Focus, title: a.text_esc()? },
+        "maximize_window" | "maximize" => Cmd::Window { action: WinAction::Maximize, title: a.text_esc()? },
+        "minimize_window" | "minimize" => Cmd::Window { action: WinAction::Minimize, title: a.text_esc()? },
+        "restore_window" => Cmd::Window { action: WinAction::Restore, title: a.text_esc()? },
+        "close_window" => Cmd::Window { action: WinAction::Close, title: a.text_esc()? },
+        "note" | "remember_for_task" => Cmd::Note { text: a.text_esc()? },
         _ => return Ok(None),
     };
     Ok(Some(cmd))

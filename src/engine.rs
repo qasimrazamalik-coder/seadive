@@ -106,6 +106,8 @@ pub struct Engine {
     last: Mutex<Option<Arc<Observation>>>,
     pub tasks: Mutex<HashMap<String, TaskRecord>>,
     seq: AtomicU64,
+    /// One task at a time has the mouse; the others wait here in order.
+    pub turn: tokio::sync::Mutex<()>,
 }
 
 impl Engine {
@@ -113,6 +115,7 @@ impl Engine {
         let guard = Guard::new();
         if desk.backend != "fake" {
             guard.watch(desk.inject.clone());
+            guard.watch_file(Guard::stop_file());
         }
         let speaker = Speaker::new(&cfg.tts);
         // The simulated app keeps no log unless a folder is given (tests, demos).
@@ -127,20 +130,26 @@ impl Engine {
             filming: Mutex::new(None),
             cfg: RwLock::new(cfg),
             desk,
-            guard,
+            guard: guard.clone(),
             speaker,
             log,
-            prompts: Arc::new(PromptHub::new(confirmer)),
+            prompts: Arc::new(PromptHub::new(confirmer).with_guard(guard)),
             browser: tokio::sync::Mutex::new(None),
             vault: tokio::sync::Mutex::new(None),
             last: Mutex::new(None),
             tasks: Mutex::new(HashMap::new()),
             seq: AtomicU64::new(0),
+            turn: tokio::sync::Mutex::new(()),
         })
     }
 
     pub fn cfg(&self) -> Config {
         self.cfg.read().unwrap().clone()
+    }
+
+    /// Whether a task runs or waits for its turn.
+    pub fn busy(&self) -> bool {
+        self.tasks.lock().unwrap().values().any(|r| matches!(r.state.as_str(), "running" | "queued"))
     }
 
     pub fn set_mode(&self, mode: Mode) {
@@ -334,10 +343,10 @@ impl Engine {
             self.audit.record(
                 "action",
                 serde_json::json!({
-                    "line": o.line,
+                    "line": crate::privacy::redact(&o.line),
                     "status": format!("{:?}", o.status).to_lowercase(),
                     "risk": o.risk,
-                    "message": o.message.chars().take(400).collect::<String>(),
+                    "message": crate::privacy::redact(&o.message.chars().take(400).collect::<String>()),
                     "autonomy": format!("{:?}", self.cfg().autonomy).to_lowercase(),
                 }),
             );
@@ -383,6 +392,7 @@ impl Engine {
                 return out(Status::Done, format!("waited {ms} ms"), Risk::Safe);
             }
             Cmd::Done { summary } => return out(Status::Done, summary.clone(), Risk::Safe),
+            Cmd::Note { text } => return out(Status::Done, format!("noted: {text}"), Risk::Safe),
             Cmd::Ask { question } => return out(Status::Done, question.clone(), Risk::Safe),
             _ => {}
         }
@@ -474,7 +484,8 @@ impl Engine {
                     .clone()
                     .map(|l| format!("{} {l}", line.split_whitespace().next().unwrap_or("")))
                     .unwrap_or_else(|| line.clone());
-                let _ = tokio::task::spawn_blocking(move || crate::overlay::flash(x, y, &what, 220)).await;
+                let overlay_ms = cfg.overlay_ms;
+                let _ = tokio::task::spawn_blocking(move || crate::overlay::flash(x, y, &what, overlay_ms)).await;
             }
         }
         let before = obs.sig.clone();
@@ -592,7 +603,14 @@ impl Engine {
                 profile,
             ));
         }
-        f(guard.as_mut().unwrap()).await
+        let b = guard.as_mut().unwrap();
+        // A pop-up question is judged like a button with the same words.
+        let autonomy = cfg.autonomy;
+        b.set_dialog_rule(Arc::new(move |text: &str| {
+            let click = Cmd::BrowserClick { target: text.to_string() };
+            !safety::needs_confirm(&click, &safety::assess(&click, Some(text)), autonomy)
+        }));
+        f(b).await
     }
 
     /// Shell, files and browser: their output goes back to the model.
@@ -613,8 +631,45 @@ impl Engine {
         };
         let read_only = matches!(
             cmd,
-            Cmd::ReadFile { .. } | Cmd::ListDir { .. } | Cmd::BrowserRead | Cmd::ReadText { .. } | Cmd::ClipboardGet
+            Cmd::ReadFile { .. }
+                | Cmd::ListDir { .. }
+                | Cmd::BrowserRead
+                | Cmd::BrowserTabs
+                | Cmd::BrowserWait { .. }
+                | Cmd::ReadText { .. }
+                | Cmd::ClipboardGet
+                | Cmd::Windows
         );
+        // SeaDive's own vault, keys and settings are not the model's business.
+        let own = match cmd {
+            Cmd::Shell { command } => crate::privacy::command_touches_own(command, cfg),
+            Cmd::ReadFile { path: p } | Cmd::ListDir { path: p } | Cmd::MakeDir { path: p } => {
+                crate::privacy::is_own(&path(p), cfg, false)
+            }
+            Cmd::BrowserUpload { path: p, .. } => crate::privacy::is_own(&path(p), cfg, false),
+            Cmd::WriteFile { path: p, .. } => crate::privacy::is_own(&path(p), cfg, false),
+            Cmd::Delete { path: p } => crate::privacy::is_own(&path(p), cfg, true),
+            Cmd::MoveFile { from, to } => {
+                crate::privacy::is_own(&path(from), cfg, true) || crate::privacy::is_own(&path(to), cfg, false)
+            }
+            Cmd::BrowserOpen { url } => {
+                url.to_lowercase().starts_with("file:") && crate::privacy::command_touches_own(url, cfg)
+            }
+            _ => false,
+        };
+        if own {
+            return mk(
+                Status::Denied,
+                "SeaDive's own vault, keys, settings and logs are off limits to the model; use type_secret, type_otp and seadive schedule / memory"
+                    .into(),
+                Risk::Safe,
+                None,
+                t0,
+            );
+        }
+        if cfg.background && matches!(cmd, Cmd::Window { .. }) {
+            return mk(Status::Denied, "background mode leaves the user's windows alone".into(), Risk::Safe, None, t0);
+        }
 
         // Browser targets are located first, so the safety check sees what will be clicked.
         let mut located = None;
@@ -664,6 +719,38 @@ impl Engine {
                 Cmd::BrowserOpen { url } => self.with_browser(cfg, async move |b| b.open(&url).await).await,
                 Cmd::BrowserRead => self.with_browser(cfg, async move |b| b.read(5000).await).await,
                 Cmd::BrowserBack => self.with_browser(cfg, async move |b| b.back().await).await,
+                Cmd::BrowserSelect { target, option } => {
+                    self.with_browser(cfg, async move |b| b.select(&target, &option).await).await
+                }
+                Cmd::BrowserUpload { target, path: p } => {
+                    let p = path(&p);
+                    self.with_browser(cfg, async move |b| b.upload(&target, &p).await).await
+                }
+                Cmd::BrowserScroll { dir, amount } => {
+                    let (dx, dy) = match dir {
+                        ScrollDir::Up => (0, -amount),
+                        ScrollDir::Down => (0, amount),
+                        ScrollDir::Left => (-amount, 0),
+                        ScrollDir::Right => (amount, 0),
+                    };
+                    self.with_browser(cfg, async move |b| b.scroll(dx, dy).await).await
+                }
+                Cmd::BrowserPress { key } => self.with_browser(cfg, async move |b| b.press(&key).await).await,
+                Cmd::BrowserWait { text } => self.with_browser(cfg, async move |b| b.wait_for(&text, 20).await).await,
+                Cmd::BrowserTabs => self.with_browser(cfg, async move |b| b.tabs().await).await,
+                Cmd::BrowserTab { which } => self.with_browser(cfg, async move |b| b.tab(&which).await).await,
+                Cmd::Windows => self.desk.run(|d| d.windows()).await.map(|w| {
+                    if w.is_empty() {
+                        "no open windows".to_string()
+                    } else {
+                        format!("{} open windows, front first:\n{}", w.len(), w.join("\n"))
+                    }
+                }),
+                Cmd::Window { action, title } => {
+                    let r = self.desk.input(move |d| d.window(action, &title)).await;
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                    r.map(|t| format!("{} {t:?}", action.name()))
+                }
                 Cmd::BrowserClick { .. } => {
                     let at = located.clone().unwrap();
                     self.with_browser(cfg, async move |b| b.click(&at).await).await
@@ -706,6 +793,15 @@ impl Engine {
                 }
                 _ => Err(anyhow!("not a tool command")),
             };
+        // Pop-ups of the page were answered on the way; the model should know.
+        let mut res = res;
+        if let Some(b) = self.browser.try_lock().ok().as_mut().and_then(|g| g.as_mut()) {
+            let said = b.take_dialogs();
+            if let (Ok(t), false) = (&mut res, said.is_empty()) {
+                t.push('\n');
+                t.push_str(&said.join("\n"));
+            }
+        }
         match res {
             Ok(text) => {
                 // Long results go to the model as output; the timeline shows the first line.
@@ -738,7 +834,8 @@ pub struct Place {
     /// The page address, when a field in SeaDive's browser has the focus.
     pub url: Option<String>,
     pub in_browser: bool,
-    /// The focused window's title otherwise.
+    /// The focused window otherwise: its title, and its program in brackets
+    /// (`Inbox - Outlook [olk.exe]`), so a web page's title is never taken for an app.
     pub window: Option<String>,
 }
 
@@ -766,11 +863,31 @@ impl Engine {
                 }
             }
         }
-        let window = self.desk.run(|d| Ok(d.window_title())).await.ok().flatten();
+        let window = self
+            .desk
+            .run(|d| {
+                let app = d.window_app();
+                Ok(match (d.window_title(), app) {
+                    (Some(t), Some(a)) => Some(format!("{t} [{a}]")),
+                    (Some(t), None) => Some(t),
+                    (None, Some(a)) => Some(format!("[{a}]")),
+                    _ => None,
+                })
+            })
+            .await
+            .ok()
+            .flatten();
         Place { url: None, in_browser: false, window }
     }
 
     async fn fill(&self, place: &Place, text: Zeroizing<String>, enter: bool) -> Result<()> {
+        // Opening the vault or asking the person takes time, and the page or
+        // window may have changed meanwhile. Type only where it was checked.
+        let now = self.place().await;
+        let host = |p: &Place| p.url.as_deref().and_then(vault::host_of);
+        if now.in_browser != place.in_browser || host(&now) != host(place) || now.window != place.window {
+            bail!("the focus moved to {} meanwhile, so nothing was typed; click the field again", now.describe());
+        }
         if !place.in_browser && self.cfg().background {
             bail!("background mode types only into SeaDive's browser: browser_click the field first");
         }
@@ -923,6 +1040,12 @@ impl Engine {
             }
             Binding::Mismatch(why) => Err(format!("did not type the saved {:?}: {why}", e.name)),
             Binding::Unbound => {
+                if place.window.as_deref().is_some_and(vault::is_browser_window) {
+                    return Err(format!(
+                        "did not type the saved {:?}: this browser window's address cannot be checked; open the site with browser_open and sign in there",
+                        e.name
+                    ));
+                }
                 if place.url.is_none() && place.window.is_none() {
                     return Err("cannot tell where the focused field is, so the saved value stays in the vault".into());
                 }
@@ -990,7 +1113,9 @@ impl Engine {
                 };
                 let value = Zeroizing::new(sec.expose().to_string());
                 let r = self.fill(&place, value.clone(), *enter).await;
-                if r.is_ok() && self.vault_is_open().await && (place.url.is_some() || place.window.is_some()) {
+                let can_tie =
+                    place.url.is_some() || place.window.as_deref().is_some_and(|w| !vault::is_browser_window(w));
+                if r.is_ok() && self.vault_is_open().await && can_tie {
                     let _pause = self.guard.suspend();
                     let q =
                         format!("Save this {label} in your vault for {}, so next time needs no one?", place.describe());
@@ -1057,6 +1182,12 @@ impl Engine {
                         )
                     }
                     _ => return mk(Status::Denied, "the vault stayed locked".into()),
+                }
+                if place.window.as_deref().is_some_and(vault::is_browser_window) {
+                    return mk(
+                        Status::Failed,
+                        "open the site with browser_open first: only there can SeaDive tell which site the password is for".into(),
+                    );
                 }
                 if place.url.is_none() && place.window.is_none() {
                     return mk(
@@ -1185,7 +1316,8 @@ fn bind_here(e: &mut Entry, place: &Place) {
         if !e.sites.contains(&h) {
             e.sites.push(h);
         }
-    } else if let Some(w) = &place.window {
+    } else if let Some(w) = place.window.as_ref().filter(|w| !vault::is_browser_window(w)) {
+        let w = w.rsplit_once(" [").map(|(t, _)| t).unwrap_or(w);
         // The app name is the last part of most titles: "Inbox - Outlook".
         let app = w.rsplit(['-', '\u{2014}', '|']).next().unwrap_or(w).trim().to_string();
         if !app.is_empty() && !e.apps.contains(&app) {
@@ -1210,7 +1342,8 @@ fn vault_name(label: &str, place: &Place) -> String {
 impl Engine {
     async fn with_memory<R>(&self, f: impl FnOnce(&mut crate::memory::Memory) -> R) -> Option<R> {
         let cfg = self.cfg();
-        if !cfg.memory {
+        // The simulated app leaves your real memory alone.
+        if !cfg.memory || (self.desk.backend == "fake" && cfg.memory_dir.is_none()) {
             return None;
         }
         let mut g = self.memory.lock().await;
@@ -1228,6 +1361,7 @@ impl Engine {
 
     /// Remembers the commands that finished a task, and syncs when set up.
     pub async fn learn(&self, task: &str, steps: Vec<String>) {
+        let steps: Vec<String> = steps.iter().map(|s| crate::privacy::redact(s)).collect();
         let saved = self
             .with_memory(|m| {
                 m.learn(task, steps);

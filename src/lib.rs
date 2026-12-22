@@ -32,6 +32,7 @@ pub mod mcp;
 pub mod memory;
 pub mod ocr;
 pub mod overlay;
+pub mod privacy;
 pub mod prompt;
 pub mod prompts;
 pub mod provider;

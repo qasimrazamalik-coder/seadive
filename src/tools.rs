@@ -6,7 +6,9 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use anyhow::{anyhow, bail, Context, Result};
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+use anyhow::anyhow;
+use anyhow::{bail, Context, Result};
 
 /// The model sees at most this much of any output.
 pub const MAX_OUTPUT: usize = 6000;
@@ -86,6 +88,12 @@ pub async fn shell(command: &str, cwd: &Path, timeout_s: u64) -> Result<String> 
     {
         cmd = tokio::process::Command::new("sh");
         cmd.args(["-c", command]);
+    }
+    // The model's commands do not need to know where SeaDive keeps its own data.
+    for (k, _) in std::env::vars_os() {
+        if k.to_string_lossy().to_uppercase().starts_with("SEADIVE_") {
+            cmd.env_remove(k);
+        }
     }
     cmd.current_dir(cwd).stdin(std::process::Stdio::null()).kill_on_drop(true);
     let fut = cmd.output();
@@ -201,15 +209,20 @@ pub fn trash(path: &Path) -> Result<String> {
 
 #[cfg(target_os = "windows")]
 fn os_trash(abs: &Path) -> Result<()> {
-    let script = "Add-Type -AssemblyName Microsoft.VisualBasic; $p = $env:SEADIVE_PATH; \
-        if (Test-Path -LiteralPath $p -PathType Container) { [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory($p, 'OnlyErrorDialogs', 'SendToRecycleBin') } \
-        else { [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($p, 'OnlyErrorDialogs', 'SendToRecycleBin') }";
-    let st = std::process::Command::new("powershell")
-        .args(["-NoProfile", "-NonInteractive", "-Command", script])
-        .env("SEADIVE_PATH", abs.to_string_lossy().trim_start_matches(r"\\?\"))
-        .status()?;
-    if !st.success() {
-        bail!("the Recycle Bin refused {}", abs.display());
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::Shell::{
+        SHFileOperationW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FO_DELETE, SHFILEOPSTRUCTW,
+    };
+    let plain = PathBuf::from(abs.to_string_lossy().trim_start_matches(r"\\?\"));
+    // The list of paths ends with two zeros.
+    let from: Vec<u16> = plain.as_os_str().encode_wide().chain([0, 0]).collect();
+    let mut op: SHFILEOPSTRUCTW = unsafe { std::mem::zeroed() };
+    op.wFunc = FO_DELETE;
+    op.pFrom = from.as_ptr();
+    op.fFlags = (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT) as u16;
+    let r = unsafe { SHFileOperationW(&mut op) };
+    if r != 0 || op.fAnyOperationsAborted != 0 {
+        bail!("the Recycle Bin refused {} (code {r})", plain.display());
     }
     Ok(())
 }

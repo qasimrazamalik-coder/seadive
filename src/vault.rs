@@ -402,42 +402,61 @@ fn read_device_key(vault: &Path) -> Result<Zeroizing<[u8; 32]>> {
     key_array(&unprotect(&raw)?)
 }
 
+/// Windows DPAPI: encrypted by your Windows account, no PowerShell needed.
 #[cfg(windows)]
-fn dpapi(script: &str, input: &[u8]) -> Result<Vec<u8>> {
-    use std::io::Write;
-    use std::process::{Command, Stdio};
-    let mut child = Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-Command", script])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .context("could not start PowerShell for DPAPI")?;
-    child.stdin.take().unwrap().write_all(B64.encode(input).as_bytes())?;
-    let out = child.wait_with_output()?;
-    if !out.status.success() {
-        bail!("DPAPI failed");
+fn dpapi(input: &[u8], encrypt: bool) -> Result<Vec<u8>> {
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Cryptography::{
+        CryptProtectData, CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
+    };
+    let inb = CRYPT_INTEGER_BLOB { cbData: input.len() as u32, pbData: input.as_ptr() as *mut u8 };
+    let mut out = CRYPT_INTEGER_BLOB { cbData: 0, pbData: std::ptr::null_mut() };
+    let none = std::ptr::null_mut();
+    unsafe {
+        let ok = if encrypt {
+            CryptProtectData(
+                &inb,
+                std::ptr::null(),
+                std::ptr::null(),
+                none,
+                std::ptr::null(),
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut out,
+            )
+        } else {
+            CryptUnprotectData(
+                &inb,
+                none as _,
+                std::ptr::null(),
+                none,
+                std::ptr::null(),
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut out,
+            )
+        };
+        if ok == 0 || out.pbData.is_null() {
+            bail!(
+                "Windows could not {} the device key: {}",
+                if encrypt { "protect" } else { "open" },
+                std::io::Error::last_os_error()
+            );
+        }
+        let v = std::slice::from_raw_parts(out.pbData, out.cbData as usize).to_vec();
+        std::ptr::write_bytes(out.pbData, 0, out.cbData as usize);
+        LocalFree(out.pbData as _);
+        Ok(v)
     }
-    Ok(B64.decode(String::from_utf8_lossy(&out.stdout).trim())?)
 }
 
 #[cfg(windows)]
 fn protect(key: &[u8]) -> Result<Vec<u8>> {
-    let enc = dpapi(
-        "Add-Type -AssemblyName System.Security; $b=[Convert]::FromBase64String([Console]::In.ReadToEnd().Trim()); \
-         [Convert]::ToBase64String([Security.Cryptography.ProtectedData]::Protect($b,$null,'CurrentUser'))",
-        key,
-    )?;
-    Ok([b"DPAPI1".as_slice(), &enc].concat())
+    Ok([b"DPAPI1".as_slice(), &dpapi(key, true)?].concat())
 }
 
 #[cfg(windows)]
 fn unprotect(raw: &[u8]) -> Result<Vec<u8>> {
     match raw.strip_prefix(b"DPAPI1".as_slice()) {
-        Some(enc) => dpapi(
-            "Add-Type -AssemblyName System.Security; $b=[Convert]::FromBase64String([Console]::In.ReadToEnd().Trim()); \
-             [Convert]::ToBase64String([Security.Cryptography.ProtectedData]::Unprotect($b,$null,'CurrentUser'))",
-            enc,
-        ),
+        Some(enc) => dpapi(enc, false),
         None => Ok(raw.to_vec()),
     }
 }
@@ -497,14 +516,26 @@ pub fn binding(e: &Entry, url: Option<&str>, window: Option<&str>) -> Binding {
         return Binding::Mismatch(format!("this page is {host}, but {:?} belongs to {}", e.name, describe(e)));
     }
     if let Some(title) = window {
+        if is_browser_window(title) {
+            return Binding::Mismatch(
+                "a web page chooses its own window title, so it proves nothing: open the site with browser_open and sign in there".into(),
+            );
+        }
         let t = title.to_lowercase();
         if e.apps.iter().any(|a| !a.trim().is_empty() && t.contains(&a.to_lowercase())) {
             return Binding::Match;
         }
-        // A browser window titled with the site's name is still only a title.
         return Binding::Mismatch(format!("the window {title:?} is not one of {}", describe(e)));
     }
     Binding::Mismatch("SeaDive cannot tell which page or app has the focus".into())
+}
+
+/// Whether a window (title, or "title [program]") belongs to a web browser.
+pub fn is_browser_window(title: &str) -> bool {
+    static RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)\b(google[- ]chrome|chrome|chromium|firefox|mozilla|msedge|microsoft\W*edge|brave|opera|vivaldi|safari|librewolf|epiphany|zen browser|arc)\b").unwrap()
+    });
+    RE.is_match(title)
 }
 
 fn describe(e: &Entry) -> String {
@@ -769,6 +800,14 @@ mod tests {
         let mut app = entry("bank app", Kind::Pin, "1", &[]);
         app.apps = vec!["MyBank".into()];
         assert_eq!(binding(&app, None, Some("MyBank Desktop")), Binding::Match);
+        for faked in [
+            "MyBank - Google Chrome",
+            "MyBank \u{2014} Mozilla Firefox",
+            "MyBank - Personal - Microsoft\u{200b} Edge",
+            "MyBank [chrome]",
+        ] {
+            assert!(matches!(binding(&app, None, Some(faked)), Binding::Mismatch(_)), "{faked}");
+        }
         assert!(matches!(binding(&app, None, Some("Notepad")), Binding::Mismatch(_)));
         assert_eq!(binding(&entry("x", Kind::Pin, "1", &[]), None, None), Binding::Unbound);
         assert_eq!(host_of("https://user@WWW.GitHub.com:443/x"), Some("github.com".into()));
