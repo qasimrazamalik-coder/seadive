@@ -517,7 +517,7 @@ async fn an_outage_in_the_middle_of_a_task_is_waited_out() {
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = l.local_addr().unwrap().port();
     tokio::spawn(async move {
-        for n in 0.. {
+        for n in 0..1000 {
             let (mut s, _) = l.accept().await.unwrap();
             let mut buf = vec![0u8; 1 << 20];
             let mut got = 0;

@@ -11,8 +11,11 @@ pub fn flash(x: i32, y: i32, label: &str, ms: u64) -> Result<()> {
     imp::flash(x, y, label, ms)
 }
 
+#[cfg(any(target_os = "linux", windows))]
 const RING: u16 = 46;
+#[cfg(any(target_os = "linux", windows))]
 const THICK: u16 = 4;
+#[cfg(any(target_os = "linux", windows))]
 const SEA_GLOW: u32 = 0x2EE6D6;
 
 #[cfg(target_os = "linux")]

@@ -1,6 +1,6 @@
 """Builds the SeaDive website into website/out from docs/*.md.
 
-    pip install markdown pymdown-extensions && python website/build.py
+    pip install markdown pymdown-extensions 'pygments>=2.20' && python website/build.py
 """
 import html, json, re, shutil, subprocess
 from pathlib import Path

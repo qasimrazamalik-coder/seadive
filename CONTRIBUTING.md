@@ -19,7 +19,7 @@ cargo test
 cargo run -- --fake ui     # the app on a simulated screen
 ```
 
-The [components page](docs/components.md) explains what each file does. The website is built from `docs/` by `pip install markdown pymdown-extensions` and `python website/build.py`.
+The [components page](docs/components.md) explains what each file does. The website is built from `docs/` by `pip install markdown pymdown-extensions 'pygments>=2.20'` and `python website/build.py`.
 
 ## Pull requests
 
