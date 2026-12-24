@@ -691,14 +691,34 @@ pub async fn get_piper(name: &str, progress: impl Fn(f32) + Send + Sync) -> Resu
         let d = dir.clone();
         tokio::task::spawn_blocking(move || unpack(&data, file, &d)).await??;
     }
-    let base = "https://huggingface.co/rhasspy/piper-voices/resolve/main";
+    // A fixed version: the collection is retrained often, and these files are known to work.
+    let base = "https://huggingface.co/rhasspy/piper-voices/resolve/6f75de497640247e030d7607ac2a5fe335b6f8e9";
     let stem = path.rsplit('/').next().unwrap_or(name);
     let conf = fetch(&http, &format!("{base}/{path}.onnx.json"), &|_| {}).await?;
-    let model = fetch(&http, &format!("{base}/{path}.onnx"), &|p| progress(0.3 + p * 0.7)).await?;
-    std::fs::write(dir.join(format!("{stem}.onnx.json")), conf)?;
+    let mut model = fetch(&http, &format!("{base}/{path}.onnx"), &|p| progress(0.3 + p * 0.7)).await?;
+    std::fs::write(dir.join(format!("{stem}.onnx.json")), plain_sounds(&conf)?)?;
+    older_format(&mut model);
     let out = dir.join(format!("{stem}.onnx"));
     std::fs::write(&out, model)?;
     Ok(format!("piper:{}", out.display()))
+}
+
+/// Newer voices also list pairs of sounds such as "aɪ", and this Piper crashes on
+/// them. Each half is listed too, so the pairs can go.
+fn plain_sounds(conf: &[u8]) -> Result<Vec<u8>> {
+    let mut v: Value = serde_json::from_slice(conf).context("the voice's settings")?;
+    if let Some(m) = v["phoneme_id_map"].as_object_mut() {
+        m.retain(|k, _| k.chars().count() == 1);
+    }
+    Ok(serde_json::to_vec(&v)?)
+}
+
+/// This Piper reads ONNX files up to format 8. Newer exports say 9 or 10 but use
+/// nothing new, so the number (the file's first field) is set back.
+fn older_format(model: &mut [u8]) {
+    if let [0x08, v @ 9..=12, ..] = model {
+        *v = 8;
+    }
 }
 
 async fn fetch(http: &reqwest::Client, url: &str, progress: &(dyn Fn(f32) + Send + Sync)) -> Result<Vec<u8>> {
@@ -1037,6 +1057,17 @@ mod tests {
         assert_eq!(p.join(" "), t.trim());
         assert_eq!(pieces("Hi."), ["Hi."]);
         assert_eq!(pieces("کام ہو گیا۔ اب کیا کروں؟").len(), 1);
+    }
+
+    #[test]
+    fn pairs_of_sounds_are_dropped() {
+        let c = r#"{"audio": {"sample_rate": 22050}, "phoneme_id_map": {"a": [14], "ɪ": [74], "aɪ": [161]}}"#;
+        let v: Value = serde_json::from_slice(&plain_sounds(c.as_bytes()).unwrap()).unwrap();
+        assert_eq!(v["phoneme_id_map"], json!({"a": [14], "ɪ": [74]}));
+        assert_eq!(v["audio"]["sample_rate"], 22050);
+        let mut m = [8, 10, 18];
+        older_format(&mut m);
+        assert_eq!(m, [8, 8, 18]);
     }
 
     #[test]
