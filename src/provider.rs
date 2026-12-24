@@ -17,12 +17,14 @@
 //! | `mistral:<model>` | Mistral |
 //! | `together:<model>` | Together AI |
 //! | `compat:<model>@<base url>` | any OpenAI-compatible server |
+//! | `codex:<model>` or `codex:default` | your ChatGPT plan, through OpenAI's own Codex CLI |
+//! | `free` | the free tiers below, one after the other |
 //! | `mock:` | scripted replies, for tests and the demo |
 //!
-//! Keys come from the environment at call time and are never written to disk.
+//! Keys come from the environment, or from the ones saved in the app (`keys.rs`).
 
-use std::collections::VecDeque;
-use std::sync::{Arc, Mutex};
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -35,8 +37,25 @@ use tokio::sync::mpsc;
 pub enum Kind {
     OpenAiCompat,
     Anthropic,
+    /// `codex exec`, signed in with a ChatGPT plan.
+    Codex,
     Mock,
 }
+
+/// What `free` stands for: models with a free tier that can see images. Each
+/// has its own daily limit, so when one runs out the next one goes on.
+pub const FREE: &[&str] = &[
+    "gemini:gemini-3.8-flash",
+    "gemini:gemini-3.6-flash",
+    "gemini:gemini-3.5-flash-lite",
+    "openrouter:google/gemma-4-31b-it:free",
+];
+
+/// Models that hit a limit, and when they may be tried again.
+static RESTING: LazyLock<Mutex<HashMap<String, Instant>>> = LazyLock::new(Default::default);
+
+/// Error text of a limit, so the agent moves on instead of retrying.
+pub const LIMIT: &str = "limit reached";
 
 #[derive(Clone)]
 pub struct Provider {
@@ -135,6 +154,7 @@ impl Provider {
                 })?;
                 (Kind::OpenAiCompat, url.into(), Some("SEADIVE_API_KEY"), m.into())
             }
+            "codex" | "chatgpt" => (Kind::Codex, String::new(), None, rest.into()),
             "mock" => (Kind::Mock, String::new(), None, rest.into()),
             v => bail!("unknown vendor {v:?}; see `seadive doctor` for the list"),
         };
@@ -175,12 +195,47 @@ impl Provider {
     fn key(&self) -> Result<Option<String>> {
         match self.key_env {
             None => Ok(None),
-            Some(k) => match std::env::var(k).ok().filter(|v| !v.is_empty()) {
+            Some(k) => match crate::keys::get(k) {
                 Some(v) => Ok(Some(v)),
                 // Self-hosted compat servers often need no key.
                 None if k == "SEADIVE_API_KEY" => Ok(None),
-                None => bail!("set {k} to use {}", self.vendor),
+                None => bail!("no key for {}: add it in the app under Choose your AI, or set {k}", self.vendor),
             },
+        }
+    }
+
+    pub fn id(&self) -> String {
+        format!("{}:{}", self.vendor, self.model)
+    }
+
+    /// Whether it hit a limit a moment ago.
+    pub fn resting(&self) -> bool {
+        RESTING.lock().unwrap().get(&self.id()).is_some_and(|t| *t > Instant::now())
+    }
+
+    /// Whether it can be used at all: a key is there, or none is needed.
+    pub fn ready(&self) -> bool {
+        self.key().is_ok()
+    }
+
+    /// Notes a limit and says when to come back.
+    fn limited(&self, retry_after: Option<u64>, detail: &str) -> anyhow::Error {
+        let d = detail.to_lowercase();
+        let daily = d.contains("perday") || d.contains("per day") || d.contains("per-day") || d.contains("daily");
+        let wait = if daily { 3600 } else { retry_after.unwrap_or(60).clamp(5, 3600) };
+        RESTING.lock().unwrap().insert(self.id(), Instant::now() + Duration::from_secs(wait));
+        anyhow!("{} {LIMIT}: {}", self.id(), truncate(detail.trim(), 160))
+    }
+
+    /// How this model writes positions. Several families answer on a 0-1000
+    /// scale whatever the picture's size is.
+    pub fn coords(&self) -> crate::config::CoordSpace {
+        let m = self.model.to_ascii_lowercase();
+        let per_mille = ["qwen3", "gemini", "gemma", "glm-4", "glm-5", "internvl"];
+        if per_mille.iter().any(|f| m.contains(f)) {
+            crate::config::CoordSpace::Norm1000
+        } else {
+            crate::config::CoordSpace::Pixels
         }
     }
 
@@ -208,6 +263,11 @@ impl Provider {
                     }
                 }
             }
+            Kind::Codex => {
+                let text = self.codex(req).await?;
+                usage.first_token_ms = Some(t0.elapsed().as_millis() as u64);
+                let _ = tx.send(text).await;
+            }
             Kind::OpenAiCompat => {
                 let body = json!({
                     "model": self.model,
@@ -223,7 +283,11 @@ impl Provider {
                 let resp = rb.send().await.with_context(|| format!("connecting to {}", self.base_url))?;
                 let status = resp.status();
                 if !status.is_success() {
+                    let after = retry_after(resp.headers());
                     let text = resp.text().await.unwrap_or_default();
+                    if status.as_u16() == 429 {
+                        return Err(self.limited(after, &text));
+                    }
                     bail!("{} returned {status}: {}", self.vendor, truncate(&text, 400));
                 }
                 let mut sse = Sse::default();
@@ -278,7 +342,11 @@ impl Provider {
                     .context("connecting to Anthropic")?;
                 let status = resp.status();
                 if !status.is_success() {
+                    let after = retry_after(resp.headers());
                     let text = resp.text().await.unwrap_or_default();
+                    if status.as_u16() == 429 {
+                        return Err(self.limited(after, &text));
+                    }
                     bail!("anthropic returned {status}: {}", truncate(&text, 400));
                 }
                 let mut sse = Sse::default();
@@ -309,6 +377,65 @@ impl Provider {
         }
         usage.total_ms = t0.elapsed().as_millis() as u64;
         Ok(usage)
+    }
+
+    /// One question to OpenAI's Codex CLI, which is signed in with the person's
+    /// ChatGPT plan. It only answers: no shell, no files, no web, no saved session.
+    async fn codex(&self, req: &Request<'_>) -> Result<String> {
+        use tokio::io::AsyncWriteExt;
+        let exe = crate::brains::program("codex").context("Codex is not installed: see Choose your AI in the app")?;
+        let dir = std::env::temp_dir().join(format!("seadive-codex-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir)?;
+        struct Tidy(std::path::PathBuf);
+        impl Drop for Tidy {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _tidy = Tidy(dir.clone());
+        let out = dir.join("reply.txt");
+        let mut c = tokio::process::Command::new(exe);
+        c.args(["exec", "--ephemeral", "--skip-git-repo-check", "--ignore-user-config", "--ignore-rules"]);
+        c.args(["--sandbox", "read-only", "--web-search", "disabled", "--no-subagents", "--effort", "low"]);
+        for f in ["shell_tool", "unified_exec", "apps", "plugins", "browser_use", "computer_use", "image_generation"] {
+            c.args(["--disable", f]);
+        }
+        c.arg("--cd").arg(&dir).arg("--output-last-message").arg(&out);
+        if !matches!(self.model.as_str(), "default" | "auto") {
+            c.args(["--model", &self.model]);
+        }
+        if let Some(j) = req.jpeg {
+            let p = dir.join("screen.jpg");
+            std::fs::write(&p, j)?;
+            c.arg(format!("--image={}", p.display()));
+        }
+        c.arg("-");
+        c.stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true);
+        crate::brains::hide_window(c.as_std_mut());
+        let mut child = c.spawn().context("starting Codex")?;
+        let prompt = format!(
+            "{}\n\nAnswer with the commands only. Do not use any tools of your own.\n\n{}",
+            req.system, req.text
+        );
+        if let Some(mut i) = child.stdin.take() {
+            i.write_all(prompt.as_bytes()).await?;
+        }
+        let r = child.wait_with_output().await?;
+        let err = String::from_utf8_lossy(&r.stderr);
+        if !r.status.success() {
+            let low = err.to_lowercase();
+            if low.contains("not logged in") || low.contains("codex login") {
+                bail!("Codex is not signed in: press Sign in with ChatGPT under Choose your AI");
+            }
+            if low.contains("usage limit") || low.contains("rate limit") || low.contains("429") {
+                return Err(self.limited(None, err.lines().last().unwrap_or("")));
+            }
+            bail!("Codex: {}", truncate(err.trim().lines().last().unwrap_or("failed"), 300));
+        }
+        std::fs::read_to_string(&out).context("Codex gave no reply")
     }
 
     /// Whole reply as one string.
@@ -375,6 +502,7 @@ impl Provider {
     pub async fn ping(&self) -> Result<String> {
         match self.kind {
             Kind::Mock => Ok("mock".into()),
+            Kind::Codex => crate::brains::codex_status().await.map(|s| s.to_string()),
             Kind::Anthropic => {
                 self.key()?;
                 Ok("key present".into())
@@ -398,18 +526,39 @@ impl Provider {
 
 /// The planner followed by its fallbacks, with the config's sampling settings.
 pub fn chain(cfg: &crate::config::Config, primary: Option<&str>) -> Result<Vec<Provider>> {
-    let mut specs = vec![primary.unwrap_or(&cfg.planner).to_string()];
-    specs.extend(cfg.fallbacks.iter().filter(|f| Some(f.as_str()) != primary).cloned());
-    specs.dedup();
-    specs
-        .iter()
-        .map(|s| {
-            let mut p = Provider::parse(s, cfg.request_timeout_s)?;
-            p.temperature = cfg.temperature as f32;
-            p.max_tokens = cfg.max_tokens;
-            Ok(p)
-        })
-        .collect()
+    let mut specs: Vec<String> = Vec::new();
+    for s in std::iter::once(primary.unwrap_or(&cfg.planner)).chain(cfg.fallbacks.iter().map(String::as_str)) {
+        for s in expand(s) {
+            if !specs.contains(&s) {
+                specs.push(s);
+            }
+        }
+    }
+    let all: Vec<Provider> = specs.iter().map(|s| tuned(cfg, s)).collect::<Result<_>>()?;
+    // Models without a key would only slow the switch down. With none ready, keep
+    // them all so the error says which key is missing.
+    let ready: Vec<Provider> = all.iter().filter(|p| p.ready()).cloned().collect();
+    Ok(if ready.is_empty() { all } else { ready })
+}
+
+/// `free` becomes the list of free models; anything else stays as it is.
+pub fn expand(spec: &str) -> Vec<String> {
+    match spec.trim() {
+        "free" => FREE.iter().map(|s| s.to_string()).collect(),
+        s => vec![s.to_string()],
+    }
+}
+
+/// A provider with the config's sampling settings.
+pub fn tuned(cfg: &crate::config::Config, spec: &str) -> Result<Provider> {
+    let mut p = Provider::parse(spec, cfg.request_timeout_s)?;
+    p.temperature = cfg.temperature as f32;
+    p.max_tokens = cfg.max_tokens;
+    Ok(p)
+}
+
+fn retry_after(h: &reqwest::header::HeaderMap) -> Option<u64> {
+    h.get("retry-after")?.to_str().ok()?.trim().parse::<f64>().ok().map(|s| s.ceil() as u64)
 }
 
 fn truncate(s: &str, n: usize) -> String {
@@ -455,6 +604,31 @@ mod tests {
         assert_eq!(Provider::parse("anthropic:claude-haiku-5-5", 30).unwrap().kind, Kind::Anthropic);
         assert!(Provider::parse("nope", 30).is_err());
         assert!(Provider::parse("whatever:x", 30).is_err());
+        assert_eq!(Provider::parse("codex:default", 30).unwrap().kind, Kind::Codex);
+        assert!(expand("free").len() > 2 && expand("ollama:x") == ["ollama:x"]);
+        assert!(FREE.iter().all(|f| Provider::parse(f, 5).is_ok()));
+    }
+
+    #[test]
+    fn knows_who_answers_in_thousandths() {
+        use crate::config::CoordSpace::*;
+        for (s, c) in [
+            ("ollama:qwen3-vl:8b", Norm1000),
+            ("gemini:gemini-3.8-flash", Norm1000),
+            ("openrouter:google/gemma-4-31b-it:free", Norm1000),
+            ("anthropic:claude-sonnet-5-6", Pixels),
+            ("codex:default", Pixels),
+        ] {
+            assert_eq!(Provider::parse(s, 5).unwrap().coords(), c, "{s}");
+        }
+    }
+
+    #[test]
+    fn a_limit_rests_the_model() {
+        let p = Provider::parse("ollama:rest-test", 5).unwrap();
+        assert!(!p.resting());
+        assert!(p.limited(Some(20), "Too many requests").to_string().contains(LIMIT));
+        assert!(p.resting());
     }
 
     #[test]

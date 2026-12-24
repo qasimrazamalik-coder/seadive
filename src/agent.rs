@@ -12,22 +12,33 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use tokio::sync::mpsc;
 
-use crate::command::{self, Cmd};
+use crate::command::{self, Cmd, Target};
+use crate::config::CoordSpace;
 use crate::decider::Decider;
 use crate::engine::{ActOutcome, Engine, ObserveOpts, Status};
 use crate::guard::Interrupt;
 use crate::prompts;
-use crate::provider::{Provider, Request, Usage};
+use crate::provider::{Kind, Provider, Request, Usage};
 use crate::timing::{ActionClocks, StepClocks};
 use crate::voice;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Event {
-    Status { text: String },
-    Line { text: String },
-    Action { outcome: ActOutcome },
-    Answer { text: String },
+    Status {
+        text: String,
+    },
+    Line {
+        text: String,
+    },
+    Action {
+        outcome: ActOutcome,
+    },
+    /// `tone` is the feeling to read it with, when the model gave one.
+    Answer {
+        text: String,
+        tone: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -54,6 +65,10 @@ pub struct Outcome {
 pub struct RunOpts {
     pub speak: bool,
     pub max_steps: Option<u32>,
+    /// Run in a hidden browser next to the task on the screen.
+    pub alongside: bool,
+    /// The app reads the replies out loud itself, so they are written for the ear.
+    pub read_aloud: bool,
 }
 
 struct TaskScope<'a>(&'a Engine);
@@ -124,7 +139,8 @@ pub async fn run(
     if engine.cfg().record_tasks {
         *engine.filming.lock().unwrap() = Some(Vec::new());
     }
-    let out = run_inner(engine, planners, decider, task, opts, task_id, tx, &mut done_lines).await;
+    let inner = run_inner(engine, planners, decider, task, opts, task_id, tx, &mut done_lines);
+    let out = crate::guard::CURRENT.scope(engine.guard.clone(), Box::pin(inner)).await;
     engine.audit.record(
         "task",
         serde_json::json!({"id": task_id, "task": task, "state": format!("{:?}", out.state).to_lowercase(), "summary": out.summary, "steps": out.steps, "ms": out.ms}),
@@ -207,6 +223,11 @@ async fn run_inner(
     let mut step = 0u32;
     let mut notes: Vec<String> = Vec::new();
     let mut outage: Option<Instant> = None;
+    // The stronger model for hard moments, and for how many steps it stays.
+    let mut strong = cfg.strong.as_deref().and_then(|s| crate::provider::tuned(&cfg, s).ok()).filter(|p| p.ready());
+    let mut strong_left = 0u32;
+    let mut stuck = 0u32;
+    let mut limited = false;
 
     while step < max_steps {
         match engine.guard.check() {
@@ -231,9 +252,18 @@ async fn run_inner(
             encode_ms: obs.encode_ms,
             ..Default::default()
         };
-        let mut system = prompts::system(&cfg, obs.model_w, obs.model_h, !obs.elements.is_empty());
-        system.push_str(&engine.vault_hint().await);
-        system.push_str(&memory_ctx);
+        let extra = engine.vault_hint().await + &memory_ctx;
+        if stuck >= 3 && strong_left == 0 {
+            if let Some(s) = &strong {
+                strong_left = 4;
+                emit(tx, Event::Status { text: format!("stuck: {} takes over for a few steps", s.id()) });
+            }
+            stuck = 0;
+        }
+        // A model that hit its limit comes back when the limit is over.
+        if limited {
+            current = planners.iter().position(|p| !p.resting()).unwrap_or(current);
+        }
         let user = prompts::step(task, &notes, &history, &obs.elements, step, limit, obs.scale, obs.origin);
         emit(
             tx,
@@ -241,7 +271,8 @@ async fn run_inner(
                 text: format!(
                     "step {}: thinking with {} ({} controls on screen)",
                     step + 1,
-                    planners[current].model,
+                    if strong_left > 0 { strong.as_ref().unwrap_or(&planners[current]) } else { &planners[current] }
+                        .model,
                     obs.elements.len()
                 ),
             },
@@ -250,33 +281,37 @@ async fn run_inner(
         // Try the current model, retry it, then fall back down the list.
         let mut attempt = 0u32;
         let turn = loop {
-            let p = &planners[current];
-            let r = one_turn(
-                engine,
-                p,
-                decider,
-                task,
-                &system,
-                &user,
-                &obs,
-                step,
-                speak,
-                &mut TurnState {
-                    history: &mut history,
-                    recent: &mut recent,
-                    answers: &mut answers,
-                    focused_label: &mut focused_label,
-                    verify_refusals: &mut verify_refusals,
-                    notes: &mut notes,
-                    clocks: &mut clocks,
-                    tx,
-                    done_lines: &mut *done_lines,
-                },
-            )
-            .await;
+            let helper = strong.clone().filter(|_| strong_left > 0);
+            let p = helper.as_ref().unwrap_or(&planners[current]);
+            // Each model gets the rules in the way it gives positions.
+            let coords = if cfg.coords == CoordSpace::Auto { p.coords() } else { cfg.coords };
+            let mut system = prompts::system(
+                &cfg,
+                coords,
+                obs.model_w,
+                obs.model_h,
+                !obs.elements.is_empty(),
+                speak || opts.read_aloud,
+            );
+            system.push_str(&extra);
+            let mut st = TurnState {
+                history: &mut history,
+                recent: &mut recent,
+                answers: &mut answers,
+                focused_label: &mut focused_label,
+                verify_refusals: &mut verify_refusals,
+                notes: &mut notes,
+                clocks: &mut clocks,
+                tx,
+                done_lines: &mut *done_lines,
+                stuck: &mut stuck,
+            };
+            let turn = one_turn(engine, p, decider, task, &system, &user, &obs, step, speak, &mut st);
+            let r = crate::engine::COORDS.scope(coords, turn).await;
             match r {
                 Ok((turn, ran)) => {
                     outage = None;
+                    strong_left = strong_left.saturating_sub(1);
                     if ran == 0 && matches!(turn, Turn::Next) {
                         empty_turns += 1;
                         history.push("your last reply had no valid command; write commands from the list only".into());
@@ -286,8 +321,19 @@ async fn run_inner(
                     break turn;
                 }
                 Err(e) => {
+                    if helper.is_some() {
+                        emit(
+                            tx,
+                            Event::Status { text: format!("{} is not answering ({e}); going on without it", p.id()) },
+                        );
+                        (strong, strong_left) = (None, 0);
+                        continue;
+                    }
                     attempt += 1;
-                    if attempt <= cfg.model_retries {
+                    // A used-up limit does not come back in a second: straight to the next model.
+                    let limit = e.to_string().contains(crate::provider::LIMIT);
+                    limited |= limit;
+                    if attempt <= cfg.model_retries && !limit {
                         emit(
                             tx,
                             Event::Status { text: format!("{}:{} failed ({e}); retry {attempt}", p.vendor, p.model) },
@@ -295,8 +341,11 @@ async fn run_inner(
                         tokio::time::sleep(Duration::from_millis(600 * attempt as u64)).await;
                         continue;
                     }
-                    if current + 1 < planners.len() {
-                        current += 1;
+                    let next = (current + 1..planners.len())
+                        .chain(0..if limited { current } else { 0 })
+                        .find(|i| !planners[*i].resting());
+                    if let Some(n) = next {
+                        current = n;
                         attempt = 0;
                         emit(
                             tx,
@@ -354,6 +403,79 @@ async fn run_inner(
     finish(State::OutOfSteps, format!("stopped after {limit} steps without finishing"), step, answers)
 }
 
+/// "find me a flight in the background" runs next to the other task. Returns the
+/// task without those words.
+pub fn wants_alongside(task: &str) -> (String, bool) {
+    const WAYS: &[&str] = &[
+        "in the background",
+        "in background",
+        "background mein",
+        "background main",
+        "saath saath",
+        "sath sath",
+        "ساتھ ساتھ",
+    ];
+    let low = task.to_lowercase();
+    for w in WAYS {
+        // Lower-casing can change lengths outside ASCII, so cut only where the text still matches.
+        let Some(i) = low.find(w) else { continue };
+        let (Some(a), Some(b)) = (task.get(..i), task.get(i + w.len()..)) else { return (task.into(), true) };
+        let rest = format!("{} {}", a.trim_end(), b.trim_start()).trim().trim_matches(',').trim().to_string();
+        return (if rest.is_empty() { task.into() } else { rest }, true);
+    }
+    (task.into(), false)
+}
+
+fn acts_on_screen(line: &str) -> bool {
+    let w = line.split_whitespace().next().unwrap_or("");
+    !matches!(w, "say" | "answer" | "note" | "wait" | "run" | "read_file" | "list" | "windows" | "move")
+}
+
+/// Screens are shown to the model smaller than they are, so a small target found
+/// by position can be off by a few pixels. This asks again on a sharp close-up.
+async fn refine(engine: &Engine, p: &Provider, obs: &crate::engine::Observation, cmd: &Cmd) -> Option<(Cmd, String)> {
+    let Cmd::Click { target: t @ Target::Point { .. }, label: Some(l), button, count } = cmd else { return None };
+    let cfg = engine.cfg();
+    let slow = matches!(p.kind, Kind::Mock | Kind::Codex);
+    if !cfg.zoom || slow || cfg.background || obs.scale < 1.2 || cfg.mode != crate::safety::Mode::Drive {
+        return None;
+    }
+    let at = engine.resolve(obs, t, (0, 0)).ok()?;
+    let inside = |e: &&crate::desk::Element| {
+        at.0 >= e.x && at.0 < e.x + e.w && at.1 >= e.y && at.1 < e.y + e.h && e.w < 420 && e.h < 130
+    };
+    if obs.elements.iter().any(|e| inside(&e)) {
+        return None;
+    }
+    let (jpeg, corner) = engine.closeup(at, 480, 360).await.ok()?;
+    let space = if cfg.coords == CoordSpace::Auto { p.coords() } else { cfg.coords };
+    let system = format!(
+        "You find one thing in a close-up of a computer screen. {}. Answer with one line and nothing else: click X Y, the exact centre of it, or none when it is not there.",
+        prompts::positions(space, 960, 720)
+    );
+    let ask = format!("Find: {l}");
+    let r = p.complete(&Request { system: &system, text: &ask, jpeg: Some(&jpeg) }).await.ok()?;
+    let found = r.lines().filter_map(|l| command::parse_line(l.trim()).ok().flatten()).next()?;
+    let Cmd::Click { target: Target::Point { x, y }, .. } = found else { return None };
+    let (x, y) = if space == CoordSpace::Norm1000 { (x * 0.96, y * 0.72) } else { (x, y) };
+    if !(0.0..=960.0).contains(&x) || !(0.0..=720.0).contains(&y) {
+        return None;
+    }
+    let (px, py) = (corner.0 as f32 + x / 2.0, corner.1 as f32 + y / 2.0);
+    let (dx, dy) = (px - at.0 as f32, py - at.1 as f32);
+    if dx.hypot(dy) < 3.0 {
+        return None;
+    }
+    // Back to the way this model writes positions, so everything after stays the same.
+    let (mut mx, mut my) = ((px - obs.origin.0 as f32) / obs.scale, (py - obs.origin.1 as f32) / obs.scale);
+    if space == CoordSpace::Norm1000 {
+        (mx, my) = (mx / obs.model_w as f32 * 1000.0, my / obs.model_h as f32 * 1000.0);
+    }
+    let better =
+        Cmd::Click { target: Target::Point { x: mx, y: my }, label: Some(l.clone()), button: *button, count: *count };
+    Some((better, format!("looked closer: moved the click by {:.0} pixels", dx.hypot(dy))))
+}
+
 struct TurnState<'a> {
     history: &'a mut Vec<String>,
     recent: &'a mut Vec<(String, f32)>,
@@ -364,6 +486,8 @@ struct TurnState<'a> {
     clocks: &'a mut StepClocks,
     tx: &'a mpsc::UnboundedSender<Event>,
     done_lines: &'a mut Vec<String>,
+    /// Actions in a row that failed or changed nothing.
+    stuck: &'a mut u32,
 }
 
 /// One model reply, its lines run as they stream in. `Err` only when the
@@ -435,7 +559,7 @@ async fn one_turn(
                 }
                 continue;
             }
-            let cmd = match command::parse_line(line) {
+            let mut cmd = match command::parse_line(line) {
                 Ok(Some(c)) => c,
                 Ok(None) => continue,
                 Err(e) => {
@@ -452,7 +576,20 @@ async fn one_turn(
             emit(tx, Event::Line { text: cmd.to_string() });
             match &cmd {
                 Cmd::Done { summary } => {
-                    if let Some(d) = decider.filter(|_| *st.verify_refusals < 2) {
+                    let own;
+                    let judge = match decider {
+                        Some(d) => Some(d),
+                        // Without a separate verifier the model checks itself, once something was done.
+                        None if cfg.verify
+                            && !matches!(planner.kind, Kind::Mock | Kind::Codex)
+                            && st.done_lines.iter().any(|l| acts_on_screen(l)) =>
+                        {
+                            own = Decider { provider: planner.clone() };
+                            Some(&own)
+                        }
+                        None => None,
+                    };
+                    if let Some(d) = judge.filter(|_| *st.verify_refusals < 2) {
                         if let Ok(f) = engine.observe(ObserveOpts { elements: false, marks: false }).await {
                             if let Ok(j) = d.yes_no(&prompts::done_check(task, summary), Some(&f.jpeg)).await {
                                 emit(
@@ -468,6 +605,7 @@ async fn one_turn(
                                 );
                                 if j.yes < 0.35 {
                                     *st.verify_refusals += 1;
+                                    *st.stuck += 1;
                                     st.history.push(format!("you wrote done \"{summary}\", but the screenshot does not show the task finished yet; keep going"));
                                     stop_reading = true;
                                     break 'turn;
@@ -476,9 +614,13 @@ async fn one_turn(
                         }
                     }
                     if speak && !summary.is_empty() && st.answers.is_empty() {
+                        if engine.cfg().background {
+                            // Do not talk over what another task is saying.
+                            engine.speaker.finish().await;
+                        }
                         let _ = engine.speaker.say(summary).await;
                     }
-                    end = Some(finish(crate::agent::State::Done, summary.clone(), st.answers));
+                    end = Some(finish(crate::agent::State::Done, voice::split_tone(summary).1, st.answers));
                     break 'turn;
                 }
                 Cmd::Ask { question } => {
@@ -506,10 +648,15 @@ async fn one_turn(
                     }
                 }
                 Cmd::Answer { text } => {
-                    st.answers.push(text.clone());
-                    emit(tx, Event::Answer { text: text.clone() });
+                    let (tone, shown) = voice::split_tone(text);
+                    st.answers.push(shown.clone());
+                    emit(tx, Event::Answer { text: shown, tone });
                 }
                 _ => {}
+            }
+            if let Some((better, how)) = refine(engine, planner, obs, &cmd).await {
+                emit(tx, Event::Status { text: how });
+                cmd = better;
             }
             let o = engine.execute(&cmd, st.focused_label.as_deref(), speak).await;
             if let Cmd::Click { .. } = &cmd {
@@ -538,6 +685,7 @@ async fn one_turn(
                     break 'turn;
                 }
                 Status::Failed | Status::Denied => {
+                    *st.stuck += (o.status == Status::Failed) as u32;
                     stop_reading = true;
                     break 'turn;
                 }
@@ -549,6 +697,7 @@ async fn one_turn(
                 break 'turn;
             }
             if cmd.is_input() {
+                *st.stuck = if o.change == 0.0 { *st.stuck + 1 } else { 0 };
                 st.recent.push((o.line.clone(), o.change));
                 let n = st.recent.len();
                 if n >= 3 && st.recent[n - 3..].iter().all(|(l, c)| *l == st.recent[n - 1].0 && *c == 0.0) {

@@ -15,7 +15,11 @@ A computer-use agent is an AI program that operates a computer the way a person 
 
 ## Is SeaDive free?
 
-Yes. The code is free under the MIT or Apache-2.0 licence. Running a local model costs nothing per task. If you use an API model, you pay that provider.
+Yes. The code is free under the MIT or Apache-2.0 licence. Running a local model costs nothing per task. Free online models work too, with daily limits. If you use an API model, you pay that provider.
+
+## Can I use my ChatGPT Plus or Claude Max plan?
+
+Yes, in two different ways. With a ChatGPT plan, SeaDive thinks through OpenAI's own Codex program, which you sign in to. With a Claude plan, you open Claude Code and it uses SeaDive to see and control the computer; Anthropic does not allow other programs to use a Claude plan directly. See [Models](models.md).
 
 ## Does SeaDive work offline?
 
@@ -59,7 +63,7 @@ Press Esc twice, press the red Stop button, or run `seadive stop` in any termina
 
 ## Which languages can I speak?
 
-The app's microphone offers 46 languages. With a local Whisper server, SeaDive understands the languages Whisper supports, about 99.
+English, Urdu, Roman Urdu and many more, and it answers in the language you use. The app's microphone offers 46 languages. With a local Whisper server, SeaDive understands the languages Whisper supports, about 99.
 
 ## Who makes SeaDive?
 

@@ -51,7 +51,8 @@ pub fn tools() -> Value {
                 "task": {"type": "string"},
                 "planner": {"type": "string", "description": "Override the model, as vendor:model, e.g. ollama:qwen3-vl:8b"},
                 "max_steps": {"type": "integer"},
-                "speak": {"type": "boolean", "description": "Speak answers and status out loud."}
+                "speak": {"type": "boolean", "description": "Speak answers and status out loud."},
+                "alongside": {"type": "boolean", "description": "Run at the same time as other tasks, in a hidden browser of its own. For web, file and shell work; it cannot use the screen."}
             }}
         },
         {
@@ -61,8 +62,8 @@ pub fn tools() -> Value {
         },
         {
             "name": "stop",
-            "description": "Stop the running task and any speech at once.",
-            "inputSchema": {"type": "object", "properties": {}}
+            "description": "Stop every task and any speech at once, or only the task with this id.",
+            "inputSchema": {"type": "object", "properties": {"task_id": {"type": "string"}}}
         },
         {
             "name": "speak",
@@ -180,11 +181,11 @@ impl Server {
             "screen_ask" => {
                 let q = args["question"].as_str().ok_or_else(|| anyhow!("question is required"))?;
                 let cfg = e.cfg();
-                let p = Provider::parse(&cfg.planner, cfg.request_timeout_s)?;
+                let p = crate::provider::chain(&cfg, None)?.remove(0);
                 let o = e.observe(ObserveOpts { marks: false, elements: false }).await?;
                 let sys = format!(
                     "Answer the question about this screenshot briefly and exactly. Reply in {}.",
-                    cfg.reply_language
+                    if cfg.reply_language == "auto" { "the language of the question" } else { &cfg.reply_language }
                 );
                 let a = p.complete(&Request { system: &sys, text: q, jpeg: Some(&o.jpeg) }).await?;
                 Ok(vec![text(a.trim())])
@@ -200,12 +201,14 @@ impl Server {
                 let opts = RunOpts {
                     speak: args["speak"].as_bool().unwrap_or(false),
                     max_steps: args["max_steps"].as_u64().map(|n| n as u32),
+                    alongside: args["alongside"].as_bool().unwrap_or(false),
+                    read_aloud: false,
                 };
                 let id = spawn_task(e.clone(), planners, decider, task, opts);
                 Ok(vec![text(format!(
                     "{} task {id}; poll task_status with this id",
                     if e.task(&id).is_some_and(|r| r.state == "queued") {
-                        "queued (one task runs at a time)"
+                        "queued (one task at a time uses the screen)"
                     } else {
                         "started"
                     }
@@ -217,6 +220,10 @@ impl Server {
                 Ok(vec![text(serde_json::to_string_pretty(&r)?)])
             }
             "stop" => {
+                if let Some(id) = args["task_id"].as_str() {
+                    let ok = e.stop_task(id);
+                    return Ok(vec![text(if ok { "stopped that task" } else { "that task is not running" })]);
+                }
                 e.guard.request_stop();
                 e.speaker.stop();
                 Ok(vec![text("stopped")])
@@ -279,7 +286,9 @@ pub fn spawn_task(
     opts: RunOpts,
 ) -> String {
     let id = uuid::Uuid::new_v4().simple().to_string()[..12].to_string();
-    let first = if engine.busy() { "queued" } else { "running" };
+    let alongside = opts.alongside;
+    let wait = if alongside { engine.lanes_full() } else { engine.busy() };
+    let first = if wait { "queued" } else { "running" };
     let stops = engine.guard.stops.load(std::sync::atomic::Ordering::SeqCst);
     engine.record_task(TaskRecord {
         id: id.clone(),
@@ -290,25 +299,40 @@ pub fn spawn_task(
         log: Vec::new(),
         started_ms: crate::now_ms(),
         ended_ms: None,
+        alongside,
     });
     let tid = id.clone();
-    engine.prompts.emit(UiEvent::TaskState {
-        task_id: id.clone(),
-        task: task.clone(),
-        state: first.into(),
-        result: String::new(),
-    });
+    let told = {
+        let (hub, id, task) = (engine.prompts.clone(), id.clone(), task.clone());
+        move |state: &str, result: String| {
+            let (task_id, task, state) = (id.clone(), task.clone(), state.to_string());
+            hub.emit(UiEvent::TaskState { task_id, task, state, result, alongside })
+        }
+    };
+    told(first, String::new());
     tokio::spawn(async move {
-        // Two tasks must never share the mouse: wait for the one before.
-        let _turn = engine.turn.lock().await;
-        if engine.guard.stops.load(std::sync::atomic::Ordering::SeqCst) != stops {
+        // Two tasks must never share the mouse: wait for the one before. Tasks that
+        // run alongside have a hidden browser each and wait only for a free one.
+        let main = engine.clone();
+        let (mut _turn, mut _lane) = (None, None);
+        let engine = if alongside {
+            let l = main.lane().await;
+            let e = l.engine.clone();
+            _lane = Some(l);
+            e
+        } else {
+            _turn = Some(main.turn.lock().await);
+            main.clone()
+        };
+        let cancelled = main.task(&tid).is_some_and(|r| r.state == "stopped");
+        if cancelled || main.guard.stops.load(std::sync::atomic::Ordering::SeqCst) != stops {
             let result = "stopped before it started".to_string();
             engine.update_task(&tid, |r| {
                 r.state = "stopped".into();
                 r.result = result.clone();
                 r.ended_ms = Some(crate::now_ms());
             });
-            engine.prompts.emit(UiEvent::TaskState { task_id: tid, task, state: "stopped".into(), result });
+            told("stopped", result);
             return;
         }
         if first == "queued" {
@@ -316,13 +340,9 @@ pub fn spawn_task(
                 r.state = "running".into();
                 r.started_ms = crate::now_ms();
             });
-            engine.prompts.emit(UiEvent::TaskState {
-                task_id: tid.clone(),
-                task: task.clone(),
-                state: "running".into(),
-                result: String::new(),
-            });
+            told("running", String::new());
         }
+        engine.set_running(&tid, true);
         let (tx, mut rx) = mpsc::unbounded_channel::<agent::Event>();
         let e2 = engine.clone();
         let tid2 = tid.clone();
@@ -333,7 +353,7 @@ pub fn spawn_task(
                     agent::Event::Status { text } => text,
                     agent::Event::Line { text } => format!("> {text}"),
                     agent::Event::Action { outcome } => format!("  {:?}: {}", outcome.status, outcome.message),
-                    agent::Event::Answer { text } => format!("answer: {text}"),
+                    agent::Event::Answer { text, .. } => format!("answer: {text}"),
                 };
                 e2.update_task(&tid2, |r| {
                     r.log.push(line);
@@ -346,25 +366,18 @@ pub fn spawn_task(
         let out = agent::run(&engine, &planners, decider.as_ref(), &task, opts, &tid, &tx).await;
         drop(tx);
         let _ = logger.await;
-        engine.prompts.emit(UiEvent::TaskState {
-            task_id: tid.clone(),
-            task: task.clone(),
-            state: format!("{:?}", out.state).to_lowercase(),
-            result: if out.answers.is_empty() {
-                out.summary.clone()
-            } else {
-                format!("{}\n{}", out.answers.join("\n"), out.summary)
-            },
-        });
+        engine.set_running(&tid, false);
+        let state = format!("{:?}", out.state).to_lowercase();
+        let result = match out.answers.is_empty() {
+            true => out.summary.clone(),
+            false => format!("{}\n{}", out.answers.join("\n"), out.summary),
+        };
         engine.update_task(&tid, |r| {
-            r.state = format!("{:?}", out.state).to_lowercase();
-            r.result = if out.answers.is_empty() {
-                out.summary.clone()
-            } else {
-                format!("{}\n{}", out.answers.join("\n"), out.summary)
-            };
+            r.state = state.clone();
+            r.result = result.clone();
             r.ended_ms = Some(crate::now_ms());
         });
+        told(&state, result);
     });
     id
 }

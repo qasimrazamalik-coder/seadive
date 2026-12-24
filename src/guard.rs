@@ -27,6 +27,15 @@ pub struct Guard {
     pub available: AtomicBool,
     /// When the person last moved the mouse or pressed a key (not counting our input).
     pub last_user_ms: AtomicU64,
+    /// Set for a task that runs next to the one on your screen. Its own stop ends
+    /// only it; a stop of the parent ends it too. Your mouse does not pause it.
+    parent: Option<Arc<Guard>>,
+    parent_stops: AtomicU64,
+}
+
+tokio::task_local! {
+    /// The guard of the task that is running, so an open question closes when only that task is stopped.
+    pub static CURRENT: Arc<Guard>;
 }
 
 pub enum Interrupt {
@@ -37,6 +46,24 @@ pub enum Interrupt {
 impl Guard {
     pub fn new() -> Arc<Self> {
         Arc::new(Self::default())
+    }
+
+    pub fn child(parent: Arc<Self>) -> Arc<Self> {
+        let n = AtomicU64::new(parent.stops.load(Ordering::SeqCst));
+        Arc::new(Self { parent: Some(parent), parent_stops: n, ..Self::default() })
+    }
+
+    /// Ends the running task and leaves the others alone.
+    pub fn halt(&self) {
+        self.stop.store(true, Ordering::SeqCst);
+    }
+
+    pub fn is_stopped(&self) -> bool {
+        self.stop.load(Ordering::SeqCst)
+            || self
+                .parent
+                .as_ref()
+                .is_some_and(|p| p.stops.load(Ordering::SeqCst) != self.parent_stops.load(Ordering::SeqCst))
     }
 
     /// Starts the polling thread. Without a display it stays unavailable and
@@ -111,6 +138,9 @@ impl Guard {
         self.stop.store(false, Ordering::SeqCst);
         self.takeover.store(false, Ordering::SeqCst);
         self.active.store(true, Ordering::SeqCst);
+        if let Some(p) = &self.parent {
+            self.parent_stops.store(p.stops.load(Ordering::SeqCst), Ordering::SeqCst);
+        }
     }
 
     pub fn end_task(&self) {
@@ -156,7 +186,7 @@ impl Guard {
 
     /// Checked before every action.
     pub fn check(&self) -> Option<Interrupt> {
-        if self.stop.load(Ordering::SeqCst) {
+        if self.is_stopped() {
             Some(Interrupt::Stop)
         } else if self.takeover.load(Ordering::SeqCst) {
             Some(Interrupt::Takeover)
@@ -177,11 +207,12 @@ impl Guard {
     /// Pauses takeover detection while the person answers a dialog.
     pub fn suspend(self: &Arc<Self>) -> SuspendGuard {
         self.suspended.fetch_add(1, Ordering::SeqCst);
-        SuspendGuard(self.clone())
+        let parent = self.parent.as_ref().map(|p| Box::new(p.suspend()));
+        SuspendGuard(self.clone(), parent)
     }
 }
 
-pub struct SuspendGuard(Arc<Guard>);
+pub struct SuspendGuard(Arc<Guard>, #[allow(dead_code)] Option<Box<SuspendGuard>>);
 
 impl Drop for SuspendGuard {
     fn drop(&mut self) {

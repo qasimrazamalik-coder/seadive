@@ -449,12 +449,12 @@ fn dpapi(input: &[u8], encrypt: bool) -> Result<Vec<u8>> {
 }
 
 #[cfg(windows)]
-fn protect(key: &[u8]) -> Result<Vec<u8>> {
+pub(crate) fn protect(key: &[u8]) -> Result<Vec<u8>> {
     Ok([b"DPAPI1".as_slice(), &dpapi(key, true)?].concat())
 }
 
 #[cfg(windows)]
-fn unprotect(raw: &[u8]) -> Result<Vec<u8>> {
+pub(crate) fn unprotect(raw: &[u8]) -> Result<Vec<u8>> {
     match raw.strip_prefix(b"DPAPI1".as_slice()) {
         Some(enc) => dpapi(enc, false),
         None => Ok(raw.to_vec()),
@@ -462,12 +462,12 @@ fn unprotect(raw: &[u8]) -> Result<Vec<u8>> {
 }
 
 #[cfg(not(windows))]
-fn protect(key: &[u8]) -> Result<Vec<u8>> {
+pub(crate) fn protect(key: &[u8]) -> Result<Vec<u8>> {
     Ok(key.to_vec())
 }
 
 #[cfg(not(windows))]
-fn unprotect(raw: &[u8]) -> Result<Vec<u8>> {
+pub(crate) fn unprotect(raw: &[u8]) -> Result<Vec<u8>> {
     Ok(raw.to_vec())
 }
 

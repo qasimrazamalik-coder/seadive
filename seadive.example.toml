@@ -11,12 +11,23 @@
 # APIs:                    "anthropic:claude-sonnet-5-5"  "openai:<model>"  "gemini:<model>"
 #                          "xai:<grok model>"  "openrouter:<vendor/model>"  "qwen:<model>"  "mistral:<model>"
 # Any OpenAI-compatible:   "compat:<model>@http://127.0.0.1:9000/v1"
+# Free online models:      "free"   (paste a free Gemini key in the app first)
+# Your ChatGPT plan:       "codex:default"   (after `codex login`)
 planner = "ollama:qwen3-vl:8b"
 
 # Tried in order when the planner fails or is offline: a second local model, then an API.
 fallbacks = []
 # fallbacks = ["ollama:qwen3-vl:4b", "anthropic:claude-haiku-5-5"]
 model_retries = 2
+
+# A stronger model that takes over for a few steps when the usual one is stuck.
+# strong = "anthropic:claude-sonnet-5-6"
+# Look at the screen once more before accepting "done".
+verify = true
+# Take a sharper look at small targets before clicking them.
+zoom = true
+# Tasks that may run in the background at once, 1 to 4.
+parallel = 2
 
 # Optional fast yes/no verifier that checks "done" against the screen before accepting it.
 # Needs first-token logprobs (Ollama 0.12.11+, llama.cpp, vLLM, OpenAI).
@@ -61,8 +72,8 @@ browser_headless = false
 # Width of the screenshot the model sees. Smaller is faster; 1280 keeps text legible.
 max_width = 1280
 jpeg_quality = 70
-# "pixels" for most models; "norm-1000" for models that answer on a 0-1000 grid.
-coords = "pixels"
+# "auto" knows the common models; "pixels" or "norm-1000" (a 0-1000 grid) for others.
+coords = "auto"
 # Numbered boxes on controls, so the model can write `click #7` (Windows, Linux and Android).
 marks = true
 max_elements = 120
@@ -79,11 +90,20 @@ speak = false
 # "system"  offline OS voice
 # "piper:C:/voices/en_US-amy-medium.onnx"   offline neural voice (Piper), natural and fast
 # "compat:kokoro/af_heart@http://127.0.0.1:8880/v1"   a local GPU speech server (Kokoro-FastAPI)
+# "gemini:gemini-3.8-flash-tts/Aoede"   30 voices with mood and accent (free key)
 # "openai:gpt-4o-mini-tts/alloy"
 tts = "system"
+# Another voice for Urdu. A voice from `seadive voice get urdu` is used by itself.
+# tts_urdu = "gemini:gemini-3.8-flash-tts/Aoede"
+# "auto" fits the words, or your own, e.g. "calm and warm".
+voice_tone = "auto"
+# e.g. "Pakistani" or "British"; empty = the voice's own.
+voice_accent = ""
+voice_speed = 1.0
 # Speech to text for the web app's mic fallback and `seadive transcribe`:
 # stt = "compat:Systran/faster-whisper-small@http://127.0.0.1:8000/v1"
-reply_language = "English"
+# "auto" answers in the language you use.
+reply_language = "auto"
 
 api_bind = "127.0.0.1:8770"
 # log_dir = "C:/Users/you/seadive-logs"

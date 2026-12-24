@@ -157,10 +157,19 @@ async fn events(State(s): State<AppState>, h: HeaderMap, Query(q): Query<TokenQu
 struct ScreenQuery {
     token: Option<String>,
     fresh: Option<u8>,
+    /// The picture of a task that runs alongside.
+    task: Option<String>,
 }
 
 async fn screen(State(s): State<AppState>, h: HeaderMap, Query(q): Query<ScreenQuery>) -> Response {
     auth!(s, h, TokenQuery { token: q.token.clone() });
+    if let Some(id) = &q.task {
+        return match s.engine().runs(id).and_then(|e| e.last_observation()) {
+            Some(o) => ([(header::CONTENT_TYPE, "image/jpeg"), (header::CACHE_CONTROL, "no-store")], o.jpeg.clone())
+                .into_response(),
+            None => StatusCode::NO_CONTENT.into_response(),
+        };
+    }
     let e = s.engine();
     let obs = match (q.fresh.unwrap_or(0) == 1, e.last_observation()) {
         (false, Some(o)) => Ok(o),
@@ -180,6 +189,11 @@ struct NewTask {
     speak: bool,
     planner: Option<String>,
     max_steps: Option<u32>,
+    #[serde(default)]
+    alongside: bool,
+    /// The app reads the replies out loud.
+    #[serde(default)]
+    read_aloud: bool,
 }
 
 async fn start_task(
@@ -194,17 +208,38 @@ async fn start_task(
         return (StatusCode::BAD_REQUEST, Json(json!({"error": "empty task"}))).into_response();
     }
     let cfg = e.cfg();
+    let (task, asked) = crate::agent::wants_alongside(&b.task);
+    let alongside = b.alongside || asked;
     let planners = match crate::provider::chain(&cfg, b.planner.as_deref()) {
         Ok(p) => p,
         Err(err) => return (StatusCode::BAD_REQUEST, Json(json!({"error": err.to_string()}))).into_response(),
     };
     let decider = cfg.decider.as_deref().and_then(|d| Provider::parse(d, 30).ok()).map(|provider| Decider { provider });
-    let id = crate::mcp::spawn_task(e, planners, decider, b.task, RunOpts { speak: b.speak, max_steps: b.max_steps });
-    Json(json!({"task_id": id})).into_response()
+    let id = crate::mcp::spawn_task(
+        e,
+        planners,
+        decider,
+        task,
+        RunOpts { speak: b.speak, max_steps: b.max_steps, alongside, read_aloud: b.read_aloud },
+    );
+    Json(json!({"task_id": id, "alongside": alongside})).into_response()
 }
 
-async fn stop(State(s): State<AppState>, h: HeaderMap, Query(q): Query<TokenQuery>) -> Response {
+#[derive(Deserialize, Default)]
+struct StopBody {
+    task_id: Option<String>,
+}
+
+async fn stop(
+    State(s): State<AppState>,
+    h: HeaderMap,
+    Query(q): Query<TokenQuery>,
+    b: Option<Json<StopBody>>,
+) -> Response {
     auth!(s, h, q);
+    if let Some(id) = b.and_then(|b| b.0.task_id) {
+        return Json(json!({"ok": s.engine().stop_task(&id)})).into_response();
+    }
     s.engine().guard.request_stop();
     s.engine().speaker.stop();
     Json(json!({"ok": true})).into_response()
@@ -243,7 +278,7 @@ fn settings_json(e: &Engine) -> Value {
         v.sort_by_key(|r| std::cmp::Reverse(r.started_ms));
         v.into_iter()
             .take(20)
-            .map(|r| json!({"id": r.id, "task": r.task, "state": r.state, "result": r.result, "steps": r.steps}))
+            .map(|r| json!({"id": r.id, "task": r.task, "state": r.state, "result": r.result, "steps": r.steps, "alongside": r.alongside}))
             .collect()
     };
     json!({
@@ -257,7 +292,15 @@ fn settings_json(e: &Engine) -> Value {
         "speak": c.speak,
         "reply_language": c.reply_language,
         "tts": c.tts,
-        "stt": c.stt.is_some(),
+        "tts_urdu": c.tts_urdu,
+        "voice_tone": c.voice_tone,
+        "voice_accent": c.voice_accent,
+        "voice_speed": c.voice_speed,
+        "hearing": c.stt,
+        "stt": crate::voice::stt_spec(&c).is_some(),
+        "strong": c.strong,
+        "parallel": c.parallel,
+        "saved": c.path.is_some(),
         "max_steps": c.max_steps,
         "guard": e.guard.available.load(std::sync::atomic::Ordering::SeqCst),
         "tasks": tasks,
@@ -277,6 +320,15 @@ struct SettingsBody {
     mode: Option<String>,
     speak: Option<bool>,
     reply_language: Option<String>,
+    tts: Option<String>,
+    /// Empty text clears it; so do `strong` and `hearing`.
+    tts_urdu: Option<String>,
+    voice_tone: Option<String>,
+    voice_accent: Option<String>,
+    voice_speed: Option<f32>,
+    hearing: Option<String>,
+    strong: Option<String>,
+    parallel: Option<usize>,
 }
 
 async fn set_settings(
@@ -286,12 +338,12 @@ async fn set_settings(
     Json(b): Json<SettingsBody>,
 ) -> Response {
     auth!(s, h, q);
-    if let Some(p) = &b.planner {
+    for p in b.planner.iter().chain(b.strong.iter().filter(|s| !s.is_empty())).filter(|p| *p != "free") {
         if let Err(err) = Provider::parse(p, 5) {
             return (StatusCode::BAD_REQUEST, Json(json!({"error": err.to_string()}))).into_response();
         }
     }
-    for f in b.fallbacks.iter().flatten() {
+    for f in b.fallbacks.iter().flatten().filter(|f| *f != "free" && !f.trim().is_empty()) {
         if let Err(err) = Provider::parse(f, 5) {
             return (StatusCode::BAD_REQUEST, Json(json!({"error": format!("fallback {f}: {err}")}))).into_response();
         }
@@ -306,6 +358,22 @@ async fn set_settings(
         Some(Err(err)) => return (StatusCode::BAD_REQUEST, Json(json!({"error": err}))).into_response(),
         None => None,
     };
+    let sent = [
+        ("planner", b.planner.is_some()),
+        ("fallbacks", b.fallbacks.is_some()),
+        ("autonomy", b.autonomy.is_some()),
+        ("speak", b.speak.is_some()),
+        ("reply_language", b.reply_language.is_some()),
+        ("tts", b.tts.is_some()),
+        ("tts_urdu", b.tts_urdu.is_some()),
+        ("voice_tone", b.voice_tone.is_some()),
+        ("voice_accent", b.voice_accent.is_some()),
+        ("voice_speed", b.voice_speed.is_some()),
+        ("stt", b.hearing.is_some()),
+        ("strong", b.strong.is_some()),
+        ("parallel", b.parallel.is_some()),
+    ];
+    let changed: Vec<&str> = sent.iter().filter(|(_, on)| *on).map(|(k, _)| *k).collect();
     s.engine().update_cfg(|c| {
         if let Some(p) = b.planner {
             c.planner = p;
@@ -325,13 +393,165 @@ async fn set_settings(
         if let Some(l) = b.reply_language.filter(|l| !l.trim().is_empty()) {
             c.reply_language = l;
         }
+        let some = |s: String| Some(s.trim().to_string()).filter(|s| !s.is_empty());
+        if let Some(v) = b.tts.and_then(some) {
+            c.tts = v;
+        }
+        if let Some(v) = b.tts_urdu {
+            c.tts_urdu = some(v);
+        }
+        if let Some(v) = b.voice_tone {
+            c.voice_tone = some(v).unwrap_or_else(|| "auto".into());
+        }
+        if let Some(v) = b.voice_accent {
+            c.voice_accent = v.trim().chars().take(60).collect();
+        }
+        if let Some(v) = b.voice_speed {
+            c.voice_speed = v.clamp(0.5, 2.0);
+        }
+        if let Some(v) = b.hearing {
+            c.stt = some(v);
+        }
+        if let Some(v) = b.strong {
+            c.strong = some(v);
+        }
+        if let Some(v) = b.parallel {
+            c.parallel = v.clamp(1, crate::engine::MAX_LANES);
+        }
     });
+    // Only what was changed here is written, so the choice is still there tomorrow.
+    if let Err(err) = s.engine().cfg().save(&changed) {
+        tracing::warn!("could not save the settings: {err:#}");
+    }
     Json(settings_json(s.engine())).into_response()
+}
+
+/// Which AIs are on this computer and which keys are set (never the keys themselves).
+async fn brains(State(s): State<AppState>, h: HeaderMap, Query(q): Query<TokenQuery>) -> Response {
+    auth!(s, h, q);
+    Json(crate::brains::status(&s.engine().cfg()).await).into_response()
+}
+
+fn reply(r: Result<()>) -> Response {
+    match r {
+        Ok(()) => Json(json!({"ok": true})).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({"error": format!("{e:#}")}))).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct KeyBody {
+    name: String,
+    /// Empty removes the key.
+    value: String,
+}
+
+async fn set_key(
+    State(s): State<AppState>,
+    h: HeaderMap,
+    Query(q): Query<TokenQuery>,
+    Json(b): Json<KeyBody>,
+) -> Response {
+    auth!(s, h, q);
+    reply(crate::keys::set(&b.name, &b.value))
+}
+
+#[derive(Deserialize)]
+struct Named {
+    name: String,
+}
+
+/// Opens a terminal window on this computer for signing in to Codex or for Claude Code.
+async fn open_window(
+    State(s): State<AppState>,
+    h: HeaderMap,
+    Query(q): Query<TokenQuery>,
+    Json(b): Json<Named>,
+) -> Response {
+    auth!(s, h, q);
+    reply(crate::brains::open_terminal(&b.name))
+}
+
+/// Downloads a local model (`model:<name>`) or an offline voice (`voice:<name>`);
+/// progress comes over the event stream.
+async fn download(
+    State(s): State<AppState>,
+    h: HeaderMap,
+    Query(q): Query<TokenQuery>,
+    Json(b): Json<Named>,
+) -> Response {
+    auth!(s, h, q);
+    let e = s.engine().clone();
+    tokio::spawn(async move {
+        let (hub, name) = (e.prompts.clone(), b.name.clone());
+        let last = std::sync::atomic::AtomicU32::new(u32::MAX);
+        let progress = move |p: f32| {
+            let pct = (p * 100.0) as u32;
+            if last.swap(pct, std::sync::atomic::Ordering::Relaxed) != pct {
+                hub.emit(crate::prompt::UiEvent::Download { name: name.clone(), done: p.min(0.99), error: None });
+            }
+        };
+        progress(0.0);
+        let r = match b.name.split_once(':') {
+            Some(("model", m)) => crate::brains::ollama_pull(m, progress).await,
+            Some(("voice", v)) => crate::voice::get_piper(v, progress).await.map(|_| ()),
+            _ => Err(anyhow::anyhow!("nothing called {:?} to download", b.name)),
+        };
+        let error = r.err().map(|e| format!("{e:#}"));
+        e.prompts.emit(crate::prompt::UiEvent::Download { name: b.name, done: 1.0, error });
+    });
+    Json(json!({"ok": true})).into_response()
+}
+
+async fn voices(State(s): State<AppState>, h: HeaderMap, Query(q): Query<TokenQuery>) -> Response {
+    auth!(s, h, q);
+    let v = tokio::task::spawn_blocking(crate::voice::catalog).await.unwrap_or_default();
+    Json(json!({"voices": v})).into_response()
+}
+
+/// The sound of a text, for a phone to play. 204 when only this computer can speak it.
+async fn voice_wav(
+    State(s): State<AppState>,
+    h: HeaderMap,
+    Query(q): Query<TokenQuery>,
+    Json(b): Json<SpeakBody>,
+) -> Response {
+    auth!(s, h, q);
+    match s.engine().speaker.wav(&b.text, b.style(s.engine())).await {
+        Ok(Some(w)) => ([(header::CONTENT_TYPE, "audio/wav")], w).into_response(),
+        Ok(None) => StatusCode::NO_CONTENT.into_response(),
+        Err(err) => (StatusCode::BAD_GATEWAY, Json(json!({"error": format!("{err:#}")}))).into_response(),
+    }
 }
 
 #[derive(Deserialize)]
 struct SpeakBody {
     text: String,
+    /// For trying a voice before choosing it.
+    voice: Option<String>,
+    tone: Option<String>,
+    accent: Option<String>,
+    speed: Option<f32>,
+}
+
+impl SpeakBody {
+    fn style(&self, e: &Engine) -> crate::voice::Style {
+        let mut s = e.speaker.style();
+        if let Some(v) = self.voice.as_ref().filter(|v| !v.is_empty()) {
+            s.engine = v.clone();
+            s.urdu = None;
+        }
+        if let Some(t) = &self.tone {
+            s.tone = t.clone();
+        }
+        if let Some(a) = &self.accent {
+            s.accent = a.clone();
+        }
+        if let Some(v) = self.speed {
+            s.speed = v.clamp(0.5, 2.0);
+        }
+        s
+    }
 }
 
 async fn speak(
@@ -341,7 +561,7 @@ async fn speak(
     Json(b): Json<SpeakBody>,
 ) -> Response {
     auth!(s, h, q);
-    match s.engine().speaker.say(&b.text).await {
+    match s.engine().speaker.say_as(&b.text, b.style(s.engine())).await {
         Ok(()) => Json(json!({"ok": true})).into_response(),
         Err(err) => (StatusCode::BAD_REQUEST, Json(json!({"error": err.to_string()}))).into_response(),
     }
@@ -354,11 +574,12 @@ async fn stt(
     body: axum::body::Bytes,
 ) -> Response {
     auth!(s, h, q);
-    let Some(spec) = s.engine().cfg().stt else {
+    let Some(spec) = crate::voice::stt_spec(&s.engine().cfg()) else {
         return (StatusCode::BAD_REQUEST, Json(json!({"error": "no speech-to-text server set (stt in the config)"})))
             .into_response();
     };
-    let path = std::env::temp_dir().join(format!("seadive-mic-{}.webm", uuid::Uuid::new_v4().simple()));
+    let ext = if body.starts_with(b"RIFF") { "wav" } else { "webm" };
+    let path = std::env::temp_dir().join(format!("seadive-mic-{}.{ext}", uuid::Uuid::new_v4().simple()));
     if let Err(err) = std::fs::write(&path, &body) {
         return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": err.to_string()}))).into_response();
     }
@@ -413,6 +634,12 @@ pub fn router(engine: Arc<Engine>, token: String) -> Router {
         .route("/v1/stop", post(stop))
         .route("/v1/answer", post(answer))
         .route("/v1/settings", get(get_settings).post(set_settings))
+        .route("/v1/brains", get(brains))
+        .route("/v1/keys", post(set_key))
+        .route("/v1/open", post(open_window))
+        .route("/v1/download", post(download))
+        .route("/v1/voices", get(voices))
+        .route("/v1/voice.wav", post(voice_wav))
         .route("/v1/speak", post(speak))
         .route("/v1/stt", post(stt))
         .route("/v1/tools", get(tools))

@@ -76,6 +76,9 @@ pub struct ActOutcome {
     /// What a shell, file or browser command returned, for the model to read.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub output: Option<String>,
+    /// Where on the screen it clicked, as shares of its width and height, for the app's live picture.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub at: Option<(f32, f32)>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -88,23 +91,58 @@ pub struct TaskRecord {
     pub log: Vec<String>,
     pub started_ms: u64,
     pub ended_ms: Option<u64>,
+    /// Runs in its own hidden browser, next to the task on the screen.
+    pub alongside: bool,
+}
+
+tokio::task_local! {
+    /// How the model that wrote the running command gives positions. Without one
+    /// (MCP and API clients) they are pixels of the screenshot.
+    pub static COORDS: CoordSpace;
+}
+
+/// Hidden browsers for tasks that run side by side.
+struct Lanes {
+    free: Mutex<Vec<usize>>,
+    freed: tokio::sync::Notify,
+    engines: Mutex<HashMap<usize, Arc<Engine>>>,
+}
+
+pub const MAX_LANES: usize = 4;
+
+/// A lane in use; it is free again when this is dropped.
+pub struct Lane {
+    pub engine: Arc<Engine>,
+    slot: usize,
+    lanes: Arc<Lanes>,
+}
+
+impl Drop for Lane {
+    fn drop(&mut self) {
+        self.lanes.free.lock().unwrap().push(self.slot);
+        self.lanes.freed.notify_waiters();
+    }
 }
 
 pub struct Engine {
     cfg: RwLock<Config>,
     pub desk: DeskHandle,
     pub guard: Arc<Guard>,
-    pub speaker: Speaker,
-    pub log: Log,
+    pub speaker: Arc<Speaker>,
+    pub log: Arc<Log>,
     pub prompts: Arc<PromptHub>,
     browser: tokio::sync::Mutex<Option<Browser>>,
-    vault: tokio::sync::Mutex<Option<Vault>>,
-    pub audit: crate::audit::Audit,
-    memory: tokio::sync::Mutex<Option<crate::memory::Memory>>,
+    vault: Arc<tokio::sync::Mutex<Option<Vault>>>,
+    pub audit: Arc<crate::audit::Audit>,
+    memory: Arc<tokio::sync::Mutex<Option<crate::memory::Memory>>>,
     /// Frames of the task being recorded, when `record_tasks` is on.
     pub filming: Mutex<Option<Vec<Vec<u8>>>>,
     last: Mutex<Option<Arc<Observation>>>,
-    pub tasks: Mutex<HashMap<String, TaskRecord>>,
+    pub tasks: Arc<Mutex<HashMap<String, TaskRecord>>>,
+    /// Which engine runs which task, for stopping one and for its picture in the app.
+    running: Arc<Mutex<HashMap<String, Arc<Engine>>>>,
+    lanes: Arc<Lanes>,
+    lane: Option<usize>,
     seq: AtomicU64,
     /// One task at a time has the mouse; the others wait here in order.
     pub turn: tokio::sync::Mutex<()>,
@@ -117,27 +155,39 @@ impl Engine {
             guard.watch(desk.inject.clone());
             guard.watch_file(Guard::stop_file());
         }
-        let speaker = Speaker::new(&cfg.tts);
+        let speaker = Arc::new(Speaker::new(crate::voice::Style::of(&cfg)));
         // The simulated app keeps no log unless a folder is given (tests, demos).
         let audit = match (&cfg.audit_dir, cfg.audit && desk.backend != "fake") {
             (Some(d), _) if cfg.audit => crate::audit::Audit::open(d.clone()),
             (None, true) => crate::audit::Audit::open(crate::audit::Audit::default_dir()),
             _ => crate::audit::Audit::none(),
         };
+        let prompts = Arc::new(PromptHub::new(confirmer).with_guard(guard.clone()));
+        let events = prompts.events.clone();
+        speaker.on_levels(Arc::new(move |on, levels| {
+            let _ = events.send(crate::prompt::UiEvent::Voice { on, levels });
+        }));
         Arc::new(Self {
-            audit,
-            memory: tokio::sync::Mutex::new(None),
+            audit: Arc::new(audit),
+            memory: Default::default(),
             filming: Mutex::new(None),
             cfg: RwLock::new(cfg),
             desk,
-            guard: guard.clone(),
+            guard,
             speaker,
-            log,
-            prompts: Arc::new(PromptHub::new(confirmer).with_guard(guard)),
+            log: Arc::new(log),
+            prompts,
             browser: tokio::sync::Mutex::new(None),
-            vault: tokio::sync::Mutex::new(None),
+            vault: Default::default(),
             last: Mutex::new(None),
-            tasks: Mutex::new(HashMap::new()),
+            tasks: Default::default(),
+            running: Default::default(),
+            lanes: Arc::new(Lanes {
+                free: Mutex::new((1..=MAX_LANES).rev().collect()),
+                freed: tokio::sync::Notify::new(),
+                engines: Default::default(),
+            }),
+            lane: None,
             seq: AtomicU64::new(0),
             turn: tokio::sync::Mutex::new(()),
         })
@@ -147,9 +197,102 @@ impl Engine {
         self.cfg.read().unwrap().clone()
     }
 
-    /// Whether a task runs or waits for its turn.
+    /// Waits for a free lane and gives its engine: the same vault, memory, questions
+    /// and voice, but a hidden browser of its own and never your mouse or screen.
+    pub async fn lane(self: &Arc<Self>) -> Lane {
+        loop {
+            let freed = self.lanes.freed.notified();
+            if self.lane_free() {
+                if let Some(slot) = self.lanes.free.lock().unwrap().pop() {
+                    return Lane { engine: self.lane_engine(slot), slot, lanes: self.lanes.clone() };
+                }
+            }
+            tokio::select! {
+                _ = freed => {}
+                _ = tokio::time::sleep(Duration::from_millis(300)) => {}
+            }
+        }
+    }
+
+    /// Whether a task that starts now has to wait for a hidden browser.
+    pub fn lanes_full(&self) -> bool {
+        let t = self.tasks.lock().unwrap();
+        let n = t.values().filter(|r| r.alongside && matches!(r.state.as_str(), "running" | "queued")).count();
+        n >= self.cfg().parallel.clamp(1, MAX_LANES)
+    }
+
+    fn lane_free(&self) -> bool {
+        let used = MAX_LANES - self.lanes.free.lock().unwrap().len();
+        used < self.cfg().parallel.clamp(1, MAX_LANES)
+    }
+
+    fn lane_engine(self: &Arc<Self>, slot: usize) -> Arc<Self> {
+        let mut cfg = self.cfg();
+        cfg.background = true;
+        cfg.record_tasks = false;
+        cfg.browser_port = cfg.browser_port.saturating_add(slot as u16 * 7);
+        let mut all = self.lanes.engines.lock().unwrap();
+        if let Some(e) = all.get(&slot) {
+            *e.cfg.write().unwrap() = cfg;
+            return e.clone();
+        }
+        let e = Arc::new(Self {
+            cfg: RwLock::new(cfg),
+            desk: self.desk.clone(),
+            guard: Guard::child(self.guard.clone()),
+            speaker: self.speaker.clone(),
+            log: self.log.clone(),
+            prompts: self.prompts.clone(),
+            browser: tokio::sync::Mutex::new(None),
+            vault: self.vault.clone(),
+            audit: self.audit.clone(),
+            memory: self.memory.clone(),
+            filming: Mutex::new(None),
+            last: Mutex::new(None),
+            tasks: self.tasks.clone(),
+            running: self.running.clone(),
+            lanes: self.lanes.clone(),
+            lane: Some(slot),
+            seq: AtomicU64::new(0),
+            turn: tokio::sync::Mutex::new(()),
+        });
+        all.insert(slot, e.clone());
+        e
+    }
+
+    pub fn set_running(self: &Arc<Self>, id: &str, on: bool) {
+        let mut r = self.running.lock().unwrap();
+        if on {
+            r.insert(id.into(), self.clone());
+        } else {
+            r.remove(id);
+        }
+    }
+
+    /// The engine that runs this task.
+    pub fn runs(&self, id: &str) -> Option<Arc<Self>> {
+        self.running.lock().unwrap().get(id).cloned()
+    }
+
+    /// Stops one task; the others carry on.
+    pub fn stop_task(&self, id: &str) -> bool {
+        if let Some(e) = self.runs(id) {
+            e.guard.halt();
+            return true;
+        }
+        let mut found = false;
+        self.update_task(id, |r| {
+            if r.state == "queued" {
+                r.state = "stopped".into();
+                found = true;
+            }
+        });
+        found
+    }
+
+    /// Whether a task on the screen runs or waits for its turn.
     pub fn busy(&self) -> bool {
-        self.tasks.lock().unwrap().values().any(|r| matches!(r.state.as_str(), "running" | "queued"))
+        self.tasks.lock().unwrap().values().any(|r| !r.alongside && matches!(r.state.as_str(), "running" | "queued"))
     }
 
     pub fn set_mode(&self, mode: Mode) {
@@ -159,6 +302,7 @@ impl Engine {
     /// Changes settings while running, from the web app.
     pub fn update_cfg(&self, f: impl FnOnce(&mut Config)) {
         f(&mut self.cfg.write().unwrap());
+        self.speaker.set_style(crate::voice::Style::of(&self.cfg()));
     }
 
     pub fn set_autonomy(&self, a: Autonomy) {
@@ -272,8 +416,12 @@ impl Engine {
                 .map(|e| e.center())
                 .ok_or_else(|| anyhow!("no control #{id} on the last screenshot")),
             Target::Point { x, y } => {
-                let (mx, my) = match self.cfg().coords {
-                    CoordSpace::Pixels => (*x, *y),
+                let space = match self.cfg().coords {
+                    CoordSpace::Auto => COORDS.try_with(|c| *c).unwrap_or(CoordSpace::Pixels),
+                    c => c,
+                };
+                let (mx, my) = match space {
+                    CoordSpace::Pixels | CoordSpace::Auto => (*x, *y),
                     CoordSpace::Norm1000 => (x / 1000.0 * obs.model_w as f32, y / 1000.0 * obs.model_h as f32),
                 };
                 if mx < 0.0 || my < 0.0 || mx > obs.model_w as f32 + 1.0 || my > obs.model_h as f32 + 1.0 {
@@ -282,6 +430,50 @@ impl Engine {
                 Ok((obs.origin.0 + (mx * obs.scale).round() as i32, obs.origin.1 + (my * obs.scale).round() as i32))
             }
         }
+    }
+
+    /// A click by position that carries a label: when exactly one control on the
+    /// screen has that name and the point misses it, the control is meant.
+    fn snap(&self, obs: &Observation, cmd: &Cmd) -> Option<Cmd> {
+        let Cmd::Click { target: t @ Target::Point { .. }, label: Some(l), button, count } = cmd else { return None };
+        let norm = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>();
+        let want = norm(l);
+        if want.is_empty() {
+            return None;
+        }
+        let mut same = obs.elements.iter().filter(|e| e.enabled && norm(&e.name) == want);
+        let (hit, other) = (same.next()?, same.next());
+        if other.is_some() {
+            return None;
+        }
+        if let Ok((x, y)) = self.resolve(obs, t, (0, 0)) {
+            if x >= hit.x && x < hit.x + hit.w && y >= hit.y && y < hit.y + hit.h {
+                return None;
+            }
+        }
+        Some(Cmd::Click {
+            target: Target::Element { id: hit.id },
+            label: Some(l.clone()),
+            button: *button,
+            count: *count,
+        })
+    }
+
+    /// A sharp close-up around a spot, `w` x `h` physical pixels at twice the size,
+    /// with the screen position of its corner.
+    pub async fn closeup(&self, at: (i32, i32), w: u32, h: u32) -> Result<(Vec<u8>, (i32, i32))> {
+        let cap = self.desk.run(|d| d.capture()).await?;
+        let q = self.cfg().jpeg_quality;
+        tokio::task::spawn_blocking(move || {
+            let (iw, ih) = cap.img.dimensions();
+            let (w, h) = (w.min(iw), h.min(ih));
+            let x = (at.0 - cap.origin.0 - w as i32 / 2).clamp(0, (iw - w) as i32) as u32;
+            let y = (at.1 - cap.origin.1 - h as i32 / 2).clamp(0, (ih - h) as i32) as u32;
+            let cut = image::imageops::crop_imm(&cap.img, x, y, w, h).to_image();
+            let big = image::imageops::resize(&cut, w * 2, h * 2, image::imageops::FilterType::Triangle);
+            Ok((frame::to_jpeg(&big, q)?, (cap.origin.0 + x as i32, cap.origin.1 + y as i32)))
+        })
+        .await?
     }
 
     /// The name of what a command targets: the accessible name, or the model's label.
@@ -331,6 +523,7 @@ impl Engine {
                 exec_ms: 0,
                 settle_ms: 0,
                 output: None,
+                at: None,
             }
         })
     }
@@ -365,6 +558,7 @@ impl Engine {
             exec_ms: 0,
             settle_ms: 0,
             output: None,
+            at: None,
         };
         if let Some(mut o) = self.interrupted() {
             o.line = line;
@@ -417,6 +611,8 @@ impl Engine {
                 Err(e) => return out(Status::Failed, format!("could not see the screen: {e}"), Risk::Safe),
             },
         };
+        let snapped = self.snap(&obs, cmd);
+        let cmd = snapped.as_ref().unwrap_or(cmd);
         let mut label = self.label_of(Some(&obs), cmd);
         if label.is_none() {
             if let Cmd::Type { .. } = cmd {
@@ -572,6 +768,7 @@ impl Engine {
                 exec_ms,
                 settle_ms: 0,
                 output: None,
+                at: None,
             };
         }
         let expect = !matches!(cmd, Cmd::Move { .. });
@@ -584,17 +781,20 @@ impl Engine {
         } else {
             format!("{:.0}% of the screen changed", (change * 100.0).max(1.0))
         };
-        ActOutcome { line, status: Status::Done, message, risk, change, exec_ms, settle_ms, output: None }
+        let at = point.map(|(x, y)| {
+            ((x - obs.origin.0) as f32 / obs.phys_w as f32, (y - obs.origin.1) as f32 / obs.phys_h as f32)
+        });
+        ActOutcome { line, status: Status::Done, message, risk, change, exec_ms, settle_ms, output: None, at }
     }
 
     async fn with_browser<R>(&self, cfg: &Config, f: impl AsyncFnOnce(&mut Browser) -> Result<R>) -> Result<R> {
         let mut guard = self.browser.lock().await;
         if guard.is_none() {
             // Headless runs get their own profile so they never lock the visible one.
-            let profile = Config::data_dir().join(if cfg.browser_headless || cfg.background {
-                "browser-profile-headless"
-            } else {
-                "browser-profile"
+            let profile = Config::data_dir().join(match self.lane {
+                Some(n) => format!("browser-profile-bg{n}"),
+                None if cfg.browser_headless || cfg.background => "browser-profile-headless".into(),
+                None => "browser-profile".into(),
             });
             *guard = Some(Browser::new(
                 cfg.browser_port,
@@ -628,6 +828,7 @@ impl Engine {
             exec_ms: t0.elapsed().as_millis() as u64,
             settle_ms: 0,
             output,
+            at: None,
         };
         let read_only = matches!(
             cmd,
@@ -1081,6 +1282,7 @@ impl Engine {
             exec_ms: t0.elapsed().as_millis() as u64,
             settle_ms: 0,
             output: None,
+            at: None,
         };
         match cfg.mode {
             Mode::DryRun => return mk(Status::Skipped, format!("dry run: would {line}")),

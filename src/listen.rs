@@ -443,9 +443,12 @@ pub async fn run(engine: Arc<Engine>, file: Option<std::path::PathBuf>, on_text:
         };
         let Some(task) = task else { continue };
         armed = None;
-        if running {
+        // "… in the background": it gets its own hidden browser and starts at once.
+        let (task, alongside) = crate::agent::wants_alongside(&task);
+        if running && !alongside {
             let _ = engine.speaker.say("Okay, I will do that next.").await;
         }
+        let cfg = engine.cfg();
         let planners = crate::provider::chain(&cfg, None)?;
         let decider = cfg
             .decider
@@ -458,7 +461,7 @@ pub async fn run(engine: Arc<Engine>, file: Option<std::path::PathBuf>, on_text:
             planners,
             decider,
             task,
-            crate::agent::RunOpts { speak: true, max_steps: None },
+            crate::agent::RunOpts { speak: true, max_steps: None, alongside, read_aloud: false },
         );
     }
     engine.prompts.ui_disconnected();

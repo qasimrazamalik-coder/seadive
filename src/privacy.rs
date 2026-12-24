@@ -43,10 +43,15 @@ fn own_paths(cfg: &Config) -> Vec<PathBuf> {
         crate::vault::Vault::device_key_path(&vault),
         vault,
         data.join("token"),
+        crate::keys::path(),
         Config::default_path(),
         cfg.audit_dir.clone().unwrap_or_else(crate::audit::Audit::default_dir),
         data.join("browser-profile"),
         data.join("browser-profile-headless"),
+        data.join("browser-profile-bg1"),
+        data.join("browser-profile-bg2"),
+        data.join("browser-profile-bg3"),
+        data.join("browser-profile-bg4"),
     ]
 }
 
@@ -64,7 +69,7 @@ pub fn is_own(path: &Path, cfg: &Config, whole: bool) -> bool {
 pub fn command_touches_own(command: &str, cfg: &Config) -> bool {
     static WORDS: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
-            r"(?i)(vault\.(sdv|key)|\.sdv\b|browser-profile|/v1/(settings|answer|events)|\bSEADIVE_(HOME|AUTONOMY|VAULT\w*|MODE)\b|\bseadive(\.exe)?['\x22]?\s+(--\S+\s+\S+\s+)*(vault|config|serve|ui|daemon|run|act|listen)\b)",
+            r"(?i)(vault\.(sdv|key)|\bkeys\.dat|\.sdv\b|browser-profile|/v1/(settings|answer|events|keys|brains|open|download)|\bSEADIVE_(HOME|AUTONOMY|VAULT\w*|MODE)\b|\bseadive(\.exe)?['\x22]?\s+(--\S+\s+\S+\s+)*(vault|config|serve|ui|daemon|run|act|listen)\b)",
         )
         .unwrap()
     });

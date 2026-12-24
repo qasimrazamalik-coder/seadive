@@ -16,6 +16,8 @@ seadive skill --install all             # SKILL.md into ~/.claude/skills and ~/.
 seadive skill                           # prints the skill, to paste into ChatGPT, Grok or any AI's instructions
 ```
 
+Or open it once, without changing its settings: `seadive with claude-code "rename the photos on my desktop by date"`. Claude Code runs signed in with your own plan.
+
 Your AI becomes the brain and SeaDive the eyes and hands:
 
 | MCP tool | What it does |
@@ -24,7 +26,9 @@ Your AI becomes the brain and SeaDive the eyes and hands:
 | `screen_act` | Runs command lines (screen, browser, files, shell) through the safety gate and returns a fresh screenshot |
 | `screen_ask` | Asks SeaDive's own vision model about the screen |
 | `run_task` / `task_status` | Hands a whole task to SeaDive's loop and model |
-| `stop`, `speak`, `set_mode` | Stop at once, talk, switch drive / guide / dry run |
+| `stop`, `speak`, `set_mode` | Stop everything or one task, talk, switch drive / guide / dry run |
+
+`run_task` with `alongside: true` runs in its own hidden browser at the same time as other tasks.
 
 Any agent with a shell can also use the CLI directly: `seadive observe`, `seadive act "click #4"`, `seadive run "…"`. Any program can use the HTTP API (below). Grok, Mistral, Qwen and the rest can also be SeaDive's own brain through `--planner`.
 
@@ -42,7 +46,10 @@ curl -H "Authorization: Bearer $TOKEN" -H "content-type: application/json" \
 | `GET /v1/events` | live timeline and prompts (server-sent events) |
 | `GET /v1/screen.jpg` | the latest screenshot |
 | `POST /v1/tasks`, `/v1/stop`, `/v1/answer` | start, stop, answer a prompt |
-| `GET\|POST /v1/settings` | model, fallbacks, autonomy, mode, language |
+| `GET\|POST /v1/settings` | model, fallbacks, autonomy, mode, voice, language; saved to the config, except mode |
+| `GET /v1/brains`, `POST /v1/keys` | which AIs are ready; save a key (keys are never sent back) |
+| `GET /v1/voices`, `POST /v1/voice.wav` | the voices; a text as sound |
+| `POST /v1/download` | download a local model or an offline voice |
 | `POST /v1/tools/{name}` | any MCP tool |
 | `POST /mcp` | one MCP JSON-RPC message |
 

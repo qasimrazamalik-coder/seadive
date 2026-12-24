@@ -9,6 +9,8 @@ use crate::safety::{Autonomy, Mode};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum CoordSpace {
+    /// Whatever the model in use writes: SeaDive knows the common families.
+    Auto,
     /// Pixels of the image the model was shown.
     Pixels,
     /// 0..=1000 on both axes (Qwen3-VL, Gemini and several grounding models).
@@ -67,6 +69,14 @@ pub struct Config {
     pub max_width: u32,
     pub jpeg_quality: u8,
     pub coords: CoordSpace,
+    /// Before clicking a small target by position, look at it again in close-up.
+    pub zoom: bool,
+    /// Check with a fresh screenshot that the task is really finished.
+    pub verify: bool,
+    /// A stronger model that takes over for a few steps when the usual one is stuck.
+    pub strong: Option<String>,
+    /// Tasks that may run in the background next to the one on your screen.
+    pub parallel: usize,
     /// Draw numbered boxes on accessible elements so the model can say `click #7`.
     pub marks: bool,
     pub max_elements: usize,
@@ -79,8 +89,17 @@ pub struct Config {
     pub request_timeout_s: u64,
     /// Speak `say` and `answer` lines out loud.
     pub speak: bool,
-    /// `system`, or `openai:<voice>`, or `compat:<model>/<voice>@<base url>`.
+    /// The voice: `system`, `system:<name>`, `gemini:<model>/<voice>`, `openai:<model>/<voice>`,
+    /// `piper:<voice.onnx>` or `compat:<model>/<voice>@<base url>`.
     pub tts: String,
+    /// Another voice for Urdu, when `tts` cannot speak it.
+    pub tts_urdu: Option<String>,
+    /// How it sounds: `auto` fits the words, or your own, e.g. "calm and warm".
+    pub voice_tone: String,
+    /// The accent, e.g. "Pakistani" or "British". Empty = the voice's own.
+    pub voice_accent: String,
+    /// 1.0 is normal speed.
+    pub voice_speed: f32,
     /// Speech to text as `vendor:model`, e.g. `compat:whisper-1@http://127.0.0.1:8000/v1`.
     pub stt: Option<String>,
     /// Language for spoken and written replies, e.g. "English" or "Roman Urdu".
@@ -117,6 +136,9 @@ pub struct Config {
     pub vault_auto_fill: bool,
     /// A saved value with no site or app yet: ask before typing it.
     pub vault_ask_unbound: bool,
+    /// The file this came from; settings changed in the app are saved there.
+    #[serde(skip)]
+    pub path: Option<PathBuf>,
 }
 
 impl Default for Config {
@@ -146,7 +168,11 @@ impl Default for Config {
             monitor: "primary".into(),
             max_width: 1280,
             jpeg_quality: 70,
-            coords: CoordSpace::Pixels,
+            coords: CoordSpace::Auto,
+            zoom: true,
+            verify: true,
+            strong: None,
+            parallel: 2,
             marks: true,
             max_elements: 120,
             settle_timeout_ms: 1200,
@@ -156,8 +182,12 @@ impl Default for Config {
             request_timeout_s: 120,
             speak: false,
             tts: "system".into(),
+            tts_urdu: None,
+            voice_tone: "auto".into(),
+            voice_accent: String::new(),
+            voice_speed: 1.0,
             stt: None,
-            reply_language: "English".into(),
+            reply_language: "auto".into(),
             api_bind: "127.0.0.1:8770".into(),
             log_dir: None,
             memory: true,
@@ -172,11 +202,36 @@ impl Default for Config {
             vault_unlock_minutes: 60,
             vault_auto_fill: true,
             vault_ask_unbound: true,
+            path: None,
         }
     }
 }
 
 impl Config {
+    /// Writes settings changed in the app into the config file. Everything else in
+    /// the file, comments included, stays as it is.
+    pub fn save(&self, keys: &[&str]) -> Result<()> {
+        let Some(path) = &self.path else { return Ok(()) };
+        let mine: toml_edit::DocumentMut = self.to_toml().parse()?;
+        let text = std::fs::read_to_string(path).unwrap_or_default();
+        let mut doc: toml_edit::DocumentMut =
+            text.parse().with_context(|| format!("{} is not valid", path.display()))?;
+        for k in keys {
+            match mine.get(k) {
+                Some(v) => doc[k] = v.clone(),
+                None => {
+                    doc.remove(k);
+                }
+            }
+        }
+        if let Some(d) = path.parent() {
+            std::fs::create_dir_all(d)?;
+        }
+        let tmp = path.with_extension("toml.new");
+        std::fs::write(&tmp, doc.to_string())?;
+        std::fs::rename(&tmp, path).with_context(|| format!("saving {}", path.display()))
+    }
+
     /// Where everything lives when you chose a place for it: the `SEADIVE_HOME`
     /// folder (the installer sets it, e.g. D:\SeaDive), or a `data` folder next
     /// to the program when a file named `portable` sits there too.
@@ -204,6 +259,7 @@ impl Config {
         } else {
             Config::default()
         };
+        cfg.path = Some(path);
         cfg.apply_env();
         Ok(cfg)
     }
@@ -295,5 +351,22 @@ mod tests {
         assert_eq!(n.coords, CoordSpace::Norm1000);
         let n: Config = toml::from_str("coords = \"norm1000\"").unwrap();
         assert_eq!(n.coords, CoordSpace::Norm1000);
+    }
+
+    #[test]
+    fn saving_keeps_the_rest_of_the_file() {
+        let p = std::env::temp_dir().join(format!("seadive-cfg-{}.toml", uuid::Uuid::new_v4().simple()));
+        std::fs::write(&p, "# mine\nplanner = \"ollama:x\"\nmarks = false # no boxes\n").unwrap();
+        let mut c = Config::load(Some(&p)).unwrap();
+        c.planner = "free".into();
+        c.tts_urdu = Some("gemini:/Kore".into());
+        c.save(&["planner", "tts_urdu"]).unwrap();
+        let t = std::fs::read_to_string(&p).unwrap();
+        assert!(t.contains("# mine") && t.contains("marks = false # no boxes"), "{t}");
+        assert!(t.contains("planner = \"free\"") && !t.contains("jpeg_quality"), "{t}");
+        c.tts_urdu = None;
+        c.save(&["tts_urdu"]).unwrap();
+        assert!(!std::fs::read_to_string(&p).unwrap().contains("tts_urdu"));
+        std::fs::remove_file(&p).unwrap();
     }
 }

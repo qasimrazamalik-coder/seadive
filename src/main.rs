@@ -73,6 +73,16 @@ enum Command {
     Say { text: Vec<String> },
     /// Turn an audio file into text with the configured speech-to-text server.
     Transcribe { file: PathBuf },
+    /// Open Claude Code or Codex with SeaDive's tools, using the plan you signed in with there:
+    /// `seadive with claude-code "rename the photos on my desktop by date"`.
+    With { assistant: String, task: Vec<String> },
+    /// Which AIs can run SeaDive on this computer right now.
+    Brains,
+    /// Voices: list them, or download an offline one (`seadive voice get urdu`).
+    Voice {
+        #[command(subcommand)]
+        cmd: VoiceCmd,
+    },
     /// MCP server on stdio, for Claude Code, Claude Desktop, Codex, Cursor...
     Mcp,
     /// Open the SeaDive app in your browser (starts the local server).
@@ -176,6 +186,15 @@ enum Command {
     Config {
         #[arg(long)]
         init: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum VoiceCmd {
+    List,
+    /// urdu, english or english-male.
+    Get {
+        name: String,
     },
 }
 
@@ -596,7 +615,7 @@ async fn print_events(mut rx: mpsc::UnboundedReceiver<Event>) {
                     paint("2", &format!("({} ms + settle {} ms)", outcome.exec_ms, outcome.settle_ms))
                 );
             }
-            Event::Answer { text } => println!("{text}"),
+            Event::Answer { text, .. } => println!("{text}"),
         }
     }
 }
@@ -604,6 +623,7 @@ async fn print_events(mut rx: mpsc::UnboundedReceiver<Event>) {
 async fn run_task(e: Arc<Engine>, p: Vec<Provider>, d: Option<Decider>, task: &str, opts: RunOpts) -> Result<State> {
     let (tx, rx) = mpsc::unbounded_channel();
     let printer = tokio::spawn(print_events(rx));
+    let e3 = e.clone();
     let e2 = e.clone();
     // Ctrl+C stops the task cleanly, releasing held keys.
     tokio::spawn(async move {
@@ -615,6 +635,7 @@ async fn run_task(e: Arc<Engine>, p: Vec<Provider>, d: Option<Decider>, task: &s
     let out = agent::run(&e, &p, d.as_ref(), task, opts, "cli", &tx).await;
     drop(tx);
     let _ = printer.await;
+    e3.speaker.finish().await;
     let colour = if out.state == State::Done { "1;32" } else { "1;33" };
     eprintln!(
         "{} {} {}",
@@ -698,7 +719,8 @@ async fn main() -> Result<()> {
             }
             eprintln!("{}", paint("2", "Esc twice or Ctrl+C stops it. Touching the mouse pauses it until you let go."));
             let e = engine(cfg, Confirmer::Terminal, true)?;
-            let st = run_task(e, chain, dec, &task, RunOpts { speak, max_steps }).await?;
+            let st = run_task(e, chain, dec, &task, RunOpts { speak, max_steps, alongside: false, read_aloud: false })
+                .await?;
             if !matches!(st, State::Done | State::NeedsInput) {
                 std::process::exit(2);
             }
@@ -739,23 +761,75 @@ async fn main() -> Result<()> {
                     }
                 }
             }
-            e.speaker.say_and_wait("").await.ok();
+            e.speaker.finish().await;
         }
         Command::Stop => {
             seadive::guard::Guard::stop_all()?;
             println!("told every running SeaDive to stop");
         }
         Command::Say { text } => {
-            let s = seadive::voice::Speaker::new(if cfg.tts == "off" { "system" } else { &cfg.tts });
+            if cfg.tts == "off" {
+                cfg.tts = "system".into();
+            }
+            let s = seadive::voice::Speaker::new(seadive::voice::Style::of(&cfg));
             s.say_and_wait(&text.join(" ")).await?;
         }
         Command::Transcribe { file } => {
-            let spec = cfg
-                .stt
-                .clone()
-                .context("set stt in the config, e.g. compat:Systran/faster-whisper-small@http://127.0.0.1:8000/v1")?;
+            let spec = seadive::voice::stt_spec(&cfg)
+                .context("nothing to hear with: add a free Gemini or Groq key in the app, or set stt in the config")?;
             println!("{}", seadive::voice::transcribe(&spec, &file, None).await?);
         }
+        Command::With { assistant, task } => {
+            let st = seadive::brains::assistant(&assistant, Some(&task.join(" ")))?.status()?;
+            std::process::exit(st.code().unwrap_or(1));
+        }
+        Command::Brains => {
+            let v = seadive::brains::status(&cfg).await;
+            println!("in use now: {}", cfg.planner);
+            println!(
+                "on this computer (Ollama): {} {}",
+                v["local"]["state"].as_str().unwrap_or(""),
+                v["local"]["models"]
+                    .as_array()
+                    .map(|m| m.iter().filter_map(|m| m.as_str()).collect::<Vec<_>>().join(", "))
+                    .unwrap_or_default()
+            );
+            println!("ChatGPT plan (Codex): {}", v["codex"].as_str().unwrap_or("").replace('_', " "));
+            println!("Claude plan (Claude Code): {}", v["claude"].as_str().unwrap_or(""));
+            for (k, i) in v["keys"].as_object().into_iter().flatten() {
+                println!("{k}: {}", if i["set"] == true { "set" } else { i["url"].as_str().unwrap_or("") });
+            }
+        }
+        Command::Voice { cmd } => match cmd {
+            VoiceCmd::List => {
+                for v in seadive::voice::catalog().as_array().into_iter().flatten() {
+                    let t = |k: &str| v[k].as_str().unwrap_or("").to_string();
+                    println!(
+                        "{:<44} {} {}{}",
+                        t("id"),
+                        t("name"),
+                        t("about"),
+                        if v["ready"] == true { "" } else { "  (not set up)" }
+                    );
+                }
+            }
+            VoiceCmd::Get { name } => {
+                let last = std::sync::atomic::AtomicU32::new(0);
+                let id = seadive::voice::get_piper(&name, move |p| {
+                    let n = (p * 10.0) as u32;
+                    if last.swap(n, std::sync::atomic::Ordering::Relaxed) != n {
+                        eprintln!("{}%", n * 10);
+                    }
+                })
+                .await?;
+                println!("ready: {id}");
+                if name == "urdu" {
+                    println!("SeaDive now uses it by itself for Urdu text.");
+                } else {
+                    println!("to use it: tts = {id:?} in the config, or pick it in the app under Voice");
+                }
+            }
+        },
         Command::Mcp => {
             let e = engine(cfg, Confirmer::Dialog, true)?;
             seadive::mcp::serve_stdio(e).await?;
@@ -924,7 +998,13 @@ async fn doctor(cfg: Config) -> Result<()> {
             "unavailable"
         }
     );
-    for (name, spec) in [("planner", Some(cfg.planner.clone())), ("decider", cfg.decider.clone())] {
+    let specs = if cfg.planner == "free" {
+        let c = seadive::provider::chain(&cfg, None)?;
+        c.iter().map(|p| ("free model", Some(p.id()))).collect()
+    } else {
+        vec![("planner", Some(cfg.planner.clone()))]
+    };
+    for (name, spec) in specs.into_iter().chain([("decider", cfg.decider.clone())]) {
         let Some(spec) = spec else {
             println!("{} {name}: not set", paint("2", "-  "));
             continue;
@@ -937,7 +1017,12 @@ async fn doctor(cfg: Config) -> Result<()> {
             Err(err) => println!("{} {name}: {err:#}", ok(false)),
         }
     }
-    println!("{} voice: tts {}, stt {}", ok(true), cfg.tts, cfg.stt.as_deref().unwrap_or("not set"));
+    println!(
+        "{} voice: tts {}, stt {}",
+        ok(true),
+        cfg.tts,
+        seadive::voice::stt_spec(&cfg).as_deref().unwrap_or("not set")
+    );
     println!("{} timing logs: {}", ok(true), cfg.log_dir().display());
     println!("{} data folder: {}", ok(true), Config::data_dir().display());
     let vault = cfg.vault_path();
@@ -1030,7 +1115,7 @@ async fn bench(cfg: Config, n: usize, model: bool) -> Result<()> {
     println!("instant command match: {:.3} ms ({})", t.elapsed().as_secs_f64() * 1000.0, instant.is_some());
     if model {
         let p = planner(&cfg, None)?;
-        let sys = seadive::prompts::system(&cfg, o.model_w, o.model_h, !o.elements.is_empty());
+        let sys = seadive::prompts::system(&cfg, p.coords(), o.model_w, o.model_h, !o.elements.is_empty(), false);
         let (tx, mut rx) = mpsc::channel(256);
         let t = Instant::now();
         let p2 = p.clone();
@@ -1108,7 +1193,8 @@ fn connect(client: &str, apply: bool) -> Result<()> {
         "claude-code" | "claude" => {
             println!("claude mcp add --scope user seadive -- \"{exe}\" mcp");
             if apply {
-                let st = std::process::Command::new("claude")
+                let claude = seadive::brains::program("claude").context("Claude Code is not installed")?;
+                let st = std::process::Command::new(claude)
                     .args(["mcp", "add", "--scope", "user", "seadive", "--", &exe, "mcp"])
                     .status()
                     .context("running the claude CLI (is Claude Code installed?)")?;

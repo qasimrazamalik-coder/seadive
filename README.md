@@ -10,7 +10,7 @@
 
 # SeaDive: an open-source computer-use agent
 
-**SeaDive is a free, open-source AI agent that uses your computer for you.** You type or say a task, and it looks at the screen, clicks, types, drives your browser, works with files and runs commands until the task is done. It is written in Rust, runs on Windows, macOS and Linux, controls Android phones, and works with any vision model, on your own GPU or through an API.
+**SeaDive is a free, open-source AI agent that uses your computer for you.** You type or say a task, and it looks at the screen, clicks, types, drives your browser, works with files and runs commands until the task is done. It is written in Rust, runs on Windows, macOS and Linux, controls Android phones, and works with the AI you already have: a free online model, one on your own GPU, a ChatGPT or Claude plan, or any API key.
 
 <p align="center"><img src="assets/demo.gif" alt="SeaDive carrying out a task: it asks for a detail, types it and finishes" width="92%"><br><sub>The real app with a scripted model and a simulated screen.</sub></p>
 
@@ -40,12 +40,16 @@ seadive demo      # a scripted task in a simulated app; touches nothing
 seadive ui        # opens the app
 ```
 
-For a free local model, install [Ollama](https://ollama.com), then:
+The app asks which AI it should think with. All four need only clicks:
 
-```sh
-ollama pull qwen3-vl:8b
-seadive run -p ollama:qwen3-vl:8b "open notepad and write a haiku about the sea"
-```
+| | Cost | How |
+|---|---|---|
+| **Free online** | Free, daily limits | Paste a free Gemini key |
+| **On your computer** | Free and private | Install [Ollama](https://ollama.com), press *Download the model* (8 GB graphics card) |
+| **ChatGPT Plus or Pro** | Your plan | Sign in to OpenAI's Codex |
+| **Claude Pro or Max** | Your plan | Opens Claude Code, which uses SeaDive |
+
+[More about models](docs/models.md)
 
 To stop at any time, press **Esc** twice, press **Stop**, or run `seadive stop`.
 
@@ -57,7 +61,8 @@ To stop at any time, press **Esc** twice, press **Stop**, or run `seadive stop`.
 | **Drive your browser** | Reads and uses page elements in Chrome, Edge, Brave and Chromium: forms, uploads, tabs, pop-ups. |
 | **Work with files and code** | Runs commands, edits files, builds projects, uses git. Deleted files go to the Recycle Bin. |
 | **Sign in for you** | An encrypted vault types passwords, PINs and 2FA codes. The model never sees them. |
-| **Listen and talk** | "Hey SeaDive", with local Whisper. English, Urdu and many more. |
+| **Listen and talk** | English, Urdu, Roman Urdu and many more. Choose the voice, its mood and its accent; an offline Urdu voice is included. |
+| **Do several things at once** | Background tasks run side by side in hidden browsers while you or another task use the screen. |
 | **Keep going** | Fallback models, a task queue, and questions you can answer by voice. |
 | **Remember and repeat** | Memory, learned steps, and tasks on a schedule. |
 | **Help your AI tools** | An MCP server for Claude Code, Codex, Claude Desktop, Cursor, Windsurf, Gemini CLI and VS Code. |

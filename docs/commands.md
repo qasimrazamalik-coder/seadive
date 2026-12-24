@@ -31,6 +31,9 @@ Some requests need no model at all and run in a fraction of a millisecond. Examp
 | `seadive stop` | Stops every running task |
 | `seadive doctor` | Checks capture, input, model and voice |
 | `seadive demo` | Plays a scripted task in a simulated app; touches nothing |
+| `seadive brains` | Which AIs can run SeaDive on this computer now |
+| `seadive with claude-code "…"` | Opens Claude Code (or `codex`) with SeaDive's tools, on your own plan |
+| `seadive voice list` / `voice get urdu` | Voices, and offline ones to download |
 | `seadive listen` | Waits for "Hey SeaDive" |
 | `seadive schedule` | Tasks on a timetable |
 | `seadive memory` | What SeaDive remembers |

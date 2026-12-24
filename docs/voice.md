@@ -7,6 +7,26 @@ description: "Control your computer by voice in English, Urdu and more. Set up a
 
 SeaDive can listen and talk. The listener and the voices can all run on your own computer.
 
+## Choose a voice
+
+In the app: **Settings → Choose voice, mood and accent**. Tap a voice to hear it.
+
+| Voices | Urdu | Mood and accent | Cost |
+|---|---|---|---|
+| **Gemini**, 30 voices | Yes (a preview language at Google) | Yes | Free key, daily limit |
+| **Offline (Piper)** | Yes: `seadive voice get urdu`, one male voice | No | Free, no internet |
+| **This browser** | In Edge, which has natural Urdu voices | No | Free |
+| **Windows / macOS / Linux** | Only if you installed one | No | Free, simple sound |
+| **OpenAI** | Yes | Yes | Paid key |
+
+- **Mood** is *Fits the words* by default: cheerful when something worked, gentle when it did not. You can fix one, such as calm or storyteller. The model can also choose a feeling for each reply.
+- **Accent:** Pakistani, Lahori Punjabi, British, American and more. These are directions to the voice, so how well they work differs from voice to voice.
+- **Urdu:** ask in Urdu script or Roman Urdu ("file kholo"). Spoken replies are written in Urdu script, because voices read that correctly.
+
+## Hearing
+
+The microphone in the app uses a free Gemini or Groq key when you saved one, and otherwise your browser. The sound goes to that company. For a listener that stays on your computer, use Whisper:
+
 **"Hey SeaDive", fully local:** run a Whisper server on your GPU, point `stt` at it, then start listening:
 
 ```sh
@@ -22,12 +42,16 @@ seadive listen            # say "Hey SeaDive, open my email". Say "stop" or "ruk
 
 - Say "bol ke batao", "sunao" or "tell me out loud", or pass `--speak`, and answers are read out.
 - **Hey SeaDive:** in the app, turn on **Always listening**. Then say "Hey SeaDive, …" and your task, with no hands. Talking while it speaks cuts it off.
-- In the app, the mic uses your browser's speech recognition (Chrome or Edge, English or Urdu). Browsers without it send audio to your `stt` server, for example a local faster-whisper.
+- `seadive listen` is always on, so it uses only the `stt` you set yourself, never a saved key by itself.
 - Voices (`tts`):
 
   | Setting | Voice |
   |---|---|
-  | `system` | Offline OS voice |
+  | `system` or `system:<name>` | Offline OS voice |
+  | `gemini:gemini-3.8-flash-tts/Aoede` | Gemini, with mood and accent |
   | `piper:<voice.onnx>` | Offline neural voice; natural and fast, even on CPU |
   | `compat:kokoro/af_heart@http://127.0.0.1:8880/v1` | Kokoro-FastAPI on your GPU |
   | `openai:gpt-4o-mini-tts/alloy` | OpenAI |
+
+- `tts_urdu` sets another voice for Urdu, `voice_tone`, `voice_accent` and `voice_speed` set how it sounds. `seadive voice list` shows every voice.
+- `stt` can also be `gemini:gemini-3.5-flash-lite` or `groq:whisper-large-v3-turbo`.

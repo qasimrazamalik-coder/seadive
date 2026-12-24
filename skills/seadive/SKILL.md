@@ -15,7 +15,8 @@ connected, otherwise through the `seadive` command line.
 3. Repeat: observe, act, observe. Prefer `click #N` over pixel coordinates when the control is listed.
 
 For a whole task you can hand off: `run_task` with the task text, then poll `task_status`.
-`stop` stops everything. `speak` says text out loud. `screen_ask` asks SeaDive's own model about the screen.
+With `alongside: true` it runs at the same time as others, in a hidden browser (web, files, shell).
+`stop` stops everything, or one task with `task_id`. `speak` says text out loud. `screen_ask` asks SeaDive's own model about the screen.
 
 ## Without MCP: the command line
 

@@ -47,11 +47,39 @@ impl Drop for Secret {
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum UiEvent {
-    Agent { task_id: String, event: crate::agent::Event },
-    TaskState { task_id: String, task: String, state: String, result: String },
-    Prompt { id: String, kind: &'static str, text: String },
-    PromptClosed { id: String },
-    Suggestion { text: String },
+    Agent {
+        task_id: String,
+        event: crate::agent::Event,
+    },
+    TaskState {
+        task_id: String,
+        task: String,
+        state: String,
+        result: String,
+        alongside: bool,
+    },
+    Prompt {
+        id: String,
+        kind: &'static str,
+        text: String,
+    },
+    PromptClosed {
+        id: String,
+    },
+    Suggestion {
+        text: String,
+    },
+    /// SeaDive starts or stops talking; `levels` is the loudness, 0-100 every 50 ms, when known.
+    Voice {
+        on: bool,
+        levels: Vec<u8>,
+    },
+    /// A download started in the app: a local model or a voice.
+    Download {
+        name: String,
+        done: f32,
+        error: Option<String>,
+    },
 }
 
 pub enum Answer {
@@ -67,6 +95,8 @@ pub struct PromptHub {
     ui_clients: AtomicUsize,
     /// A stop closes the open question, as if it was answered with no.
     guard: Option<Arc<Guard>>,
+    /// Tasks run side by side, but you get one question at a time.
+    one: tokio::sync::Mutex<()>,
 }
 
 pub struct UiClient<'a>(&'a PromptHub);
@@ -79,7 +109,14 @@ impl Drop for UiClient<'_> {
 impl PromptHub {
     pub fn new(fallback: Confirmer) -> Self {
         let (events, _) = broadcast::channel(512);
-        Self { fallback, events, pending: Mutex::new(HashMap::new()), ui_clients: AtomicUsize::new(0), guard: None }
+        Self {
+            fallback,
+            events,
+            pending: Mutex::new(HashMap::new()),
+            ui_clients: AtomicUsize::new(0),
+            guard: None,
+            one: Default::default(),
+        }
     }
 
     pub fn with_guard(mut self, guard: Arc<Guard>) -> Self {
@@ -91,8 +128,9 @@ impl PromptHub {
     async fn unless_stopped<T>(&self, f: impl std::future::Future<Output = T>) -> Option<T> {
         let Some(g) = &self.guard else { return Some(f.await) };
         let before = g.stops.load(Ordering::SeqCst);
+        let mine = crate::guard::CURRENT.try_with(|g| g.clone()).ok();
         let stopped = async {
-            while g.stops.load(Ordering::SeqCst) == before {
+            while g.stops.load(Ordering::SeqCst) == before && !mine.as_ref().is_some_and(|m| m.is_stopped()) {
                 tokio::time::sleep(Duration::from_millis(60)).await;
             }
         };
@@ -156,6 +194,7 @@ impl PromptHub {
 
     /// "Are you sure?" `false` on no, timeout or when nobody can be asked.
     pub async fn confirm(&self, summary: &str) -> bool {
+        let Some(_one) = self.unless_stopped(self.one.lock()).await else { return false };
         if let Some(Answer::Confirm(ok)) = self.via_ui("confirm", summary).await {
             return ok;
         }
@@ -167,6 +206,7 @@ impl PromptHub {
 
     /// Asks the person a question in the middle of a task. `None` when nobody answers.
     pub async fn ask(&self, question: &str) -> Option<String> {
+        let _one = self.unless_stopped(self.one.lock()).await?;
         if let Some(a) = self.via_ui("text", question).await {
             return match a {
                 Answer::Text(t) => t.map(|t| t.trim().to_string()).filter(|t| !t.is_empty()),
@@ -189,6 +229,7 @@ impl PromptHub {
 
     /// Asks for a password, PIN or code. `None` when refused or nobody can be asked.
     pub async fn secret(&self, label: &str) -> Option<Secret> {
+        let _one = self.unless_stopped(self.one.lock()).await?;
         if let Some(Answer::Secret(s)) = self.via_ui("secret", label).await {
             return s.filter(|s| !s.is_empty()).map(Secret);
         }
