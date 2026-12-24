@@ -79,10 +79,11 @@ pub async fn run_forever(engine: Arc<Engine>) {
                 if !matches!(state.as_str(), "running" | "queued") =>
             {
                 let rec = engine.task(&task_id);
-                // The parts of a split job report through the job itself; what you just watched needs no alert.
+                // The parts of a split job report through the job itself, a question was sent
+                // already, and what you just watched needs no alert.
                 let part = rec.as_ref().is_some_and(|r| r.parent.is_some());
                 let ms = rec.and_then(|r| Some(r.ended_ms?.saturating_sub(r.started_ms))).unwrap_or(u64::MAX);
-                if part || state == "stopped" || ms < cfg.phone_after_s * 1000 && state != "needsinput" {
+                if part || matches!(state.as_str(), "stopped" | "needsinput") || ms < cfg.phone_after_s * 1000 {
                     continue;
                 }
                 let title = if state == "done" { "Done" } else { "Not finished" };
@@ -154,7 +155,7 @@ async fn answers(engine: Arc<Engine>) {
         let (server, topic) = split(&address).unwrap();
         let url = format!("{server}/{topic}-reply/json");
         if let Ok(r) = http().get(&url).send().await.and_then(|r| r.error_for_status()) {
-            engine.prompts.ui_connected();
+            engine.prompts.phone_listens(true);
             let mut body = r.bytes_stream();
             let mut buf = Vec::new();
             loop {
@@ -184,7 +185,7 @@ async fn answers(engine: Arc<Engine>) {
                     break;
                 }
             }
-            engine.prompts.ui_disconnected();
+            engine.prompts.phone_listens(false);
         }
         tokio::time::sleep(Duration::from_secs(5)).await;
     }

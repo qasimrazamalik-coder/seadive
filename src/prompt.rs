@@ -95,11 +95,16 @@ pub enum Answer {
     Text(Option<String>),
 }
 
+/// An open question: its kind, its text and who waits for the answer.
+type Open = (&'static str, String, oneshot::Sender<Answer>);
+
 pub struct PromptHub {
     pub fallback: Confirmer,
     pub events: broadcast::Sender<UiEvent>,
-    pending: Mutex<HashMap<String, (&'static str, oneshot::Sender<Answer>)>>,
+    pending: Mutex<HashMap<String, Open>>,
     ui_clients: AtomicUsize,
+    /// Listening for answers from the phone, which may not answer everything.
+    phone: AtomicUsize,
     /// A stop closes the open question, as if it was answered with no.
     guard: Option<Arc<Guard>>,
     /// Tasks run side by side, but you get one question at a time.
@@ -121,6 +126,7 @@ impl PromptHub {
             events,
             pending: Mutex::new(HashMap::new()),
             ui_clients: AtomicUsize::new(0),
+            phone: AtomicUsize::new(0),
             guard: None,
             one: Default::default(),
         }
@@ -158,6 +164,14 @@ impl PromptHub {
     pub fn ui_disconnected(&self) {
         self.ui_clients.fetch_sub(1, Ordering::SeqCst);
     }
+    pub fn phone_listens(&self, on: bool) {
+        self.phone.store(on as usize, Ordering::SeqCst);
+    }
+    /// The open questions as events, for an app that opens in the middle of one.
+    pub fn open_events(&self) -> Vec<UiEvent> {
+        let p = self.pending.lock().unwrap();
+        p.iter().map(|(id, q)| UiEvent::Prompt { id: id.clone(), kind: q.0, text: q.1.clone() }).collect()
+    }
     /// How many apps and listeners can answer.
     pub fn ui_count(&self) -> usize {
         self.ui_clients.load(Ordering::SeqCst)
@@ -175,7 +189,7 @@ impl PromptHub {
     pub fn answer(&self, id: &str, a: Answer) -> bool {
         let tx = self.pending.lock().unwrap().remove(id);
         match tx {
-            Some((_, tx)) => {
+            Some((_, _, tx)) => {
                 self.emit(UiEvent::PromptClosed { id: id.to_string() });
                 tx.send(a).is_ok()
             }
@@ -184,14 +198,15 @@ impl PromptHub {
     }
 
     async fn via_ui(&self, kind: &'static str, text: &str) -> Option<Answer> {
-        if !self.has_ui() {
+        let phone = self.phone.load(Ordering::SeqCst) > 0 && matches!(kind, "confirm" | "text");
+        if !self.has_ui() && !phone {
             // A window on the computer asks; the phone alert should still say so.
             self.emit(UiEvent::Prompt { id: String::new(), kind, text: text.to_string() });
             return None;
         }
         let id = uuid::Uuid::new_v4().simple().to_string()[..10].to_string();
         let (tx, rx) = oneshot::channel();
-        self.pending.lock().unwrap().insert(id.clone(), (kind, tx));
+        self.pending.lock().unwrap().insert(id.clone(), (kind, text.to_string(), tx));
         self.emit(UiEvent::Prompt { id: id.clone(), kind, text: text.to_string() });
         let r = self.unless_stopped(tokio::time::timeout(Duration::from_secs(180), rx)).await;
         self.pending.lock().unwrap().remove(&id);

@@ -131,6 +131,9 @@ fn keep(task: &str, path: &Path) -> Result<Option<PathBuf>> {
     }
     let d = dir().join(safe(task)).join("files");
     private(&d)?;
+    if size(&dir().join(safe(task))) + n > MAX_ALL {
+        return Ok(None); // it could never fit, so nothing else has to go
+    }
     // Room for this copy: the oldest tasks go first, never this one.
     for (_, t) in tasks().into_iter().rev().filter(|t| t.1 != safe(task)) {
         if size(&dir()) + n <= MAX_ALL {
@@ -178,6 +181,13 @@ pub fn before_delete(task: &str, path: &Path) -> Change {
     }
 }
 
+/// The action did not happen: its copy is not needed.
+pub fn forget(c: Change) {
+    if let Change::Write { backup: Some(b), .. } | Change::Delete { backup: b, .. } = c {
+        let _ = if b.is_dir() { std::fs::remove_dir_all(&b) } else { std::fs::remove_file(&b) };
+    }
+}
+
 pub fn did(task: &str, mut c: Change) {
     let _one = LOCK.lock().unwrap();
     if let Change::Write { path, wrote, .. } = &mut c {
@@ -201,7 +211,8 @@ fn tasks() -> Vec<(std::time::SystemTime, String)> {
         .flatten()
         .flatten()
         .filter_map(|e| {
-            let m = std::fs::metadata(e.path().join("changes.json")).ok()?;
+            // Copies of a task that never got to its list count too, so they go one day.
+            let m = std::fs::metadata(e.path().join("changes.json")).or_else(|_| e.metadata()).ok()?;
             Some((m.modified().ok()?, e.file_name().to_string_lossy().into_owned()))
         })
         .collect();
@@ -234,7 +245,17 @@ pub fn undo(task: &str) -> Result<String> {
         bail!("there is nothing to undo");
     }
     let (mut done, mut left, mut again) = (Vec::new(), Vec::new(), Vec::new());
+    let place = |c: &Change| match c {
+        Change::Write { path, .. } | Change::Mkdir { path } | Change::Delete { path, .. } => Some(path.clone()),
+        Change::Move { from, .. } => Some(from.clone()),
+        Change::Lost { .. } => None,
+    };
     for c in list.iter().rev() {
+        // An older change to a file that is stuck waits with it: its copy may be the original.
+        if again.iter().any(|a| place(a).is_some() && place(a) == place(c)) {
+            again.push(c.clone());
+            continue;
+        }
         match put_back(c) {
             Ok(Ok(s)) => done.push(s),
             Ok(Err(why)) => left.push(why),

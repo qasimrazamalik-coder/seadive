@@ -42,14 +42,19 @@ Function Open
 FunctionEnd
 
 ; An older SeaDive is updated where it is, also when install.ps1 put it there.
+Var Old
 Function .onInit
   ReadRegStr $0 HKCU "Software\SeaDive" "Folder"
+  StrCpy $Old $0
   ${If} $0 == ""
     ReadRegStr $0 HKCU "Environment" "SEADIVE_HOME"
     ${If} $0 != ""
       ${GetParent} $0 $1
       ${If} ${FileExists} "$1\bin\seadive.exe"
-        StrCpy $INSTDIR $1
+        StrCpy $Old "$1"
+        ${If} $INSTDIR == "$LOCALAPPDATA\SeaDive"
+          StrCpy $INSTDIR $1
+        ${EndIf}
       ${EndIf}
     ${EndIf}
   ${EndIf}
@@ -59,7 +64,8 @@ FunctionEnd
 ; The folder goes in through the environment: a name like O'Brien would end the quote.
 !macro PATH_EDIT CODE
   System::Call 'kernel32::SetEnvironmentVariable(t "SD_BIN", t "$INSTDIR\bin")'
-  nsExec::Exec `powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$$b=$$env:SD_BIN; $$p=@([Environment]::GetEnvironmentVariable('Path','User') -split ';' | Where-Object { $$_ -and $$_ -ne $$b }); ${CODE}; [Environment]::SetEnvironmentVariable('Path', ($$p -join ';'), 'User')"`
+  System::Call 'kernel32::SetEnvironmentVariable(t "SD_OLD", t "$Old\bin")'
+  nsExec::Exec `powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$$b=$$env:SD_BIN; $$p=@([Environment]::GetEnvironmentVariable('Path','User') -split ';' | Where-Object { $$_ -and $$_ -ne $$b -and $$_ -ne $$env:SD_OLD }); ${CODE}; [Environment]::SetEnvironmentVariable('Path', ($$p -join ';'), 'User')"`
   Pop $0
 !macroend
 

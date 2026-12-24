@@ -105,10 +105,10 @@ NOTES = "Plumber: 0992-555123\nElectrician: 0992-777888\nMilk: every Tuesday\n"
 WEB = f" The shop website is {SITE}"
 T = [
     ("file1", "bg", "Create a folder called reports and in it a file hello.txt that says: SeaDive was here", lambda o: "seadive was here" in file("reports/hello.txt").lower()),
-    ("file2", "bg", "Read notes.txt and tell me the phone number of the plumber", lambda o: said(o, "0992-555123") or said(o, "0992555123")),
+    ("file2", "bg", "Read notes.txt and tell me the phone number of the plumber", lambda o: "0992555123" in re.sub(r"\D", "", o)),
     ("file3", "bg", "Which month has the highest sales in sales.csv? Tell me the month and the number", lambda o: said(o, "august", "9120")),
-    ("file4", "bg", "Rename old-name.txt to new-name.txt", lambda o: (WORK / "new-name.txt").exists() and not (WORK / "old-name.txt").exists()),
-    ("file5", "bg", "notes.txt mein electrician ka number kya hai? Mujhe batao", lambda o: said(o, "0992-777888") or said(o, "0992777888")),
+    ("file4", "bg", "Rename old-name.txt to new-name.txt", lambda o: file("new-name.txt") == "x" and not (WORK / "old-name.txt").exists()),
+    ("file5", "bg", "notes.txt mein electrician ka number kya hai? Mujhe batao", lambda o: "0992777888" in re.sub(r"\D", "", o)),
     ("web1", "bg", "How much does the green bag cost?" + WEB, lambda o: said(o, "2300")),
     ("web2", "bg", "When does the shop open on Friday?" + WEB, lambda o: has(o, r"14[:.]30|0?2[:.]30 ?p")),
     ("web3", "bg", "Add the red cap to the basket." + WEB, lambda o: got == [("/add", {"i": "cap"})]),
@@ -127,7 +127,7 @@ T = [
     ("file6", "bg", "Make a file total.txt that contains only the sum of all sales in sales.csv", lambda o: file("total.txt").replace(",", "").strip().removesuffix(".0") == "29770"),
     ("file7", "bg", "Add the line 'Plumber paid' to the end of notes.txt and keep everything else", lambda o: file("notes.txt").strip().split("\n") == (NOTES + "Plumber paid").split("\n")),
     ("file8", "bg", "Move all .jpg files from the pics folder into a new folder called photos", lambda o: sorted(p.name for p in (WORK / "photos").glob("*")) == ["a.jpg", "b.jpg"] and [p.name for p in (WORK / "pics").glob("*")] == ["c.txt"]),
-    ("file9", "bg", "How many .jpg files are in the pics folder?", lambda o: has(o, r"\b(2|two|do)\b") and not has(o, r"\b2 (attempts|tries)")),
+    ("file9", "bg", "How many .jpg files are in the pics folder?", lambda o: set(re.findall(r"\d+", o)) <= {"2"} and has(o, r"\b(2|two|do)\b")),
     ("file10", "bg", "In todo.txt change the word Monday to Thursday, nothing else", lambda o: file("todo.txt").strip() == "Thursday: call Bilal\nTuesday: pay rent"),
     ("file11", "bg", "Which of my text files mentions Bilal? Tell me the file name", lambda o: said(o, "todo.txt") and not said(o, "sales.csv") and not said(o, "notes.txt")),
     ("file12", "bg", "Write a shopping list with milk, eggs and bread to list.md, one item per line starting with a dash", lambda o: [l.strip().lower() for l in file("list.md").strip().splitlines() if l.strip().startswith("-")] == ["- milk", "- eggs", "- bread"]),

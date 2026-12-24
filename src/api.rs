@@ -144,6 +144,8 @@ async fn events(State(s): State<AppState>, h: HeaderMap, Query(q): Query<TokenQu
     hub.ui_connected();
     let seat = UiSeat(hub.clone());
     let rx = hub.events.subscribe();
+    let first: Vec<_> = hub.open_events().iter().filter_map(|e| serde_json::to_string(e).ok()).collect();
+    let first = futures_util::stream::iter(first.into_iter().map(|d| Ok(SseEvent::default().data(d))));
     let stream = futures_util::stream::unfold((rx, seat), |(mut rx, seat)| async move {
         loop {
             match rx.recv().await {
@@ -156,7 +158,7 @@ async fn events(State(s): State<AppState>, h: HeaderMap, Query(q): Query<TokenQu
             }
         }
     });
-    Sse::new(stream).keep_alive(KeepAlive::default()).into_response()
+    Sse::new(futures_util::StreamExt::chain(first, stream)).keep_alive(KeepAlive::default()).into_response()
 }
 
 #[derive(Deserialize, Default)]

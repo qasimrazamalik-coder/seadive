@@ -703,7 +703,10 @@ impl Engine {
             };
             let summary = format!("{line}{reason}");
             let _pause = self.guard.suspend();
-            let ok = self.prompts.confirm(&summary).await;
+            let ok = match risk {
+                Risk::Critical(_) => self.prompts.confirm_here(&summary).await,
+                _ => self.prompts.confirm(&summary).await,
+            };
             if !ok {
                 return out(Status::Denied, "the user did not allow this action".into(), risk);
             }
@@ -1063,8 +1066,12 @@ impl Engine {
                 _ => Err(anyhow!("not a tool command")),
             };
         let mut res = res.map(crate::privacy::hide_token);
-        if res.is_ok() {
-            keep.into_iter().for_each(|k| crate::undo::did(&task, k));
+        for k in keep {
+            if res.is_ok() {
+                crate::undo::did(&task, k);
+            } else {
+                crate::undo::forget(k);
+            }
         }
         // Pop-ups of the page were answered on the way; the model should know.
         if let Some(b) = self.browser.try_lock().ok().as_mut().and_then(|g| g.as_mut()) {

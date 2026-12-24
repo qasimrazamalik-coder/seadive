@@ -749,7 +749,7 @@ const Sea = (() => {
       setTimeout(() => { try { r.stop(); } catch {} }, ms);
     });
   };
-  const YES = /\b(yes|yeah|yep|sure|ok(ay)?|allow|do it|go ahead|confirm|haan?|haa|ji|jee|theek|thik|kar ?do|kardo)\b/i;
+  const YES = /\b(yes|yeah|yep|sure|ok(ay)?|allow|do it|go ahead|haan?|haa|ji|jee|theek|thik|kar ?do|kardo)\b/i;
   const NO = /\b(no|nope|cancel|stop|deny|don'?t|nahi?n?|nai|mat|ruk|ruko)\b/i;
 
   // ---------- voice in ----------
@@ -1005,7 +1005,8 @@ const Sea = (() => {
           toast('Heard "' + heard + '": say yes or no');
         }
       })();
-    } else {
+    } else if (Live.on) { Live.asked = ''; Live.queue(secret ? 'I need your ' + p.text + '. Type it in the box.' : open ? p.text : 'Are you sure? ' + p.text + '. Say yes or no.', null, p.id); }
+    else {
       say(secret ? 'I need your ' + p.text : open ? p.text : 'Please confirm: ' + p.text);
     }
   }
@@ -1385,16 +1386,19 @@ const Sea = (() => {
       const watch = setInterval(() => { if (this.level() > .09) loud += 60; else loud = Math.max(0, loud - 30); if (loud > 240 && !over) { over = true; hush(); } }, 60);
       await say(text, true, tone); clearInterval(watch);
     },
-    queue(text, tone) { if (this.on) this.waiting.push([text, tone]); },
+    asked: '', // the question that has been said out loud
+    queue(text, tone, ask) { if (this.on) this.waiting.push([text, tone, ask]); },
     finished(task, state, summary) { if (this.on && state !== 'stopped' && summary) this.waiting.push([state === 'done' ? summary : 'That did not work: ' + summary, state === 'done' ? null : 'apologetic']); },
     async loop(run) {
       const on = () => this.on && run === this.run;
       while (on()) {
-        while (on() && this.waiting.length) { const [t, tone] = this.waiting.shift(); await this.speak(t, tone); }
+        while (on() && this.waiting.length) { const [t, tone, ask] = this.waiting.shift(); await this.speak(t, tone); if (ask) this.asked = ask; }
         const said = await this.hear(run); if (!on()) break; if (!said) { Sea.think(false); continue; }
         if (promptId) { // a question of a running task is open: this is the answer to it
           $('live-you').textContent = 'You: ' + said;
-          if (promptKind === 'text') { $('prompt-secret').value = said; answer(true); } else if (promptKind === 'secret') this.show('Type it in the box'); else if (NO.test(said)) answer(false); else if (YES.test(said)) answer(true); else this.show('Say yes or no');
+          const short = said.trim().split(/\s+/).length <= 3;
+          if (this.asked !== promptId) continue; // said before the question was out
+          if (promptKind === 'text') { $('prompt-secret').value = said; answer(true); } else if (promptKind === 'secret') this.show('Type it in the box'); else if (short && NO.test(said)) answer(false); else if (short && YES.test(said)) answer(true); else this.queue('Please say only yes or no.');
           continue;
         }
         $('live-you').textContent = 'You: ' + said; this.show('Thinking'); Sea.think(true);

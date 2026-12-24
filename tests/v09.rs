@@ -41,7 +41,7 @@ fn engine(cfg: Config) -> Arc<Engine> {
     home();
     let desk = DeskHandle::spawn(|| Ok(Box::new(Fake::default()) as Box<dyn Desktop>)).unwrap();
     let vault_path = Some(std::env::temp_dir().join("seadive-no-vault-here.sdv"));
-    let cfg = Config { settle_timeout_ms: 200, verify: false, vault_path, autonomy: Autonomy::Full, ..cfg };
+    let cfg = Config { settle_timeout_ms: 200, vault_path, autonomy: Autonomy::Full, ..cfg };
     Engine::new(cfg, desk, Confirmer::Deny, Log::none())
 }
 
@@ -383,6 +383,23 @@ async fn a_field_that_takes_no_text_says_so_and_changes_nothing() {
 }
 
 #[tokio::test]
+async fn stop_works_while_the_ai_checks_itself() {
+    let (p, _) =
+        model(|q| if q.contains("STEP 1") { "click 300 148 \"Search\"".into() } else { "done \"x\"".into() }).await;
+    let slow = Router::new()
+        .route("/v1/chat/completions", post(|| async { tokio::time::sleep(Duration::from_secs(30)).await }));
+    let judge = Provider::parse(&format!("compat:j@{}/v1", serve(slow).await), 40).unwrap();
+    let e = engine(Config { verify: true, ..Default::default() });
+    let d = seadive::decider::Decider { provider: judge };
+    let id = seadive::mcp::spawn_task(e.clone(), vec![p], Some(d), "x".into(), RunOpts::default());
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let t = std::time::Instant::now();
+    assert!(e.stop_task(&id));
+    assert_eq!(finished(&e, &id).await.state, "stopped");
+    assert!(t.elapsed() < Duration::from_secs(3));
+}
+
+#[tokio::test]
 async fn stop_works_while_the_ai_thinks() {
     let slow = Router::new()
         .route("/v1/chat/completions", post(|| async { tokio::time::sleep(Duration::from_secs(30)).await }));
@@ -458,6 +475,43 @@ async fn undo_and_links_and_failures() {
     assert_eq!(std::fs::read_to_string(dir.join("locked/a.txt")).unwrap(), "old");
 }
 
+#[tokio::test]
+async fn a_dead_link_is_not_the_end_of_a_task() {
+    if seadive::browser::find_browser().is_none() {
+        return;
+    }
+    let _one = HIDDEN.lock().await;
+    let url = serve(Router::new().route("/", get(|| async { axum::response::Html("<p>alive</p>") }))).await;
+    let e = engine(Config { browser_port: 9791, ..Config::default() });
+    let p = mock(&["browser_open \"http://127.0.0.1:1/\"", &format!("browser_open \"{url}\""), "done \"ok\""]);
+    let id = seadive::mcp::spawn_task(
+        e.clone(),
+        vec![p],
+        None,
+        "x".into(),
+        RunOpts { alongside: true, ..Default::default() },
+    );
+    let r = finished(&e, &id).await;
+    let log = r.log.join("\n");
+    assert!(r.state == "done" && log.contains("did not open") && log.contains("opened http"), "{log}");
+}
+
+#[tokio::test]
+async fn a_stuck_file_keeps_its_first_version() {
+    let dir = home().join("stuck-work");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("a.txt"), "original").unwrap();
+    let e = engine(Config { workdir: Some(dir.clone()), ..Default::default() });
+    let p = mock(&["write_file \"a.txt\" \"one\"", "write_file \"a.txt\" \"two\"", "done \"ok\""]);
+    run(&e, &[p], "x", "stuck-1", RunOpts::default()).await;
+    let block = dir.join(".a.txt.seadive-undo");
+    std::fs::create_dir_all(block.join("x")).unwrap();
+    seadive::undo::undo("stuck-1").unwrap();
+    let _ = std::fs::remove_dir_all(&block);
+    let said = seadive::undo::undo("stuck-1").unwrap();
+    assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "original", "{said}");
+}
+
 /// A stand-in for ntfy: keeps what was sent and hands out answers.
 #[tokio::test]
 async fn the_phone_hears_and_answers() {
@@ -500,12 +554,7 @@ async fn the_phone_hears_and_answers() {
     };
     let e = engine(cfg);
     tokio::spawn(seadive::notify::run_forever(e.clone()));
-    for _ in 0..100 {
-        if e.prompts.has_ui() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    tokio::time::sleep(Duration::from_millis(700)).await;
     let wait = async |n: usize| {
         for _ in 0..100 {
             if sent.lock().unwrap().len() >= n {
@@ -525,10 +574,23 @@ async fn the_phone_hears_and_answers() {
     assert!(!t.is_finished());
     queue.lock().unwrap().push_back(m["actions"][0]["body"].as_str().unwrap().into());
     assert!(tokio::time::timeout(Duration::from_secs(5), t).await.unwrap().unwrap());
+    // A payment is announced, but only the computer can say yes to it.
+    e.prompts.ui_connected();
+    let hub = e.prompts.clone();
+    let t = tokio::spawn(async move { hub.confirm_here("pay 5000").await });
+    let m = wait(2).await;
+    assert!(m["actions"].is_null(), "{m}");
+    let (id, _) = e.prompts.open_questions()[0].clone();
+    assert_eq!(e.prompts.open_events().len(), 1);
+    queue.lock().unwrap().push_back(format!("{id} yes"));
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert!(!t.is_finished());
+    e.prompts.answer(&id, seadive::prompt::Answer::Confirm(false));
+    assert!(!t.await.unwrap());
     // A password is announced but can never be answered from there.
     let hub = e.prompts.clone();
     let t = tokio::spawn(async move { hub.secret("PIN for the bank").await.is_some() });
-    let m = wait(2).await;
+    let m = wait(3).await;
     assert!(m["actions"].is_null() && !m.to_string().contains("bank"), "{m}");
     let id = e.prompts.open_questions()[0].0.clone();
     queue.lock().unwrap().push_back(format!("{id} 1234"));
@@ -544,7 +606,7 @@ async fn the_phone_hears_and_answers() {
         RunOpts::default(),
     );
     finished(&e, &id).await;
-    assert!(wait(3).await["message"].as_str().unwrap().contains("all sorted"));
+    assert!(wait(4).await["message"].as_str().unwrap().contains("all sorted"));
 }
 
 #[tokio::test]

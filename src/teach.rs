@@ -94,7 +94,7 @@ impl Notes {
         }
         if let Some(name) = secret.filter(|_| named.is_empty()) {
             // Only that something was typed, not what or how much.
-            self.typed.clear();
+            self.flush();
             if !matches!(self.steps.last(), Some(Step::Secret { .. })) {
                 self.steps.push(Step::Secret { name: if name.is_empty() { "password".into() } else { name.into() } });
             }
@@ -160,7 +160,9 @@ struct Look {
     window: String,
     /// `None` when this system does not tell.
     secret_focus: Option<bool>,
+    /// When this look began, and when it had the answer about the focus.
     begun: Option<Instant>,
+    knew: Option<Instant>,
 }
 
 #[derive(Default)]
@@ -230,8 +232,9 @@ impl Teacher {
                     .run(move |d| {
                         let window = d.window_title().unwrap_or_default();
                         let secret_focus = d.focus_is_password();
+                        let knew = Some(Instant::now());
                         let elements = if ours(&window) { Vec::new() } else { d.elements(300).unwrap_or_default() };
-                        Ok(Look { elements, window, secret_focus, begun: Some(begun) })
+                        Ok(Look { elements, window, secret_focus, begun: Some(begun), knew })
                     })
                     .await;
                 if let Ok(l) = l {
@@ -257,6 +260,9 @@ impl Teacher {
             // The field the typing goes to, for systems that do not name the focus.
             let mut last: Option<Element> = None;
             let mut waiting: VecDeque<Seen> = VecDeque::new();
+            // When the focus last went somewhere: only a look between two such moments
+            // can say which field a key went to.
+            let mut moved = Instant::now();
             // Which number the right button has differs between systems.
             let right_button = if cfg!(target_os = "linux") { 3 } else { 2 };
             while live() {
@@ -275,6 +281,8 @@ impl Teacher {
                     let (x, y) = ((mx - origin.0) as f32 / w, (my - origin.1) as f32 / h);
                     let s = Spot { element, window: l.window.clone(), x, y };
                     waiting.push_back(Seen::Click(s, right, crate::now_ms()));
+                    moved = Instant::now();
+                    leave(&mut waiting, moved);
                 }
                 if !ours(&l.window) {
                     let held = |k: &[Keycode]| k.iter().any(|k| now_keys.contains(k));
@@ -291,32 +299,31 @@ impl Teacher {
                     }
                     for k in now_keys.iter().filter(|k| !keys.contains(k)) {
                         let name = format!("{k:?}");
-                        let before = secret_field(&l, last.as_ref());
-                        if name == "Tab" {
-                            last = None; // the focus went on, nobody says where
-                        }
                         let (mods, field) = (mods.clone(), last.clone());
-                        waiting.push_back(Seen::Key { name, shift, mods, at: Instant::now(), before, field });
+                        let key = Key { shift, mods, since: moved, until: None, field };
+                        let goes_on = matches!(name.as_str(), "Tab" | "Enter" | "NumpadEnter");
+                        waiting.push_back(Seen::Key(name, key));
+                        if goes_on {
+                            last = None; // the focus may go on, nobody says where
+                            moved = Instant::now();
+                            leave(&mut waiting, moved);
+                        }
                     }
                 }
-                // A key is written down only after a look that began later has said what
-                // kind of field it went to. Password if it was one before or after.
-                while let Some(e) = waiting.front() {
-                    let known = match e {
-                        Seen::Click(..) => true,
-                        Seen::Key { at, .. } => l.begun.is_some_and(|b| b > *at),
-                    };
-                    if !known {
-                        break;
-                    }
+                // A key is written down only when a look has said what kind of field it went to.
+                while let Some(e) = waiting.pop_front() {
                     let mut notes = t.notes.lock().unwrap();
-                    match waiting.pop_front() {
-                        Some(Seen::Click(s, right, ms)) => notes.click(s, right, ms),
-                        Some(Seen::Key { name, shift, mods, before, field, .. }) => {
-                            let secret = before.or_else(|| secret_field(&l, field.as_ref()));
-                            notes.key(&name, shift, &mods, secret.as_deref());
-                        }
-                        None => {}
+                    match e {
+                        Seen::Click(s, right, ms) => notes.click(s, right, ms),
+                        Seen::Key(name, k) => match k.verdict(&l, char_of(&name, false).is_some()) {
+                            Verdict::Text => notes.key(&name, k.shift, &k.mods, None),
+                            Verdict::Secret(f) => notes.key(&name, k.shift, &k.mods, Some(&f)),
+                            Verdict::Never => {} // typed and gone too fast to tell: better left out
+                            Verdict::Later => {
+                                waiting.push_front(Seen::Key(name, k));
+                                break;
+                            }
+                        },
                     }
                 }
                 keys = now_keys;
@@ -330,14 +337,51 @@ impl Teacher {
 /// Something the person did, until it is clear whether it may be written down.
 enum Seen {
     Click(Spot, bool, u64),
-    Key {
-        name: String,
-        shift: bool,
-        mods: Vec<&'static str>,
-        at: Instant,
-        before: Option<String>,
-        field: Option<Element>,
-    },
+    Key(String, Key),
+}
+
+struct Key {
+    shift: bool,
+    mods: Vec<&'static str>,
+    /// Between these moments the focus stayed in one field.
+    since: Instant,
+    until: Option<Instant>,
+    field: Option<Element>,
+}
+
+enum Verdict {
+    Text,
+    Secret(String),
+    Later,
+    Never,
+}
+
+impl Key {
+    fn verdict(&self, l: &Look, letter: bool) -> Verdict {
+        // Enter, Tab and shortcuts say nothing about a password.
+        if !letter && self.mods.is_empty() || !self.mods.is_empty() {
+            return Verdict::Text;
+        }
+        match (l.begun, l.knew) {
+            (Some(b), Some(k)) if b > self.since && self.until.is_none_or(|u| k < u) => {
+                match secret_field(l, self.field.as_ref()) {
+                    Some(f) => Verdict::Secret(f),
+                    None => Verdict::Text,
+                }
+            }
+            (Some(b), _) if self.until.is_some_and(|u| b > u) => Verdict::Never,
+            _ => Verdict::Later,
+        }
+    }
+}
+
+/// The focus went on at this moment: keys before it belong to the field before.
+fn leave(waiting: &mut VecDeque<Seen>, now: Instant) {
+    for e in waiting.iter_mut() {
+        if let Seen::Key(_, k) = e {
+            k.until.get_or_insert(now);
+        }
+    }
 }
 
 /// The name of the password field that typing goes to now, `None` when it goes
@@ -397,14 +441,16 @@ async fn find(engine: &Arc<Engine>, s: &Step, tx: &UnboundedSender<Event>) -> Re
         let now = engine.desk.run(|d| Ok(d.window_title())).await.ok().flatten().unwrap_or_default();
         let good = |t: &str| !ours(t) && t.to_lowercase().contains(&want.to_lowercase());
         if !good(&now) {
-            // The whole title first: "Google Chrome" alone could be SeaDive's own page.
+            // By its full title from the list: "Google Chrome" alone could be SeaDive's own page.
+            let mut titles = engine.desk.run(|d| d.windows()).await.unwrap_or_default();
+            titles.retain(|t| good(t));
+            titles.sort_by_key(|t| t != window);
             let mut open = false;
-            for title in [window.as_str(), want] {
-                let c = Cmd::Window { action: WinAction::Focus, title: title.to_string() };
+            for title in titles.into_iter().take(3) {
+                let c = Cmd::Window { action: WinAction::Focus, title };
                 let o = engine.execute(&c, None, false).await;
                 let _ = tx.send(Event::Action { outcome: o.clone() });
                 let front = engine.desk.run(|d| Ok(d.window_title())).await.ok().flatten();
-                // The simulated screen has no titles.
                 if o.status == Status::Done && front.is_none_or(|t| good(&t)) {
                     open = true;
                     break;
@@ -499,6 +545,29 @@ mod tests {
         assert!(secret_field(&l(Some(false), &["password"]), None).is_none());
         // The look is a moment old and still says no: the clicked field decides.
         assert!(secret_field(&l(Some(false), &[]), Some(&e("password"))).is_some());
+    }
+
+    #[test]
+    fn a_fast_login_keeps_the_name_and_hides_the_password() {
+        let t0 = Instant::now();
+        let ms = |n: u64| t0 + Duration::from_millis(n);
+        let key = |since, until| Key { shift: false, mods: vec![], since: ms(since), until, field: None };
+        let look = |begun, knew, secret| Look {
+            secret_focus: Some(secret),
+            begun: Some(ms(begun)),
+            knew: Some(ms(knew)),
+            ..Default::default()
+        };
+        // The last letter of the name, Tab at 1000, then the password.
+        let (name, pass) = (key(0, Some(ms(1000))), key(1000, None));
+        assert!(matches!(name.verdict(&look(900, 910, false), true), Verdict::Text));
+        assert!(
+            matches!(name.verdict(&look(1050, 1060, true), true), Verdict::Never),
+            "never judged by the next field"
+        );
+        assert!(matches!(pass.verdict(&look(900, 910, false), true), Verdict::Later), "nor by the field before");
+        assert!(matches!(pass.verdict(&look(1050, 1060, true), true), Verdict::Secret(_)));
+        assert!(matches!(pass.verdict(&look(900, 1100, true), true), Verdict::Later));
     }
 
     #[test]

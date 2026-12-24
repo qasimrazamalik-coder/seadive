@@ -372,10 +372,15 @@ async fn run_inner(
             match r {
                 Ok((turn, ran)) => {
                     outage = None;
+                    let was_strong = strong_left > 0;
                     strong_left = strong_left.saturating_sub(1);
                     if ran == 0 && matches!(turn, Turn::Next) && helper.is_some() {
                         emit(tx, Event::Status { text: format!("{} wrote no commands; going on without it", p.id()) });
-                        (cheap, strong, strong_left) = (None, None, 0);
+                        if was_strong {
+                            (strong, strong_left) = (None, 0);
+                        } else {
+                            cheap = None;
+                        }
                     } else if ran == 0 && matches!(turn, Turn::Next) {
                         empty_turns += 1;
                         history.push("your last reply had no valid command; write commands from the list only".into());
@@ -685,7 +690,20 @@ async fn one_turn(
                     };
                     if let Some(d) = judge.filter(|_| *st.verify_refusals < 2) {
                         if let Ok(f) = engine.observe(ObserveOpts { elements: false, marks: false }).await {
-                            if let Ok(j) = d.yes_no(&prompts::done_check(task, summary), Some(&f.jpeg)).await {
+                            let ask = prompts::done_check(task, summary);
+                            let halt = async {
+                                while !matches!(engine.guard.check(), Some(Interrupt::Stop)) {
+                                    tokio::time::sleep(Duration::from_millis(100)).await;
+                                }
+                            };
+                            let judged = tokio::select! {
+                                j = d.yes_no(&ask, Some(&f.jpeg)) => j,
+                                _ = halt => {
+                                    end = Some(finish(State::Stopped, "stopped by you".into(), st.answers));
+                                    break 'turn;
+                                }
+                            };
+                            if let Ok(j) = judged {
                                 emit(
                                     tx,
                                     Event::Status {

@@ -253,7 +253,7 @@ struct Asked {
 fn spoken_answer(q: &Asked, heard: &str) -> Result<crate::prompt::Answer, &'static str> {
     use crate::prompt::Answer;
     match q.kind {
-        "confirm" => yes_or_no(heard).map(Answer::Confirm).ok_or("Say yes or no."),
+        "confirm" | "confirm_here" => yes_or_no(heard).map(Answer::Confirm).ok_or("Say yes or no."),
         "text" => Ok(Answer::Text(Some(heard.trim().to_string()))),
         _ => {
             let l = q.text.to_lowercase();
@@ -370,9 +370,9 @@ pub async fn run(engine: Arc<Engine>, file: Option<std::path::PathBuf>, on_text:
             biased;
             ev = events.recv() => {
                 match ev {
-                    Ok(UiEvent::Prompt { id, kind, text }) => {
+                    Ok(UiEvent::Prompt { id, kind, text }) if !id.is_empty() => {
                         let line = match kind {
-                            "confirm" => format!("Are you sure? {text}. Say yes or no."),
+                            "confirm" | "confirm_here" => format!("Are you sure? {text}. Say yes or no."),
                             "text" => text.clone(),
                             _ => format!("I need {text}."),
                         };

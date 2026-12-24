@@ -384,6 +384,9 @@ impl Browser {
         let r = self.call("Page.navigate", json!({"url": url})).await?;
         // A download also ends as "aborted", and that one worked.
         if let Some(e) = r["errorText"].as_str().filter(|e| !e.is_empty() && !e.contains("ABORTED")) {
+            // The browser's own error page has to be there before anything else is asked.
+            let e = e.to_string();
+            self.wait_loaded().await;
             bail!("{url} did not open: {e}");
         }
         self.wait_loaded().await;
@@ -707,18 +710,21 @@ impl Browser {
                 );
             }
         }
-        self.eval(&page_js("window.__sd_was = deepActive();")).await.ok();
+        self.eval(&page_js("window.__sd_was = deepActive(); window.__sd_had = new Set(all('input,textarea,[contenteditable]').filter(vis));")).await.ok();
         self.mouse_click(at.x, at.y).await?;
         // Dates, times, colors and sliders take no typed text: they get their value set.
         let js = page_js_for(
             text,
-            r#"const e = deepActive(), at = window.__sd_at, was = window.__sd_was; delete window.__sd_was;
+            r#"const e = deepActive(), at = window.__sd_at, was = window.__sd_was, had = window.__sd_had, pair = window.__sd_pair; delete window.__sd_was; delete window.__sd_had;
             if (!e) return 'ERR the click gave no field the focus';
             if (/^(IFRAME|FRAME|CANVAS|OBJECT|EMBED)$/.test(e.tagName)) return '';
             const text = e.tagName === 'TEXTAREA' || e.tagName === 'INPUT' && !/^(checkbox|radio|button|submit|reset|image|file)$/.test(e.type);
             if (!(text || e.isContentEditable)) return 'ERR it takes no text: it is locked, covered or not a field';
             if (e.readOnly || e.disabled) return 'ERR it is locked (read-only)';
-            if (at && e === was && e !== at && !at.contains(e) && !e.contains(at)) return 'ERR the click did not reach it, so the text would go into ' + (name(e).slice(0, 60) || 'another field');
+            const up = x => { for (let r = x.getRootNode(); r.host; r = r.host.getRootNode()) if (r.host === at || at.contains(r.host)) return true; return false; };
+            const mine = !at || e === at || at.contains(e) || e.contains(at) || up(e) || pair && pair[0] === at && pair[1] === e;
+            // Another field than the one meant: fine when the click opened it, as search boxes in lists do.
+            if (!mine && (e === was || had && had.has(e))) return 'ERR the click did not reach it, so the text would go into ' + (name(e).slice(0, 60) || 'another field');
             if (e.tagName === 'INPUT' && /^(date|time|datetime-local|month|week|color|range)$/.test(e.type)) {
               const old = e.value, set = v => Object.getOwnPropertyDescriptor(e.ownerDocument.defaultView.HTMLInputElement.prototype, 'value').set.call(e, v);
               set(T); const ok = T && (e.type === 'range' ? e.value === T : e.value.toLowerCase().startsWith(T.toLowerCase()));
@@ -726,7 +732,7 @@ impl Browser {
               e.dispatchEvent(new Event('input', { bubbles: true })); e.dispatchEvent(new Event('change', { bubbles: true }));
               const like = { date: '2026-03-31', time: '14:30', 'datetime-local': '2026-03-31T14:30', month: '2026-03', week: '2026-W13', color: '#ff0000' }[e.type];
               return ok ? 'SET' : 'ERR this ' + e.type + ' field ' + (like ? 'wants a value like ' + like : 'takes ' + (e.min || 0) + ' to ' + (e.max || 100)); }
-            window.__sd_field = e;
+            window.__sd_field = e; window.__sd_pair = [at, e];
             if (e.select) e.select(); else e.ownerDocument.execCommand('selectAll'); return '';"#,
         )?;
         let v = self.eval(&js).await?;
@@ -781,7 +787,15 @@ impl Browser {
 
     /// A picture of the page, for background mode.
     pub async fn screenshot(&mut self) -> Result<Vec<u8>> {
-        let r = self.call("Page.captureScreenshot", json!({"format": "jpeg", "quality": 85})).await?;
+        let how = json!({"format": "jpeg", "quality": 85});
+        let r = match self.call("Page.captureScreenshot", how.clone()).await {
+            Ok(r) => r,
+            // The page was just being changed for another.
+            Err(_) => {
+                tokio::time::sleep(Duration::from_millis(400)).await;
+                self.call("Page.captureScreenshot", how).await?
+            }
+        };
         let data = r["data"].as_str().ok_or_else(|| anyhow::anyhow!("the browser sent no picture"))?;
         use base64::Engine as _;
         Ok(base64::engine::general_purpose::STANDARD.decode(data)?)

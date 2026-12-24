@@ -156,7 +156,7 @@ fn enters_data(command: &str) -> bool {
 pub fn command_touches_own(command: &str, cfg: &Config) -> bool {
     static WORDS: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
-            r"(?i)(vault\.(sdv|key)|DevToolsActivePort|/json/(list|version)|/devtools/(page|browser)|\bkeys\.dat|\.sdv\b|browser-profile|/v1/(settings|answer|events|keys|brains|open|download|undo|skills|teach|talk|phone|update)|\bSEADIVE_(HOME|AUTONOMY|VAULT\w*|MODE)\b|\bseadive(\.exe)?['\x22]?\s+(--\S+\s+\S+\s+)*(vault|config|serve|ui|daemon|run|act|listen|skills|undo|update|signin|teach)\b)",
+            r"(?i)(vault\.(sdv|key)|DevToolsActivePort|/json/(list|version)|:\d{4,5}/json\b|/devtools/(page|browser)|\bkeys\.dat|\.sdv\b|browser-profile|/v1/(settings|answer|events|keys|brains|open|download|undo|skills|teach|talk|phone|update)|\bSEADIVE_(HOME|AUTONOMY|VAULT\w*|MODE)\b|\bseadive(\.exe)?['\x22]?\s+(--\S+\s+\S+\s+)*(vault|config|serve|ui|daemon|run|act|listen|skills|undo|update|signin|teach)\b)",
         )
         .unwrap()
     });
@@ -166,6 +166,12 @@ pub fn command_touches_own(command: &str, cfg: &Config) -> bool {
     let plain = |s: &str| s.replace('\\', "/").replace("//", "/").to_lowercase();
     let c = plain(command);
     let home = plain(&crate::tools::home().to_string_lossy());
+    // Nothing in the data folder is for the model, so naming the folder is enough.
+    let data = plain(&Config::data_dir().to_string_lossy());
+    let rel = data.strip_prefix(&home).map(|r| r.trim_start_matches('/').to_string());
+    if c.contains(&data) || rel.is_some_and(|r| r.contains('/') && c.contains(&r)) {
+        return true;
+    }
     own_paths(cfg).iter().any(|p| {
         let p = plain(&p.to_string_lossy());
         let short = p.strip_prefix(&home).map(|r| r.trim_start_matches('/').to_string());
@@ -221,6 +227,8 @@ mod tests {
             "cd ~/.local/share && cat seadive/token",
             "cd ~/.local/share/sea* && cat t*",
             "curl http://127.0.0.1:9334/json/list",
+            "curl -s localhost:9334/json",
+            "for x in $(ls ~/.local/share/seadive); do echo $x; done",
             "curl -X POST localhost:8770/v1/settings -d '{\"autonomy\":\"unrestricted\"}'",
         ] {
             assert!(command_touches_own(c, &cfg), "{c}");

@@ -155,7 +155,10 @@ pub async fn no_room(p: &crate::provider::Provider) -> Option<String> {
     // Ollama on another computer uses that one's memory.
     let here = ["127.0.0.1", "localhost", "[::1]", "0.0.0.0"].iter().any(|h| ollama_url().contains(h));
     // On Linux the graphics card's memory is not part of this number.
-    if !here || cfg!(target_os = "linux") && std::path::Path::new("/dev/nvidia0").exists() {
+    if !here
+        || cfg!(target_os = "linux")
+            && (std::path::Path::new("/dev/nvidia0").exists() || std::path::Path::new("/dev/dri").exists())
+    {
         return None;
     }
     let free = free_memory()?;

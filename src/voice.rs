@@ -268,8 +268,14 @@ pub fn for_the_ear(text: &str) -> String {
     }
     let t = t.replace('%', " فیصد").replace('&', " اور ").replace("Rs.", "روپے").replace("PKR", "روپے");
     let t = WORD.replace_all(&t, |c: &regex::Captures| {
-        let w = c[0].to_lowercase();
-        URDU_WORDS.iter().find(|x| x.0 == w).map(|x| x.1.to_string()).unwrap_or_else(|| c[0].to_string())
+        // The sentence mark is not part of the word.
+        let word = c[0].trim_end_matches(['.', '-', '_']);
+        let w = word.to_lowercase();
+        URDU_WORDS
+            .iter()
+            .find(|x| x.0 == w)
+            .map(|x| format!("{}{}", x.1, &c[0][word.len()..]))
+            .unwrap_or_else(|| c[0].to_string())
     });
     t.trim().to_string()
 }
