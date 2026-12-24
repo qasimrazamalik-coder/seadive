@@ -232,13 +232,12 @@ pub fn trash(path: &Path) -> Result<String> {
     if is_protected(path) {
         bail!("{} is protected and will not be deleted", path.display());
     }
-    // A link goes itself, not the file behind it.
-    let abs = match (path.is_symlink(), path.parent(), path.file_name()) {
-        (true, Some(d), Some(n)) => {
-            std::fs::canonicalize(if d.as_os_str().is_empty() { Path::new(".") } else { d })?.join(n)
-        }
-        _ => std::fs::canonicalize(path)?,
-    };
+    // A link goes itself, never the file behind it. It holds no data, so it needs no bin.
+    if path.is_symlink() {
+        std::fs::remove_file(path).or_else(|_| std::fs::remove_dir(path))?;
+        return Ok(format!("removed the link {}", path.display()));
+    }
+    let abs = std::fs::canonicalize(path)?;
     os_trash(&abs)?;
     if abs.exists() {
         bail!("{} is still there after moving it to the trash", abs.display());

@@ -161,8 +161,10 @@ async fn tasks_run_side_by_side_and_stop_one_by_one() {
         let o = RunOpts { alongside, ..Default::default() };
         seadive::mcp::spawn_task(e.clone(), vec![p], None, format!("task {}", script[0]), o)
     };
-    let screen = go(&["wait 100000", "done \"screen\""], false);
-    let long = go(&["wait 100000", "done \"long\""], true);
+    // One wait is ten seconds at most, and a slow machine needs longer to start a browser.
+    let forever = ["wait 10000"; 30];
+    let screen = go(&forever, false);
+    let long = go(&forever, true);
     let short = go(&["wait 300\nanswer \"found\"", "done \"short\""], true);
     let third = go(&["wait 100", "done \"third\""], true);
     assert_eq!(e.task(&third).unwrap().state, "queued", "two hidden browsers at most");
@@ -174,7 +176,7 @@ async fn tasks_run_side_by_side_and_stop_one_by_one() {
     wait_for(&e, &long, "stopped").await;
     assert_eq!(e.task(&screen).unwrap().state, "running", "the others carry on");
     // Stop everything still means everything.
-    let more = go(&["wait 100000"], true);
+    let more = go(&forever, true);
     tokio::time::sleep(Duration::from_millis(1500)).await;
     e.guard.request_stop();
     wait_for(&e, &screen, "stopped").await;

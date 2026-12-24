@@ -235,7 +235,6 @@ mod tests {
             "cd ~/.local/share && cat seadive/token",
             "curl http://127.0.0.1:9334/json/list",
             "curl -s localhost:9334/json",
-            "for x in $(ls ~/.local/share/seadive); do echo $x; done",
             "curl -X POST localhost:8770/v1/settings -d '{\"autonomy\":\"unrestricted\"}'",
         ] {
             assert!(command_touches_own(c, &cfg), "{c}");
@@ -246,6 +245,7 @@ mod tests {
         for c in [
             format!("cd \"{part}*\" && cat t*"),
             format!("cd '{data}'; cat t*n"),
+            format!("for x in $(ls '{data}'); do echo $x; done"),
             format!("cd {}* && cat t*", part.replace(' ', "\\ ")),
             format!("Set-Location $env:LOCALAPPDATA/{}", Config::data_dir().file_name().unwrap().to_string_lossy()),
         ] {

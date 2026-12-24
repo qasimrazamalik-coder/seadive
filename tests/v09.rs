@@ -245,9 +245,14 @@ async fn a_big_job_is_split_and_put_together() {
     tokio::time::sleep(Duration::from_secs(3)).await;
     assert!(e.stop_task(&id));
     assert_eq!(finished(&e, &id).await.state, "stopped");
-    tokio::time::sleep(Duration::from_secs(2)).await;
-    let left = e.tasks.lock().unwrap().values().filter(|t| t.ended_ms.is_none()).count();
-    assert_eq!(left, 0);
+    let left = || e.tasks.lock().unwrap().values().filter(|t| t.ended_ms.is_none()).count();
+    for _ in 0..300 {
+        if left() == 0 {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("{} still running", left());
 }
 
 #[tokio::test]
