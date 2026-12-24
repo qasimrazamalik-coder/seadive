@@ -9,7 +9,7 @@ description: "What SeaDive stores on your computer, what goes to a model provide
 
 ## What stays on your computer
 
-Settings, API keys you pasted in the app (encrypted for your Windows account, or readable only by you on macOS and Linux), the encrypted vault, memory, schedules, the audit log, recordings and SeaDive's browser profile. `seadive config` shows where. Delete the data folder to remove all of it.
+Copies of files that tasks changed (for **Undo**, the last 20 tasks), jobs you showed it, settings, API keys you pasted in the app (encrypted for your Windows account, or readable only by you on macOS and Linux), the encrypted vault, memory, schedules, the audit log, recordings and SeaDive's browser profile. `seadive config` shows where. Delete the data folder to remove all of it.
 
 ## What can leave your computer
 
@@ -22,8 +22,14 @@ Settings, API keys you pasted in the app (encrypted for your Windows account, or
 | You use the app's microphone | Your speech | Google or Groq when you saved their key; otherwise the browser's maker. Choose under Voice → Hearing |
 | You download a model or voice in the app | The download request | Ollama, GitHub or Hugging Face |
 | You turn on GitHub memory sync | Your SeaDive notes | Your own GitHub repository |
+| Once a day, and when you press *Look for a new version* | A question for the newest version number. Turn it off in Settings | GitHub |
+| You turn on **phone alerts** | Task names, results and questions, never passwords | ntfy.sh, or your own ntfy server. Anyone who knows your secret topic can read them |
 | You connect an MCP client | Screenshots and results it asks for | That client and its model |
 | A task uses websites | Whatever the task does there | Those websites |
+
+**Answers from your phone** are off until you turn them on. Then anyone who knows the topic could also say yes to "Are you sure?", so keep it secret. Passwords and codes can never be typed there.
+
+**Show it a job** records which buttons you press and what you type, on your computer only. Password fields are not recorded. Check the list of steps before you save it.
 
 With a local model, a local voice and local Whisper, no screenshot, text or speech leaves your computer.
 

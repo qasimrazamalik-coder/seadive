@@ -11,7 +11,7 @@ description: "The one-line commands the AI model writes in SeaDive, and the comm
 Screen   click X Y ["label"] | click #N | double_click | right_click | move | drag X1 Y1 X2 Y2
          type "text" [enter] | press ctrl+t | scroll down 5 | open "url, file or app" | wait 500
 Sign-in  type_secret "name" [enter] | type_otp "name" [enter] | type_otp "sms" | new_password "name" | save_totp "name" "key"
-Browser  browser_open "url" | browser_read | browser_click "[N]" | browser_type "[N]" "text" [enter] | browser_back
+Browser  browser_open "url" | browser_read [part] | browser_find "words" | browser_click "[N]" | browser_type "[N]" "text" [enter] | browser_back
          browser_select "[N]" "option" | browser_upload "[N]" "file" | browser_scroll down 2 | browser_press "Enter"
          browser_wait "text" | browser_tabs | browser_tab 2 | browser_tab new | browser_tab close
 Windows  windows | focus_window "title" | maximize_window | minimize_window | restore_window | close_window
@@ -34,6 +34,10 @@ Some requests need no model at all and run in a fraction of a millisecond. Examp
 | `seadive brains` | Which AIs can run SeaDive on this computer now |
 | `seadive with claude-code "…"` | Opens Claude Code (or `codex`) with SeaDive's tools, on your own plan |
 | `seadive voice list` / `voice get urdu` | Voices, and offline ones to download |
+| `seadive skills` | Ready-made jobs and the ones you showed it |
+| `seadive undo` | Puts back the files the last task changed |
+| `seadive signin mail.google.com` | Signs you in once for background tasks |
+| `seadive update` | Looks for a new version and installs it |
 | `seadive listen` | Waits for "Hey SeaDive" |
 | `seadive schedule` | Tasks on a timetable |
 | `seadive memory` | What SeaDive remembers |

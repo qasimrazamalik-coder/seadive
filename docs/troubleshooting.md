@@ -11,10 +11,13 @@ Run `seadive doctor` first. It checks capture, input, your model and voice, and 
 |---|---|
 | "seadive is not recognized" | Close the terminal and open a new one. |
 | Windows says it protected your PC | The program is not signed yet. Check it against `SHA256SUMS`, then choose **More info > Run anyway**. |
+| A background task is not signed in | **Settings → Sign in for background tasks**: type the site, press the button, sign in, close that window. |
+| No alerts on the phone | In the ntfy app, subscribe to exactly the topic shown in Settings, then press **Send a test**. |
+| The microphone hears nothing | **Settings → Choose voice → Test my microphone** says what is wrong. |
 | No model found | Start Ollama, or set your API key and open a new terminal. |
 | It clicks the wrong place | Try a larger model. If clicks are off by a steady amount, set `coords = "norm-1000"` for models that use a 0-1000 grid. |
 | "does not fit in this computer's free memory" | Close programs and browser tabs. On Windows, also keep some gigabytes free on drive C: its memory file lives there. Or use `ollama:qwen3-vl:4b`. |
-| Buttons have no numbers | Numbers need the app's accessibility support. They are not available on macOS yet. |
+| Buttons have no numbers | Numbers need the app's accessibility support. On macOS, allow **Accessibility** for your terminal. |
 | Black or empty screenshot on Mac | Allow **Screen Recording** for your terminal, then restart it. |
 | It cannot click on Mac | Allow **Accessibility** for your terminal. |
 | Capture fails on Linux Wayland | Install `grim` on Sway-like desktops. On GNOME or KDE, log in with an X11 session. |

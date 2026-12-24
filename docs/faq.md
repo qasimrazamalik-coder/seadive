@@ -53,6 +53,14 @@ Yes. SeaDive is an MCP server. Run `seadive connect claude-code --apply`, or use
 
 It does a similar job in an open-source way, with any model, on more systems. SeaDive is independent and not connected to OpenAI. See the [comparison](comparison.md) for the differences, including where Skydive is ahead.
 
+## Can I undo what SeaDive did?
+
+Files, yes: press **Undo** under the task, or run `seadive undo`. It covers files SeaDive wrote, moved or deleted itself. A sent email, a purchase or a shell command cannot be undone.
+
+## Can I teach it a job without writing anything?
+
+Yes. Press **Show it a new job**, do the job once, check the steps and give it a name. It then repeats them.
+
 ## Can SeaDive control an iPhone?
 
 No. iOS does not allow it. You can open the SeaDive web app on an iPhone and use it as a remote for your computer.

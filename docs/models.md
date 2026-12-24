@@ -62,6 +62,12 @@ Qwen3-VL, Gemini, Gemma and a few others answer on a 0-1000 grid instead of pixe
 
 `strong = "anthropic:claude-sonnet-5-6"` names a stronger model that takes over for a few steps when the usual one is stuck.
 
+`cheap = "gemini:gemini-3.5-flash-lite"` names a quick model for easy steps, where only text has to be read. Those steps are sent without a picture anyway (`skip_pictures = true`).
+
+**Test this AI** in the ✨ panel shows it a picture with a red circle and checks the answer.
+
+If a model on your computer does not fit in the free memory, SeaDive says so before loading it and offers a smaller one or a free online one.
+
 ## Configuration
 
 `seadive config` prints the path and the current values; start from [`seadive.example.toml`](https://github.com/qasimrazamalik-coder/seadive/blob/main/seadive.example.toml). The app's Settings panel changes the model, fallbacks, autonomy, voice and language, and saves them there. Your comments and other lines stay as they are.

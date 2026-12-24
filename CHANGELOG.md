@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.9.0 (beta) - 2026-12-26
+
+New:
+
+- **Live conversation:** press the sound-wave button and just talk. It answers, starts tasks and tells you when they are done.
+- **Skills:** ten ready-made jobs, such as summarising your email or making an invoice.
+- **Show it a job:** do something once while it watches, and it can repeat it, without an AI while your screen stays the same.
+- **Split between workers:** a big web or file job is done in up to four parts at the same time, then put together.
+- **Undo:** one click puts back the files a task wrote, moved or deleted.
+- **Alerts on your phone** through the free ntfy app, and, if you allow it, answers from there.
+- **Stay signed in for background tasks:** sign in once in SeaDive's own window.
+- **Windows installer** (`SeaDive-Setup.exe`), and updates from inside the app, checked before they are installed.
+- **A cheaper model for easy steps** (`cheap`), next to `strong` for hard ones.
+- **Numbered controls on macOS** (not tried on a real Mac yet).
+
+Better:
+
+- Steps that only read text go to the model without a picture, which is faster and costs less.
+- Long web pages come in parts with their headings, and `browser_find` searches all of them.
+- Whole web forms are filled in one step. Typing into a drop-down or a date field used to say "done" and change nothing; now it sets the value or says what is wrong.
+- A local model that does not fit in the free memory is noticed before it is loaded, and a smaller or free one is offered.
+- Errors say which button to press next.
+- Urdu speech: English computer words, numbers and links are read more clearly.
+- The app can test your AI and your microphone.
+- Starting SeaDive twice opens the one that already runs.
+
+The task test (`bench/tasks.py`) grew from 20 to 50 tasks.
+
 ## 0.8.0 (beta) - 2026-12-25
 
 Choose your AI:

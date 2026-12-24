@@ -28,7 +28,7 @@ Your AI becomes the brain and SeaDive the eyes and hands:
 | `run_task` / `task_status` | Hands a whole task to SeaDive's loop and model |
 | `stop`, `speak`, `set_mode` | Stop everything or one task, talk, switch drive / guide / dry run |
 
-`run_task` with `alongside: true` runs in its own hidden browser at the same time as other tasks.
+`run_task` with `alongside: true` runs in its own hidden browser at the same time as other tasks. `split: true` cuts a big job into parts for several workers.
 
 Any agent with a shell can also use the CLI directly: `seadive observe`, `seadive act "click #4"`, `seadive run "…"`. Any program can use the HTTP API (below). Grok, Mistral, Qwen and the rest can also be SeaDive's own brain through `--planner`.
 
@@ -50,6 +50,10 @@ curl -H "Authorization: Bearer $TOKEN" -H "content-type: application/json" \
 | `GET /v1/brains`, `POST /v1/keys` | which AIs are ready; save a key (keys are never sent back) |
 | `GET /v1/voices`, `POST /v1/voice.wav` | the voices; a text as sound |
 | `POST /v1/download` | download a local model or an offline voice |
+| `POST /v1/talk` | one turn of a live conversation |
+| `GET\|POST /v1/skills`, `POST /v1/skills/{id}/run`, `POST /v1/teach` | skills; show it a job |
+| `POST /v1/undo` | put back the files a task changed |
+| `POST /v1/phone`, `/v1/update`, `/v1/signin`, `/v1/brains/test` | phone alerts, updates, sign-in for background tasks, AI test |
 | `POST /v1/tools/{name}` | any MCP tool |
 | `POST /mcp` | one MCP JSON-RPC message |
 

@@ -23,6 +23,12 @@ In the app: **Settings → Choose voice, mood and accent**. Tap a voice to hear 
 - **Accent:** Pakistani, Lahori Punjabi, British, American and more. These are directions to the voice, so how well they work differs from voice to voice.
 - **Urdu:** ask in Urdu script or Roman Urdu ("file kholo"). Spoken replies are written in Urdu script, because voices read that correctly.
 
+## Live conversation
+
+Press the sound-wave button next to the microphone and talk. There is no wake word, and talking while it speaks cuts it off. Ask questions, give it tasks ("open my email"), start more while others run, or say "stop". Say "bye" or "khuda hafiz", or press **End conversation**, to finish. It needs a microphone, and one of the ways of hearing below.
+
+If it does not hear you, press **Test my microphone** in the voice panel.
+
 ## Hearing
 
 The microphone in the app uses a free Gemini or Groq key when you saved one, and otherwise your browser. The sound goes to that company. For a listener that stays on your computer, use Whisper:

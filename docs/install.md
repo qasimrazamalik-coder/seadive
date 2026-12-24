@@ -5,11 +5,18 @@ description: "Step-by-step SeaDive installation for Windows, macOS and Linux, wi
 
 # Install SeaDive
 
-SeaDive is one program with no account and no installer wizard. Pick your system below. It takes a few minutes, plus the time to download a model if you want to run one locally.
+SeaDive is one program with no account. Pick your system below. It takes a few minutes, plus the time to download a model if you want to run one locally.
 
 ## Windows
 
-**One line (easiest)**
+**Installer (easiest)**
+
+1. Open the [latest release](https://github.com/qasimrazamalik-coder/seadive/releases) and download `SeaDive-Setup.exe`.
+2. Open it. Windows may show "Windows protected your PC" because the program is not signed yet: choose **More info**, then **Run anyway**. You can check the file against `SHA256SUMS` on the release page first.
+3. Choose a folder and press **Install**. If drive C is nearly full, pick another drive.
+4. SeaDive opens in your browser. Later, open it from the Start menu. Close its small black window to quit.
+
+**One line**
 
 1. Press the **Windows** key, type `PowerShell` and open it. You don't need administrator rights.
 2. Copy this line, right-click in the window to paste it, and press **Enter**:
@@ -21,14 +28,12 @@ SeaDive is one program with no account and no installer wizard. Pick your system
 3. Wait for "SeaDive is ready", then close PowerShell and open it again.
 4. Paste `seadive ui` and press **Enter**. The app opens in your browser.
 
-**Download by hand**
+**Without installing**
 
 1. Open the [latest release](https://github.com/qasimrazamalik-coder/seadive/releases) and download `seadive-x86_64-pc-windows-msvc.zip`.
 2. Right-click the file and choose **Extract All**.
 3. Open the extracted folder, click the address bar, type `powershell` and press **Enter**.
 4. Paste `.\seadive.exe ui` and press **Enter**.
-
-Windows may show "Windows protected your PC" because the program is not signed yet. Check the file against `SHA256SUMS` on the release page before you choose **More info > Run anyway**.
 
 ## macOS
 
@@ -76,7 +81,7 @@ Then try something harmless: *"open notepad and write a haiku about the sea"*. T
 
 ## Install on another drive
 
-Set `SEADIVE_DIR` before you install, for example `$env:SEADIVE_DIR="D:\SeaDive"` in PowerShell. The program goes to `D:\SeaDive\bin` and all data to `D:\SeaDive\data`. For a portable copy, put an empty file named `portable` next to `seadive.exe`.
+The Windows installer asks for the folder. With the install line, set `SEADIVE_DIR` first, for example `$env:SEADIVE_DIR="D:\SeaDive"` in PowerShell. The program goes to `D:\SeaDive\bin` and all data to `D:\SeaDive\data`. For a portable copy, put an empty file named `portable` next to `seadive.exe`.
 
 ## Build from source
 
@@ -90,11 +95,12 @@ On Debian or Ubuntu, first run `sudo apt install libx11-dev libxtst-dev libxi-de
 
 ## Update
 
-Run the install line again. Your settings, vault and memory stay.
+In the app, a message appears when a new version is out: press **Update**. Or press **Settings → Look for a new version**, run `seadive update`, or install again. Your settings, vault and memory stay.
 
 ## Uninstall
 
-- **Windows:** delete the folder `%LOCALAPPDATA%\SeaDive`.
+- **Windows, installer:** **Settings > Apps > SeaDive > Uninstall**. It asks before it deletes your settings and saved passwords.
+- **Windows, install line:** delete the folder `%LOCALAPPDATA%\SeaDive`.
 - **macOS and Linux:** delete `~/.local/bin/seadive`. `seadive config` shows where your data is.
 
 Deleting the data folder also deletes your vault and memory, and that cannot be undone.

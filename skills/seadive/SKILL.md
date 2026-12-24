@@ -35,7 +35,7 @@ Screen   click X Y ["label"] | click #N | double_click X Y | right_click #N | mo
          open "url, file or app" | wait 500
 Sign-in  type_secret "name" [enter] | type_otp "name" [enter] | type_otp "sms" [enter]
          new_password "name" [enter] | save_totp "name" "key shown on the 2FA setup page"
-Browser  browser_open "url" | browser_read | browser_click "[N] or visible text"
+Browser  browser_open "url" | browser_read [part] | browser_find "words" | browser_click "[N] or visible text"
          browser_type "[N]" "text" [enter] | browser_back | browser_select "[N]" "option"
          browser_upload "[N]" "file path" | browser_scroll down 2 | browser_press "Enter"
          browser_wait "text" | browser_tabs | browser_tab 2 | browser_tab new | browser_tab close

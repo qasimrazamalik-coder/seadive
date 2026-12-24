@@ -1,19 +1,23 @@
 ---
 title: "Limits: what is not tested or not built yet"
-description: "An honest list of what SeaDive 0.8 cannot do yet and which parts have not run on real hardware."
+description: "An honest list of what SeaDive 0.9 cannot do yet and which parts have not run on real hardware."
 ---
 
 # Limits
 
-SeaDive 0.8 is a **beta**. It has been tested with a scripted stand-in model, not yet measured on real tasks with a real AI model, so no success rate is claimed.
+SeaDive 0.9 is a **beta**. It has been tested with a scripted stand-in model, not yet measured on real tasks with a real AI model, so no success rate is claimed.
 
-- **New in 0.8 and tested only with stand-ins:** the Gemini, OpenRouter and Groq connections, Gemini voices and hearing, and the ChatGPT plan through Codex. The code follows their documentation, but no real key or plan has been used yet.
+- **New in 0.9 and tested only with stand-ins:** live conversation (with a fake microphone), phone alerts (with a stand-in ntfy server), updates from the app, splitting jobs, and the choice between cheap and strong models.
+- **Showing it a job** is tested on Linux and the simulated app. On Windows and macOS the code compiles but has not been used by a person yet. A shown job can press the wrong thing if the screen looks different, so watch the first repeat.
+- **Undo** covers SeaDive's own file commands, not shell commands, apps or websites, and not files over 200 MB.
+- **The Windows installer** is tested under Wine and is not signed.
+- **Tested only with stand-ins since 0.8:** the Gemini, OpenRouter and Groq connections, Gemini voices and hearing, and the ChatGPT plan through Codex. The code follows their documentation, but no real key or plan has been used yet.
 - **The offline Urdu voice was checked on a real Windows laptop** (about half a second per sentence). The Windows program also started, saw the screen and numbered the controls there.
 - **Moods and accents are requests to the voice.** How natural Urdu or an accent sounds has not been judged by a listener.
 - **The offline Urdu voice** does not run on macOS yet.
 - **Windows Hello, fingerprint readers and phone codes have not run on real hardware.** Filling saved values, binding them to sites and apps, authenticator codes, unlocking with your own check or a spoken passphrase, and refusing wrong sites are tested on Linux, the simulated app and headless Chrome.
 - **Windows has been used under Wine, plus automated checks on a real Windows machine (GitHub's).** Screen capture, numbered controls and PowerShell worked there and Windows OCR was found, but nobody has reported using SeaDive for daily work on a Windows PC yet. Windows Hello is unproven. On macOS the automated tests, screen capture and text reading work on a real Mac (GitHub's), but clicking and typing in real apps has not been tried. Android control is unit-tested against real `uiautomator` output but has not driven a phone yet.
-- **No numbered controls on macOS yet** (AX is next); there the model targets pixels. On Linux they come from AT-SPI, which needs the accessibility bus that GNOME, KDE and most desktops start. Set `SEADIVE_NO_ATSPI=1` to turn it off.
+- **Numbered controls on macOS are new and have not run on a real Mac**; if they fail, the model targets pixels. On Linux they come from AT-SPI, which needs the accessibility bus that GNOME, KDE and most desktops start. Set `SEADIVE_NO_ATSPI=1` to turn it off.
 - **Multi-monitor capture on Windows and macOS has not run on real screens yet** (it type-checks against the same library). On Linux it always sees the whole desktop.
 - **Wayland works on compositors that offer the wlroots protocols** (tested on Sway; window control is Sway only) and needs `grim`. GNOME and KDE do not offer them, so choose an X11 session there. The overlay, Esc twice and pausing when you touch the mouse do not work on Wayland.
 - **Frames from another website** inside a page are not readable through `browser_*`; SeaDive says so and uses the screen for them.
@@ -27,9 +31,8 @@ SeaDive 0.8 is a **beta**. It has been tested with a scripted stand-in model, no
 
 - Realtime voice-and-screen mode (Gemini Live, OpenAI Realtime)
 - Wayland on GNOME and KDE (desktop portals)
-- Numbered controls on macOS (AX)
 - DXGI Desktop Duplication capture on Windows
 - Blink and head-turn liveness check for webcam face unlock
 - macOS overlay
-- A public task benchmark with success rates per model
+- Success rates per model with the 50-task test (`bench/tasks.py`)
 - A native Android companion app

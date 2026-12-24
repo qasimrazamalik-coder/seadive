@@ -18,7 +18,7 @@
 
 ## Install
 
-**Windows:** open PowerShell and paste
+**Windows:** download **`SeaDive-Setup.exe`** from [Releases](https://github.com/qasimrazamalik-coder/seadive/releases) and open it. Or open PowerShell and paste
 
 ```powershell
 irm https://raw.githubusercontent.com/qasimrazamalik-coder/seadive/main/install.ps1 | iex
@@ -30,7 +30,7 @@ irm https://raw.githubusercontent.com/qasimrazamalik-coder/seadive/main/install.
 curl -fsSL https://raw.githubusercontent.com/qasimrazamalik-coder/seadive/main/install.sh | sh
 ```
 
-Then open a new terminal and run `seadive ui`. Prefer a download? Get it from [Releases](https://github.com/qasimrazamalik-coder/seadive/releases). The [install guide](docs/install.md) has every step, including picking a model, updating and uninstalling.
+After the line, open a new terminal and run `seadive ui`. The [install guide](docs/install.md) has every step, including picking a model, updating and uninstalling.
 
 ## First five minutes
 
@@ -61,9 +61,12 @@ To stop at any time, press **Esc** twice, press **Stop**, or run `seadive stop`.
 | **Drive your browser** | Reads and uses page elements in Chrome, Edge, Brave and Chromium: forms, uploads, tabs, pop-ups. |
 | **Work with files and code** | Runs commands, edits files, builds projects, uses git. Deleted files go to the Recycle Bin. |
 | **Sign in for you** | An encrypted vault types passwords, PINs and 2FA codes. The model never sees them. |
+| **Hold a conversation** | Press one button and just talk; it answers and does the work while you talk on. |
+| **Learn by watching** | Show it a job once and it repeats it. Ten ready-made skills are included. |
+| **Undo** | One click puts back the files a task changed. |
 | **Listen and talk** | English, Urdu, Roman Urdu and many more. Choose the voice, its mood and its accent; an offline Urdu voice is included. |
-| **Do several things at once** | Background tasks run side by side in hidden browsers while you or another task use the screen. |
-| **Keep going** | Fallback models, a task queue, and questions you can answer by voice. |
+| **Do several things at once** | Background tasks run side by side in hidden browsers while you or another task use the screen. A big job can be split between workers. |
+| **Keep going** | Fallback models, a task queue, and questions you can answer by voice or from your phone. |
 | **Remember and repeat** | Memory, learned steps, and tasks on a schedule. |
 | **Help your AI tools** | An MCP server for Claude Code, Codex, Claude Desktop, Cursor, Windsurf, Gemini CLI and VS Code. |
 
