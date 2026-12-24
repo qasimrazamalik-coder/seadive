@@ -647,7 +647,7 @@ async fn run_task(e: Arc<Engine>, p: Vec<Provider>, d: Option<Decider>, task: &s
             e2.speaker.stop();
         }
     });
-    let out = agent::run(&e, &p, d.as_ref(), task, opts, "cli", &tx).await;
+    let out = agent::run(&e, &p, d.as_ref(), task, opts, &format!("cli-{}", seadive::now_ms()), &tx).await;
     drop(tx);
     let _ = printer.await;
     e3.speaker.finish().await;
@@ -777,11 +777,13 @@ async fn main() -> Result<()> {
             let e = engine(cfg, Confirmer::Terminal, false)?;
             e.observe(ObserveOpts { elements: true, marks: false }).await?;
             e.guard.begin_task();
+            let undo_id = format!("act-{}", seadive::now_ms());
             for raw in lines.iter().flat_map(|l| l.lines()) {
                 match seadive::command::parse_line(raw)? {
                     None => eprintln!("skipped (not a command): {raw}"),
                     Some(c) => {
-                        let o = e.execute(&c, None, true).await;
+                        let act = e.execute(&c, None, true);
+                        let o = seadive::undo::TASK.scope(undo_id.clone(), act).await;
                         eprintln!("{} -> {:?}: {}", o.line, o.status, o.message);
                         if let Some(out) = &o.output {
                             println!("{out}");
@@ -832,6 +834,18 @@ async fn main() -> Result<()> {
             }
         }
         Command::Undo { task } => {
+            // The open app knows which tasks still run.
+            let token = saved_token()?;
+            if let Some(url) = seadive::api::already_open(&cfg.api_bind, &token).await {
+                let at = url.split("/#").next().unwrap_or_default().to_string() + "/v1/undo";
+                let r = reqwest::Client::new().post(at).bearer_auth(token).json(&serde_json::json!({"task_id": task}));
+                let v: serde_json::Value = r.send().await?.json().await?;
+                match v["said"].as_str() {
+                    Some(s) => println!("{s}"),
+                    None => bail!("{}", v["error"].as_str().unwrap_or("it did not work")),
+                }
+                return Ok(());
+            }
             let id = task.or_else(seadive::undo::latest).context("there is nothing to undo")?;
             println!("{}", seadive::undo::undo(&id)?);
         }

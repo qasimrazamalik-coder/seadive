@@ -113,10 +113,16 @@ async fn manifest() -> Response {
     ([(header::CONTENT_TYPE, "application/manifest+json")], m.to_string()).into_response()
 }
 
-async fn health(State(s): State<AppState>) -> Json<Value> {
+#[derive(Deserialize)]
+struct HealthQuery {
+    ask: Option<String>,
+}
+
+async fn health(State(s): State<AppState>, Query(q): Query<HealthQuery>) -> Json<Value> {
     let e = s.engine();
     Json(json!({
         "ok": true,
+        "proof": q.ask.filter(|a| a.len() == 32).map(|a| proof(&s.token, &a)),
         "version": env!("CARGO_PKG_VERSION"),
         "backend": e.desk.backend,
         "mode": e.cfg().mode,
@@ -652,7 +658,9 @@ async fn undo(
     let e = s.engine();
     let r = async {
         let id = b.task_id.or_else(crate::undo::latest).ok_or_else(|| anyhow::anyhow!("there is nothing to undo"))?;
-        if e.runs(&id).is_some() {
+        let busy =
+            |t: &crate::engine::TaskRecord| t.ended_ms.is_none() && (t.id == id || t.parent.as_ref() == Some(&id));
+        if e.runs(&id).is_some() || e.tasks.lock().unwrap().values().any(busy) {
             bail!("stop the task first");
         }
         let id2 = id.clone();
@@ -1016,13 +1024,21 @@ pub fn lan_addresses() -> Vec<String> {
     out
 }
 
+fn proof(token: &str, ask: &str) -> String {
+    use sha2::Digest;
+    let h = sha2::Sha256::digest(format!("seadive {token} {ask}"));
+    h.iter().map(|b| format!("{b:02x}")).collect()
+}
+
 /// The address of a SeaDive of yours that already runs there.
 pub async fn already_open(bind: &str, token: &str) -> Option<String> {
     let port = bind.parse::<SocketAddr>().ok()?.port();
     let http = reqwest::Client::builder().no_proxy().timeout(std::time::Duration::from_secs(3)).build().ok()?;
     let at = format!("http://127.0.0.1:{port}");
-    let r = http.get(format!("{at}/v1/settings")).bearer_auth(token).send().await.ok()?;
-    r.status().is_success().then(|| format!("{at}/#token={token}"))
+    // It has to show that it knows the token before it is given one.
+    let ask = uuid::Uuid::new_v4().simple().to_string();
+    let r: Value = http.get(format!("{at}/v1/health?ask={ask}")).send().await.ok()?.json().await.ok()?;
+    (r["proof"] == proof(token, &ask)).then(|| format!("{at}/#token={token}"))
 }
 
 pub async fn serve(

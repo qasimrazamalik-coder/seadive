@@ -273,7 +273,13 @@ impl Config {
         let path = path.cloned().unwrap_or_else(Self::default_path);
         let mut cfg = if path.exists() {
             let text = std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
-            toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))?
+            let mut odd = Vec::new();
+            let cfg = serde_ignored::deserialize(toml::Deserializer::new(&text), |k| odd.push(k.to_string()))
+                .with_context(|| format!("parsing {}", path.display()))?;
+            if !odd.is_empty() {
+                eprintln!("{}: not a setting, so it does nothing: {}", path.display(), odd.join(", "));
+            }
+            cfg
         } else {
             Config::default()
         };

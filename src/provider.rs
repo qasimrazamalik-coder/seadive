@@ -572,18 +572,36 @@ fn truncate(s: &str, n: usize) -> String {
     }
 }
 
+/// A reply without the model's `<think>` part.
+pub fn no_thoughts(s: &str) -> String {
+    let mut out = String::new();
+    let mut rest = s;
+    while let Some(i) = rest.find("<think>") {
+        out.push_str(&rest[..i]);
+        rest = rest[i..].find("</think>").map(|j| &rest[i + j + 8..]).unwrap_or("");
+    }
+    out.push_str(rest);
+    // Some servers leave out the first tag.
+    match out.rsplit_once("</think>") {
+        Some((_, r)) => r.to_string(),
+        None => out,
+    }
+}
+
 /// Server-sent events: yields the `data:` payloads of complete events.
 #[derive(Default)]
 pub struct Sse {
-    buf: String,
+    // Bytes, because a letter can arrive in two pieces.
+    buf: Vec<u8>,
 }
 
 impl Sse {
     pub fn push(&mut self, bytes: &[u8]) -> Vec<String> {
-        self.buf.push_str(&String::from_utf8_lossy(bytes));
+        self.buf.extend_from_slice(bytes);
         let mut out = Vec::new();
-        while let Some(pos) = self.buf.find('\n') {
-            let line: String = self.buf.drain(..=pos).collect();
+        while let Some(pos) = self.buf.iter().position(|b| *b == b'\n') {
+            let line: Vec<u8> = self.buf.drain(..=pos).collect();
+            let line = String::from_utf8_lossy(&line);
             let line = line.trim_end_matches(['\r', '\n']);
             if let Some(d) = line.strip_prefix("data:") {
                 out.push(d.trim_start().to_string());
@@ -610,6 +628,19 @@ mod tests {
         assert_eq!(Provider::parse("codex:default", 30).unwrap().kind, Kind::Codex);
         assert!(expand("free").len() > 2 && expand("ollama:x") == ["ollama:x"]);
         assert!(FREE.iter().all(|f| Provider::parse(f, 5).is_ok()));
+    }
+
+    #[test]
+    fn letters_and_thoughts() {
+        let text = "data: یہ اردو ہے 🐳\n";
+        for n in 1..9 {
+            let mut sse = Sse::default();
+            let got: Vec<String> = text.as_bytes().chunks(n).flat_map(|c| sse.push(c)).collect();
+            assert_eq!(got, ["یہ اردو ہے 🐳"], "pieces of {n}");
+        }
+        assert_eq!(no_thoughts("<think>part: a</think>single"), "single");
+        assert_eq!(no_thoughts("hmm</think>ok <think>more"), "ok ");
+        assert_eq!(no_thoughts("plain"), "plain");
     }
 
     #[test]

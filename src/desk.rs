@@ -262,6 +262,32 @@ pub fn split_chord(chord: &str) -> Vec<String> {
 
 // ---------------------------------------------------------------- native ---
 
+/// Mac programs move the mouse in points; screenshots and controls are in pixels.
+#[cfg(target_os = "macos")]
+fn scale() -> f64 {
+    static K: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    *K.get_or_init(|| {
+        let l = xcap::Monitor::all().unwrap_or_default();
+        let m = l.into_iter().find(|m| m.is_primary().unwrap_or(false));
+        m.and_then(|m| m.scale_factor().ok()).map(|s| s as f64).filter(|s| *s > 0.0).unwrap_or(1.0)
+    })
+}
+
+/// A mouse position of the system, in the pixels everything here uses.
+pub fn pixels(p: (i32, i32)) -> (i32, i32) {
+    #[cfg(target_os = "macos")]
+    return ((p.0 as f64 * scale()).round() as i32, (p.1 as f64 * scale()).round() as i32);
+    #[cfg(not(target_os = "macos"))]
+    p
+}
+
+fn points(p: (i32, i32)) -> (i32, i32) {
+    #[cfg(target_os = "macos")]
+    return ((p.0 as f64 / scale()).round() as i32, (p.1 as f64 / scale()).round() as i32);
+    #[cfg(not(target_os = "macos"))]
+    p
+}
+
 pub mod native {
     use super::*;
     use enigo::{Axis, Coordinate, Direction, Enigo, Key, Keyboard, Mouse, Settings};
@@ -401,7 +427,8 @@ pub mod native {
             self.cap.window(action, title)
         }
         fn move_to(&mut self, x: i32, y: i32) -> Result<()> {
-            self.enigo.move_mouse(x, y, Coordinate::Abs).map_err(|e| anyhow!("move: {e}"))?;
+            let (px, py) = super::points((x, y));
+            self.enigo.move_mouse(px, py, Coordinate::Abs).map_err(|e| anyhow!("move: {e}"))?;
             self.last = Some((x, y));
             Ok(())
         }
@@ -462,7 +489,8 @@ pub mod native {
         }
         fn cursor(&mut self) -> Result<(i32, i32)> {
             match (self.enigo.location(), self.last) {
-                (Ok(p), _) | (Err(_), Some(p)) => Ok(p),
+                (Ok(p), _) => Ok(super::pixels(p)),
+                (Err(_), Some(p)) => Ok(p),
                 (Err(e), None) => Err(anyhow!("cursor: {e}")),
             }
         }
@@ -1360,12 +1388,8 @@ pub mod native {
             let Some(win) = attr(&app, "AXFocusedWindow").or_else(|| attr(&app, "AXMainWindow")) else {
                 return Ok(Vec::new());
             };
-            // Points to pixels: the screenshot and the mouse here both use the picture's pixels.
-            let k = xcap::Monitor::all()
-                .ok()
-                .and_then(|m| m.into_iter().find(|m| m.is_primary().unwrap_or(false))?.scale_factor().ok())
-                .map(|s| s as f64)
-                .unwrap_or(1.0);
+            // Points to pixels: everything outside this function uses the picture's pixels.
+            let k = super::super::scale();
             let start = std::time::Instant::now();
             let mut queue = std::collections::VecDeque::from([(win, 0)]);
             let mut out: Vec<Element> = Vec::new();

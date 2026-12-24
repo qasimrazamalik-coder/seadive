@@ -152,6 +152,12 @@ pub async fn no_room(p: &crate::provider::Provider) -> Option<String> {
     if p.vendor != "ollama" {
         return None;
     }
+    // Ollama on another computer uses that one's memory.
+    let here = ["127.0.0.1", "localhost", "[::1]", "0.0.0.0"].iter().any(|h| ollama_url().contains(h));
+    // On Linux the graphics card's memory is not part of this number.
+    if !here || cfg!(target_os = "linux") && std::path::Path::new("/dev/nvidia0").exists() {
+        return None;
+    }
     let free = free_memory()?;
     let get = async |path: &str| -> Option<Value> {
         let r = http().get(format!("{}/api/{path}", ollama_url())).timeout(Duration::from_secs(4)).send().await.ok()?;

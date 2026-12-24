@@ -314,11 +314,12 @@ impl Engine {
         }
         let mut found = false;
         self.update_task(id, |r| {
-            if r.state == "queued" {
-                r.state = "stopped".into();
-                found = true;
-            } else if r.job && r.state == "running" {
+            if r.job && r.state == "running" {
                 r.state = "stopping".into();
+                found = true;
+            } else if r.ended_ms.is_none() && !r.job {
+                // Not in the list of running ones: it still waits for its turn or a free browser.
+                r.state = "stopped".into();
                 found = true;
             }
         });
@@ -889,7 +890,7 @@ impl Engine {
                 crate::privacy::is_own(&path(from), cfg, true) || crate::privacy::is_own(&path(to), cfg, false)
             }
             Cmd::BrowserOpen { url } => {
-                url.to_lowercase().starts_with("file:") && crate::privacy::command_touches_own(url, cfg)
+                crate::privacy::url_file(url).is_some_and(|p| crate::privacy::is_own(&p, cfg, false))
             }
             _ => false,
         };
@@ -938,7 +939,11 @@ impl Engine {
                     Risk::Safe => line.clone(),
                 };
                 let _pause = self.guard.suspend();
-                if !self.prompts.confirm(&reason).await {
+                let ok = match risk {
+                    Risk::Critical(_) => self.prompts.confirm_here(&reason).await,
+                    _ => self.prompts.confirm(&reason).await,
+                };
+                if !ok {
                     return mk(Status::Denied, "the user did not allow this action".into(), risk, None, t0);
                 }
             }
@@ -952,7 +957,9 @@ impl Engine {
                 v.push(crate::undo::before_write(&task, &p));
                 v
             }
-            Cmd::Delete { path: p } if path(p).exists() => vec![crate::undo::before_delete(&task, &path(p))],
+            Cmd::Delete { path: p } if path(p).symlink_metadata().is_ok() => {
+                vec![crate::undo::before_delete(&task, &path(p))]
+            }
             Cmd::MoveFile { from, to } => {
                 let to = path(to);
                 let mut v = to.parent().map(crate::undo::new_folders).unwrap_or_default();
@@ -1055,11 +1062,11 @@ impl Engine {
                 }
                 _ => Err(anyhow!("not a tool command")),
             };
+        let mut res = res.map(crate::privacy::hide_token);
         if res.is_ok() {
             keep.into_iter().for_each(|k| crate::undo::did(&task, k));
         }
         // Pop-ups of the page were answered on the way; the model should know.
-        let mut res = res;
         if let Some(b) = self.browser.try_lock().ok().as_mut().and_then(|g| g.as_mut()) {
             let said = b.take_dialogs();
             if let (Ok(t), false) = (&mut res, said.is_empty()) {

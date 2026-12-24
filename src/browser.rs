@@ -122,6 +122,7 @@ const LOCATE_JS: &str = r#"
 const el = find(T);
 if (!el) return JSON.stringify({ ok: false, error: 'nothing on the page matches ' + T + '; run browser_read for the numbered list' });
 el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+window.__sd_at = el;
 const p = abs(el);
 return JSON.stringify({ ok: true, desc: `${kind(el)} "${name(el).slice(0, 60)}"`, x: p.x, y: p.y });
 "#;
@@ -137,6 +138,10 @@ fn page_js_for(target: &str, body: &str) -> Result<String> {
 /// Two tasks that start together must not start two browsers, and one that ends
 /// must not close the browser under one that is just starting.
 static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Tabs in use by this program. In the hidden browser, any other tab was left by
+/// a SeaDive that was closed in the middle of a task.
+static IN_USE: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
 /// The empty page of a tab in use; the one a browser starts with has no name.
 const BLANK: &str = "about:blank%23seadive";
@@ -267,6 +272,7 @@ impl Browser {
                 let t: Value = self.http.put(format!("{}/json/new?{BLANK}", self.base())).send().await?.json().await?;
                 let g = |k: &str| t[k].as_str().unwrap_or("").to_string();
                 self.mine.push(g("id"));
+                IN_USE.lock().unwrap().push(g("id"));
                 (g("id"), g("title"), g("url"), g("webSocketDebuggerUrl"))
             }
         };
@@ -375,7 +381,11 @@ impl Browser {
     pub async fn open(&mut self, url: &str) -> Result<String> {
         let url =
             if url.contains("://") || url.starts_with("about:") { url.to_string() } else { format!("https://{url}") };
-        self.call("Page.navigate", json!({"url": url})).await?;
+        let r = self.call("Page.navigate", json!({"url": url})).await?;
+        // A download also ends as "aborted", and that one worked.
+        if let Some(e) = r["errorText"].as_str().filter(|e| !e.is_empty() && !e.contains("ABORTED")) {
+            bail!("{url} did not open: {e}");
+        }
         self.wait_loaded().await;
         self.eval(&page_js(CLEAR_MARKS)).await.ok();
         let title = self.eval("document.title").await.unwrap_or(Value::Null);
@@ -684,30 +694,53 @@ impl Browser {
 
     /// Clicks the field, replaces its text and optionally presses Enter.
     pub async fn type_into(&mut self, at: &Located, text: &str, enter: bool) -> Result<String> {
+        let role = at.desc.split(' ').next().unwrap_or("");
+        if role == "button" || role == "a" {
+            bail!("{} is not a field; use browser_click for it", at.desc);
+        }
+        if let Some(t) = role.strip_prefix("input:") {
+            if ["checkbox", "radio", "button", "submit", "reset", "image", "file"].contains(&t) {
+                bail!(
+                    "{} is not a text field; use browser_click{}",
+                    at.desc,
+                    if t == "file" { " or browser_upload" } else { "" }
+                );
+            }
+        }
+        self.eval(&page_js("window.__sd_was = deepActive();")).await.ok();
         self.mouse_click(at.x, at.y).await?;
         // Dates, times, colors and sliders take no typed text: they get their value set.
         let js = page_js_for(
             text,
-            r#"const e = deepActive(); if (!e) return '';
+            r#"const e = deepActive(), at = window.__sd_at, was = window.__sd_was; delete window.__sd_was;
+            if (!e) return 'ERR the click gave no field the focus';
+            if (/^(IFRAME|FRAME|CANVAS|OBJECT|EMBED)$/.test(e.tagName)) return '';
+            const text = e.tagName === 'TEXTAREA' || e.tagName === 'INPUT' && !/^(checkbox|radio|button|submit|reset|image|file)$/.test(e.type);
+            if (!(text || e.isContentEditable)) return 'ERR it takes no text: it is locked, covered or not a field';
+            if (e.readOnly || e.disabled) return 'ERR it is locked (read-only)';
+            if (at && e === was && e !== at && !at.contains(e) && !e.contains(at)) return 'ERR the click did not reach it, so the text would go into ' + (name(e).slice(0, 60) || 'another field');
             if (e.tagName === 'INPUT' && /^(date|time|datetime-local|month|week|color|range)$/.test(e.type)) {
-              Object.getOwnPropertyDescriptor(e.ownerDocument.defaultView.HTMLInputElement.prototype, 'value').set.call(e, T);
+              const old = e.value, set = v => Object.getOwnPropertyDescriptor(e.ownerDocument.defaultView.HTMLInputElement.prototype, 'value').set.call(e, v);
+              set(T); const ok = T && (e.type === 'range' ? e.value === T : e.value.toLowerCase().startsWith(T.toLowerCase()));
+              if (!ok) set(old);
               e.dispatchEvent(new Event('input', { bubbles: true })); e.dispatchEvent(new Event('change', { bubbles: true }));
               const like = { date: '2026-03-31', time: '14:30', 'datetime-local': '2026-03-31T14:30', month: '2026-03', week: '2026-W13', color: '#ff0000' }[e.type];
-              return (e.type === 'range' ? e.value === T : e.value.toLowerCase().startsWith(T.toLowerCase()) && T) ? 'SET' : 'ERR this ' + e.type + ' field ' + (like ? 'wants a value like ' + like : 'takes ' + (e.min || 0) + ' to ' + (e.max || 100)); }
-            if (e.select) e.select(); else if (e.isContentEditable) e.ownerDocument.execCommand('selectAll'); return '';"#,
+              return ok ? 'SET' : 'ERR this ' + e.type + ' field ' + (like ? 'wants a value like ' + like : 'takes ' + (e.min || 0) + ' to ' + (e.max || 100)); }
+            window.__sd_field = e;
+            if (e.select) e.select(); else e.ownerDocument.execCommand('selectAll'); return '';"#,
         )?;
         let v = self.eval(&js).await?;
         match v.as_str().unwrap_or("") {
             "SET" => {}
             "" => {
                 self.call("Input.insertText", json!({"text": text})).await?;
-                let left =
-                    "const e = deepActive(); return !!e && /^(INPUT|TEXTAREA)$/.test(e.tagName) && e.value === '';";
+                // Code boxes hand over to the next one by themselves; then it worked.
+                let left = "const e = window.__sd_field; delete window.__sd_field; return !!e && /^(INPUT|TEXTAREA)$/.test(e.tagName) && e.value === '' && deepActive() === e;";
                 if !text.trim().is_empty() && self.eval(&page_js(left)).await?.as_bool() == Some(true) {
-                    bail!("{} took no text and is still empty; it may want another format, or a click first", at.desc);
+                    bail!("{} took no text and is still empty; it may want another format", at.desc);
                 }
             }
-            e => bail!("{}", e.trim_start_matches("ERR ")),
+            e => bail!("nothing was typed into {}: {}", at.desc, e.trim_start_matches("ERR ")),
         }
         if enter {
             self.press_enter().await?;
@@ -754,6 +787,28 @@ impl Browser {
         Ok(base64::engine::general_purpose::STANDARD.decode(data)?)
     }
 
+    /// Whether another SeaDive program works in this browser: its tabs have someone attached.
+    async fn watched_by_others(&self) -> bool {
+        let look = async {
+            let v: Value =
+                self.http.get(format!("{}/json/version", self.base())).send().await.ok()?.json().await.ok()?;
+            let (mut ws, _) = tokio_tungstenite::connect_async(v["webSocketDebuggerUrl"].as_str()?).await.ok()?;
+            ws.send(Message::Text(json!({"id": 1, "method": "Target.getTargets"}).to_string().into())).await.ok()?;
+            while let Some(Ok(m)) = ws.next().await {
+                let v: Value = serde_json::from_str(m.to_text().ok()?).ok()?;
+                if v["id"] == 1 {
+                    let mut l = v["result"]["targetInfos"].as_array()?.iter();
+                    return Some(l.any(|t| {
+                        let id = t["targetId"].as_str().unwrap_or("");
+                        t["type"] == "page" && t["attached"] == true && !self.mine.iter().any(|m| m == id)
+                    }));
+                }
+            }
+            None
+        };
+        tokio::time::timeout(Duration::from_secs(3), look).await.ok().flatten().unwrap_or(false)
+    }
+
     /// Closes the tabs this task opened, and the hidden browser itself when no
     /// other task uses it.
     pub async fn leave(&mut self) {
@@ -771,7 +826,11 @@ impl Browser {
             Ok(self.http.get(format!("{}/json/list", self.base())).send().await?.json().await?)
         };
         let pages = list(all().await.unwrap_or(Value::Null));
-        let others = pages.iter().any(|p| !self.mine.contains(&p.0) && p.1 != "about:blank");
+        let others = {
+            let mut used = IN_USE.lock().unwrap();
+            used.retain(|id| !self.mine.contains(id) && pages.iter().any(|p| p.0 == *id));
+            !used.is_empty()
+        } || self.watched_by_others().await;
         if others || !self.was_hidden().await {
             for id in &self.mine {
                 self.http.get(format!("{}/json/close/{id}", self.base())).send().await.ok();
@@ -821,7 +880,13 @@ impl Browser {
 pub async fn sign_in(port: u16, exe: Option<String>, profile: PathBuf, url: &str) -> Result<()> {
     let mut b = Browser::new(port, false, exe, profile);
     if b.alive().await && b.was_hidden().await {
-        bail!("a background task is using that browser; try again when it has finished");
+        let busy = !IN_USE.lock().unwrap().is_empty();
+        if busy || b.watched_by_others().await {
+            bail!("a background task is using that browser; try again when it has finished");
+        }
+        // Left over from a SeaDive that was closed in the middle of a task.
+        let mut old = Browser::new(port, true, None, b.profile.clone());
+        old.leave().await;
     }
     b.open(url).await.map(|_| ())
 }

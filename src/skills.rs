@@ -167,8 +167,17 @@ impl Skill {
         Ok(out)
     }
 
+    fn known(&self, values: &BTreeMap<String, String>) -> Result<()> {
+        let keys: Vec<&str> = self.fields.iter().map(|f| f.key.as_str()).collect();
+        match values.keys().find(|k| !keys.contains(&k.as_str())) {
+            Some(k) => bail!("this skill has no field \"{k}\"; it has: {}", keys.join(", ")),
+            None => Ok(()),
+        }
+    }
+
     /// The task in words, with the fields filled in.
     pub fn as_task(&self, values: &BTreeMap<String, String>) -> Result<String> {
+        self.known(values)?;
         if self.steps.is_empty() {
             return self.fill(&self.task, values);
         }
@@ -186,6 +195,7 @@ impl Skill {
 
     /// The shown steps with the fields filled in.
     pub fn filled(&self, values: &BTreeMap<String, String>) -> Result<Vec<Step>> {
+        self.known(values)?;
         self.steps
             .iter()
             .map(|s| {

@@ -258,8 +258,10 @@ pub fn for_the_ear(text: &str) -> String {
     use std::sync::LazyLock;
     static LINK: LazyLock<regex::Regex> =
         LazyLock::new(|| regex::Regex::new(r"(?i)\bhttps?://(www\.)?([^\s/]+)\S*").unwrap());
-    static WORD: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"[A-Za-z]+").unwrap());
-    let quiet = |c: &char| matches!(c, '*' | '`' | '#' | '_' | '\u{1F000}'..='\u{1FAFF}' | '\u{2600}'..='\u{27BF}' | '\u{FE0F}');
+    static WORD: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(r"[A-Za-z0-9@._-]*[A-Za-z][A-Za-z0-9@._-]*").unwrap());
+    let quiet =
+        |c: &char| matches!(c, '*' | '`' | '#' | '\u{1F000}'..='\u{1FAFF}' | '\u{2600}'..='\u{27BF}' | '\u{FE0F}');
     let t: String = LINK.replace_all(text, "$2").chars().filter(|c| !quiet(c)).collect();
     if !urdu_script(text) {
         return t.trim().to_string();

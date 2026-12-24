@@ -87,15 +87,16 @@ impl Guard {
         self.available.store(true, Ordering::SeqCst);
         let mut prev_keys: Vec<Keycode> = Vec::new();
         let mut last_esc: u64 = 0;
-        let mut last_pos = state.get_mouse().coords;
+        let mut last_pos = crate::desk::pixels(state.get_mouse().coords);
         loop {
             std::thread::sleep(Duration::from_millis(12));
             let keys = state.get_keys();
             let mouse = state.get_mouse();
+            let at = crate::desk::pixels(mouse.coords);
             let now = now_ms();
             let ours = now.saturating_sub(inject.last_inject_ms.load(Ordering::SeqCst)) < INJECT_GRACE_MS;
             let newly: Vec<&Keycode> = keys.iter().filter(|k| !prev_keys.contains(k)).collect();
-            if !ours && (!newly.is_empty() || mouse.coords != last_pos) {
+            if !ours && (!newly.is_empty() || at != last_pos) {
                 self.last_user_ms.store(now, Ordering::SeqCst);
             }
             if !ours && self.suspended.load(Ordering::SeqCst) == 0 {
@@ -112,10 +113,10 @@ impl Guard {
                         self.takeover.store(true, Ordering::SeqCst);
                     }
                 }
-                if self.active.load(Ordering::SeqCst) && mouse.coords != last_pos {
+                if self.active.load(Ordering::SeqCst) && at != last_pos {
                     let ex = inject.expect_x.load(Ordering::SeqCst);
                     let ey = inject.expect_y.load(Ordering::SeqCst);
-                    let (x, y) = mouse.coords;
+                    let (x, y) = at;
                     if (x - ex).abs() > DEADBAND_PX || (y - ey).abs() > DEADBAND_PX {
                         self.takeover.store(true, Ordering::SeqCst);
                     }
@@ -126,10 +127,10 @@ impl Guard {
             }
             if ours || self.suspended.load(Ordering::SeqCst) > 0 {
                 // Our own moves, or the person answering a dialog, set the new rest point.
-                inject.expect_x.store(mouse.coords.0, Ordering::SeqCst);
-                inject.expect_y.store(mouse.coords.1, Ordering::SeqCst);
+                inject.expect_x.store(at.0, Ordering::SeqCst);
+                inject.expect_y.store(at.1, Ordering::SeqCst);
             }
-            last_pos = mouse.coords;
+            last_pos = at;
             prev_keys = keys;
         }
     }

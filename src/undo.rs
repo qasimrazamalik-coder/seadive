@@ -15,6 +15,9 @@ use crate::config::Config;
 /// Bigger files are not copied; they are named in the result instead.
 const MAX_COPY: u64 = 200 * 1024 * 1024;
 const KEEP_TASKS: usize = 20;
+/// All copies together, and how much space on the disk is never touched.
+const MAX_ALL: u64 = 500 * 1024 * 1024;
+const LEAVE_FREE: u64 = 2 * 1024 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
@@ -70,9 +73,20 @@ fn load(task: &str) -> Vec<Change> {
     std::fs::read(journal(task)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
 }
 
+/// The copies can be private files, so only you may look inside.
+fn private(d: &Path) -> Result<()> {
+    std::fs::create_dir_all(d)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir(), std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
 fn store(task: &str, list: &[Change]) -> Result<()> {
     let j = journal(task);
-    std::fs::create_dir_all(j.parent().unwrap())?;
+    private(j.parent().unwrap())?;
     let tmp = j.with_extension("new");
     std::fs::write(&tmp, serde_json::to_vec(list)?)?;
     Ok(std::fs::rename(tmp, j)?)
@@ -92,7 +106,12 @@ fn size(p: &Path) -> u64 {
 
 fn copy(from: &Path, to: &Path) -> Result<()> {
     let m = std::fs::symlink_metadata(from)?;
-    if m.is_dir() {
+    if m.file_type().is_symlink() {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(std::fs::read_link(from)?, to)?;
+        #[cfg(not(unix))]
+        bail!("a link cannot be kept");
+    } else if m.is_dir() {
         std::fs::create_dir_all(to)?;
         for e in std::fs::read_dir(from)? {
             let e = e?;
@@ -106,13 +125,27 @@ fn copy(from: &Path, to: &Path) -> Result<()> {
 
 /// Keeps a copy of `path` for this task.
 fn keep(task: &str, path: &Path) -> Result<Option<PathBuf>> {
-    if size(path) > MAX_COPY {
+    let n = size(path);
+    if n > MAX_COPY {
         return Ok(None);
     }
     let d = dir().join(safe(task)).join("files");
-    std::fs::create_dir_all(&d)?;
+    private(&d)?;
+    // Room for this copy: the oldest tasks go first, never this one.
+    for (_, t) in tasks().into_iter().rev().filter(|t| t.1 != safe(task)) {
+        if size(&dir()) + n <= MAX_ALL {
+            break;
+        }
+        let _ = std::fs::remove_dir_all(dir().join(t));
+    }
+    if size(&dir()) + n > MAX_ALL || crate::tools::free_space(&d).is_some_and(|f| f < n + LEAVE_FREE.min(n * 20)) {
+        return Ok(None);
+    }
     let to = d.join(uuid::Uuid::new_v4().simple().to_string());
-    copy(path, &to)?;
+    if let Err(e) = copy(path, &to) {
+        let _ = if to.is_dir() { std::fs::remove_dir_all(&to) } else { std::fs::remove_file(&to) };
+        return Err(e);
+    }
     Ok(Some(to))
 }
 
@@ -130,6 +163,8 @@ pub fn before_write(task: &str, path: &Path) -> Change {
     if !path.exists() {
         return Change::Write { path: path.into(), backup: None, wrote: 0 };
     }
+    // Writing goes through a link, so the file behind it is the one to keep.
+    let path = &std::fs::canonicalize(path).unwrap_or_else(|_| path.into());
     match keep(task, path) {
         Ok(Some(b)) => Change::Write { path: path.into(), backup: Some(b), wrote: 0 },
         _ => Change::Lost { what: format!("the old version of {}", path.display()) },
@@ -198,14 +233,24 @@ pub fn undo(task: &str) -> Result<String> {
     if list.iter().all(|c| matches!(c, Change::Lost { .. })) {
         bail!("there is nothing to undo");
     }
-    let (mut done, mut left) = (Vec::new(), Vec::new());
+    let (mut done, mut left, mut again) = (Vec::new(), Vec::new(), Vec::new());
     for c in list.iter().rev() {
         match put_back(c) {
-            Ok(s) => done.push(s),
-            Err(e) => left.push(format!("{e:#}")),
+            Ok(Ok(s)) => done.push(s),
+            Ok(Err(why)) => left.push(why),
+            // A full disk or an open file: the copy stays, and undo can be tried again.
+            Err(e) => {
+                left.push(format!("{e:#} (press Undo again when that is solved)"));
+                again.push(c.clone());
+            }
         }
     }
-    let _ = std::fs::remove_dir_all(dir().join(safe(task)));
+    again.reverse();
+    if again.is_empty() {
+        let _ = std::fs::remove_dir_all(dir().join(safe(task)));
+    } else {
+        store(task, &again)?;
+    }
     let mut s = format!("put back {} change(s)", done.len());
     if !done.is_empty() {
         s.push_str(&format!(":\n{}", done.join("\n")));
@@ -216,15 +261,29 @@ pub fn undo(task: &str) -> Result<String> {
     Ok(s)
 }
 
-fn put_back(c: &Change) -> Result<String> {
-    match c {
+/// Copies next to the target first and swaps then, so a full disk or a crash
+/// never leaves half a file.
+fn swap_in(backup: &Path, path: &Path) -> Result<()> {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let tmp = path.with_file_name(format!(".{name}.seadive-undo"));
+    let r = copy(backup, &tmp).and_then(|_| Ok(std::fs::rename(&tmp, path)?));
+    if r.is_err() {
+        let _ = if tmp.is_dir() { std::fs::remove_dir_all(&tmp) } else { std::fs::remove_file(&tmp) };
+    }
+    r.with_context(|| format!("could not restore {}", path.display()))
+}
+
+/// The inner error is a decision (this stays as it is); the outer one is a
+/// failure that may go away.
+fn put_back(c: &Change) -> Result<std::result::Result<String, String>> {
+    Ok(match c {
         Change::Write { path, backup, wrote } => {
             if path.exists() && print_of(path) != *wrote {
-                bail!("{} was changed after the task, so it stays", path.display());
+                return Ok(Err(format!("{} was changed after the task, so it stays", path.display())));
             }
             match backup {
                 Some(b) => {
-                    std::fs::copy(b, path).with_context(|| format!("restoring {}", path.display()))?;
+                    swap_in(b, path)?;
                     Ok(format!("restored {}", path.display()))
                 }
                 None => {
@@ -236,27 +295,33 @@ fn put_back(c: &Change) -> Result<String> {
             }
         }
         Change::Move { from, to } => {
-            if from.exists() {
-                bail!("{} exists again, so {} stays where it is", from.display(), to.display());
+            if !to.exists() {
+                return Ok(Err(format!("{} is not there any more", to.display())));
             }
-            std::fs::rename(to, from).with_context(|| format!("moving {} back", to.display()))?;
+            if from.exists() {
+                return Ok(Err(format!("{} exists again, so {} stays where it is", from.display(), to.display())));
+            }
+            if let Some(d) = from.parent() {
+                std::fs::create_dir_all(d)?;
+            }
+            crate::tools::move_path(to, from).with_context(|| format!("could not move {} back", to.display()))?;
             Ok(format!("moved {} back", from.display()))
         }
-        Change::Mkdir { path } => {
-            // Only an empty folder goes, so nothing you put in it is lost.
-            std::fs::remove_dir(path).with_context(|| format!("{} is not empty or is gone", path.display()))?;
-            Ok(format!("removed the folder {}", path.display()))
-        }
+        // Only an empty folder goes, so nothing you put in it is lost.
+        Change::Mkdir { path } => match std::fs::remove_dir(path) {
+            Ok(()) => Ok(format!("removed the folder {}", path.display())),
+            Err(_) => Err(format!("the folder {} is not empty or is gone", path.display())),
+        },
         Change::Delete { path, backup } => {
             if path.exists() {
-                bail!("{} exists again", path.display());
+                return Ok(Err(format!("{} exists again", path.display())));
             }
             if let Some(d) = path.parent() {
                 std::fs::create_dir_all(d)?;
             }
-            copy(backup, path)?;
+            swap_in(backup, path)?;
             Ok(format!("brought back {}", path.display()))
         }
-        Change::Lost { what } => bail!("{what}"),
-    }
+        Change::Lost { what } => Err(what.clone()),
+    })
 }

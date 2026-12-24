@@ -9,9 +9,10 @@ use anyhow::{bail, Context, Result};
 use serde_json::Value;
 
 fn releases() -> String {
+    // Only test builds look anywhere else: a setting could point to a false release.
     std::env::var("SEADIVE_RELEASES")
         .ok()
-        .filter(|v| !v.is_empty())
+        .filter(|v| cfg!(debug_assertions) && !v.is_empty())
         .unwrap_or_else(|| "https://api.github.com/repos/qasimrazamalik-coder/seadive/releases/latest".into())
 }
 
@@ -56,6 +57,9 @@ pub async fn check() -> Result<Option<String>> {
 }
 
 async fn get(url: &str) -> Result<Vec<u8>> {
+    if !cfg!(debug_assertions) && !url.starts_with("https://github.com/qasimrazamalik-coder/seadive/releases/") {
+        bail!("the download is not on SeaDive's own release page, so it was not installed");
+    }
     let r = http()?.get(url).timeout(Duration::from_secs(900)).send().await?.error_for_status()?;
     Ok(r.bytes().await?.to_vec())
 }
@@ -64,6 +68,9 @@ async fn get(url: &str) -> Result<Vec<u8>> {
 /// it runs from the next start.
 pub async fn install(exe: &Path) -> Result<String> {
     use sha2::Digest;
+    if DONE.load(SeqCst) {
+        bail!("the new version is installed; close SeaDive and start it again");
+    }
     let v = latest().await?;
     let tag = v["tag_name"].as_str().unwrap_or("").trim_start_matches('v').to_string();
     if !newer(&tag, env!("CARGO_PKG_VERSION")) {
@@ -87,7 +94,25 @@ pub async fn install(exe: &Path) -> Result<String> {
     }
     let exe = exe.to_path_buf();
     tokio::task::spawn_blocking(move || put_in_place(&data, &name, &exe)).await??;
+    DONE.store(!cfg!(debug_assertions), SeqCst);
     Ok(tag)
+}
+
+/// Installed already, but this is still the old one running.
+static DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+use std::sync::atomic::Ordering::SeqCst;
+
+/// The installer uses the same name.
+fn old_name(exe: &Path) -> std::path::PathBuf {
+    let n = exe.file_name().unwrap_or_default().to_string_lossy();
+    exe.with_file_name(format!("{n}.old"))
+}
+
+/// Removes the version before this one, which could not go while it ran.
+pub fn tidy() {
+    if let Ok(exe) = std::env::current_exe() {
+        let _ = std::fs::remove_file(old_name(&exe));
+    }
 }
 
 fn put_in_place(data: &[u8], name: &str, exe: &Path) -> Result<()> {
@@ -116,7 +141,7 @@ fn put_in_place(data: &[u8], name: &str, exe: &Path) -> Result<()> {
         bail!("the update has no program in it");
     }
     // A running program can be renamed but not overwritten on Windows.
-    let old = exe.with_extension("old");
+    let old = old_name(exe);
     let _ = std::fs::remove_file(&old);
     std::fs::rename(exe, &old).context("moving the old version aside")?;
     if let Err(e) = std::fs::rename(&new, exe) {
@@ -128,10 +153,12 @@ fn put_in_place(data: &[u8], name: &str, exe: &Path) -> Result<()> {
 
 /// Offers a new version in the app, once a day at most.
 pub async fn run_forever(engine: std::sync::Arc<crate::engine::Engine>) {
+    tidy();
     tokio::time::sleep(Duration::from_secs(20)).await;
     loop {
         if engine.cfg().check_updates {
             match check().await {
+                Ok(Some(_)) if DONE.load(SeqCst) => {}
                 Ok(Some(version)) => {
                     *engine.new_version.lock().unwrap() = Some(version.clone());
                     engine.prompts.emit(crate::prompt::UiEvent::Update { version });

@@ -81,7 +81,16 @@ pub async fn answer(e: &Arc<Engine>, history: &[Turn], text: &str) -> Result<Rep
         ask.push_str(&format!("{who}: {}\n", crate::tools::clip(&t.text, 600)));
     }
     ask.push_str(&format!("User: {}\n\nWrite your lines.", crate::tools::clip(text, 2000)));
-    let r = crate::team::ask(&planners, RULES, &ask).await?;
+    let before = e.guard.stops.load(std::sync::atomic::Ordering::SeqCst);
+    let halt = async {
+        while e.guard.stops.load(std::sync::atomic::Ordering::SeqCst) == before {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+    };
+    let r = tokio::select! {
+        r = crate::team::ask(&planners, RULES, &ask) => r?,
+        _ = halt => anyhow::bail!("stopped"),
+    };
     Ok(parse(&r))
 }
 

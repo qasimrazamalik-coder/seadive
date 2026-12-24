@@ -22,7 +22,8 @@ pub fn new_address() -> String {
 /// The server and the topic of an address.
 fn split(address: &str) -> Option<(&str, &str)> {
     let a = address.trim().trim_end_matches('/');
-    let (server, topic) = a.rsplit_once('/')?;
+    // A name alone is a topic on the public server.
+    let (server, topic) = a.rsplit_once('/').unwrap_or(("https://ntfy.sh", a));
     let ok = topic.len() >= 12 && topic.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
     (server.starts_with("http") && server.contains("://") && server.len() > 9 && ok).then_some((server, topic))
 }
@@ -81,7 +82,7 @@ pub async fn run_forever(engine: Arc<Engine>) {
                 // The parts of a split job report through the job itself; what you just watched needs no alert.
                 let part = rec.as_ref().is_some_and(|r| r.parent.is_some());
                 let ms = rec.and_then(|r| Some(r.ended_ms?.saturating_sub(r.started_ms))).unwrap_or(u64::MAX);
-                if part || state == "stopped" || ms < cfg.phone_after_s * 1000 {
+                if part || state == "stopped" || ms < cfg.phone_after_s * 1000 && state != "needsinput" {
                     continue;
                 }
                 let title = if state == "done" { "Done" } else { "Not finished" };
@@ -95,13 +96,17 @@ pub async fn run_forever(engine: Arc<Engine>) {
                            "method": "POST", "body": format!("{id} {word}"), "clear": true})
                 };
                 match kind {
-                    "confirm" if cfg.phone_answers => {
+                    "confirm" if cfg.phone_answers && !id.is_empty() => {
                         let b = json!([press("Yes, do it", "yes"), press("No", "no")]);
                         send(&to, "Are you sure?", &text, true, b).await
                     }
-                    "text" if cfg.phone_answers => {
+                    "text" if cfg.phone_answers && !id.is_empty() => {
                         let t = format!("{text}\n\nTo answer, write to the topic {topic}-reply in the ntfy app.");
                         send(&to, "SeaDive asks", &t, true, Value::Null).await
+                    }
+                    "confirm_here" => {
+                        let t = format!("{text}\n\nThis one can only be answered in the SeaDive app.");
+                        send(&to, "Are you sure?", &t, true, Value::Null).await
                     }
                     "secret" => {
                         send(&to, "SeaDive needs a password", "Type it in the SeaDive app.", true, Value::Null).await
@@ -193,6 +198,7 @@ mod tests {
     fn addresses() {
         assert!(valid(&new_address()));
         assert_ne!(new_address(), new_address());
+        assert_eq!(split("seadive-0123456789"), Some(("https://ntfy.sh", "seadive-0123456789")));
         for bad in ["", "ntfy.sh/x", "https://ntfy.sh/short", "https://ntfy.sh/", "https://ntfy.sh/has space here ok"] {
             assert!(!valid(bad), "{bad}");
         }
@@ -206,6 +212,7 @@ mod tests {
         // A stray "yes" approves nothing, and passwords never come this way.
         assert!(read_answer("yes", &q("confirm")).is_none());
         assert!(read_answer("zzz yes", &q("confirm")).is_none());
+        assert!(read_answer("abc123 yes", &q("confirm_here")).is_none(), "payments and wipes only at the computer");
         assert!(read_answer("abc123 hunter2", &q("secret")).is_none());
         assert!(read_answer("hunter2", &q("secret")).is_none());
         assert!(

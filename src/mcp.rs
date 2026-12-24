@@ -138,6 +138,8 @@ impl Server {
                 let mut report = Vec::new();
                 let mut last_label: Option<String> = None;
                 e.guard.begin_task();
+                // What one call changes is undone together.
+                let undo_id = format!("act-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
                 for line in cmds.lines() {
                     let cmd = match parse_line(line) {
                         Ok(Some(c)) => c,
@@ -152,7 +154,8 @@ impl Server {
                             break;
                         }
                     };
-                    let o = e.execute(&cmd, last_label.as_deref(), false).await;
+                    let act = e.execute(&cmd, last_label.as_deref(), false);
+                    let o = crate::undo::TASK.scope(undo_id.clone(), act).await;
                     if let crate::command::Cmd::Click { .. } = cmd {
                         last_label = e.label_of(e.last_observation().as_deref(), &cmd);
                     }

@@ -195,15 +195,50 @@ pub fn move_path(from: &Path, to: &Path) -> Result<String> {
     Ok(format!("moved {} to {}", from.display(), to.display()))
 }
 
+/// Free bytes on the disk that holds `p`.
+pub fn free_space(p: &Path) -> Option<u64> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let c = std::ffi::CString::new(p.as_os_str().as_bytes()).ok()?;
+        let mut v: libc::statvfs = unsafe { std::mem::zeroed() };
+        #[allow(clippy::unnecessary_cast)] // the types differ between systems
+        return (unsafe { libc::statvfs(c.as_ptr(), &mut v) } == 0).then_some(v.f_bavail as u64 * v.f_frsize as u64);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        let w: Vec<u16> = p.as_os_str().encode_wide().chain([0]).collect();
+        let mut free = 0u64;
+        let ok = unsafe {
+            windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(
+                w.as_ptr(),
+                &mut free,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+        return (ok != 0).then_some(free);
+    }
+    #[allow(unreachable_code)]
+    None
+}
+
 /// Moves a file or folder to the Recycle Bin (Windows) or Trash (macOS, Linux).
 pub fn trash(path: &Path) -> Result<String> {
-    if !path.exists() {
+    if std::fs::symlink_metadata(path).is_err() {
         bail!("{} does not exist", path.display());
     }
     if is_protected(path) {
         bail!("{} is protected and will not be deleted", path.display());
     }
-    let abs = std::fs::canonicalize(path)?;
+    // A link goes itself, not the file behind it.
+    let abs = match (path.is_symlink(), path.parent(), path.file_name()) {
+        (true, Some(d), Some(n)) => {
+            std::fs::canonicalize(if d.as_os_str().is_empty() { Path::new(".") } else { d })?.join(n)
+        }
+        _ => std::fs::canonicalize(path)?,
+    };
     os_trash(&abs)?;
     if abs.exists() {
         bail!("{} is still there after moving it to the trash", abs.display());

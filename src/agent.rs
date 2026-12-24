@@ -263,6 +263,11 @@ async fn run_inner(
     let mut strong_left = 0u32;
     // A cheaper model for steps that only work with text.
     let mut cheap = cfg.cheap.as_deref().and_then(|s| crate::provider::tuned(&cfg, s).ok()).filter(|p| p.ready());
+    for (key, s) in [("strong", &cfg.strong), ("cheap", &cfg.cheap)] {
+        if let Some(Err(e)) = s.as_deref().map(|s| crate::provider::tuned(&cfg, s)) {
+            emit(tx, Event::Status { text: format!("the setting {key} is not used: {e}") });
+        }
+    }
     let mut text_only = false;
     let mut screen_used = false;
     let mut stuck = 0u32;
@@ -360,6 +365,7 @@ async fn run_inner(
                 stuck: &mut stuck,
                 text_only: &mut text_only,
                 screen_used: &mut screen_used,
+                judge: &planners[current],
             };
             let turn = one_turn(engine, p, decider, task, &system, &user, &obs, picture, step, speak, &mut st);
             let r = crate::engine::COORDS.scope(coords, turn).await;
@@ -367,7 +373,10 @@ async fn run_inner(
                 Ok((turn, ran)) => {
                     outage = None;
                     strong_left = strong_left.saturating_sub(1);
-                    if ran == 0 && matches!(turn, Turn::Next) {
+                    if ran == 0 && matches!(turn, Turn::Next) && helper.is_some() {
+                        emit(tx, Event::Status { text: format!("{} wrote no commands; going on without it", p.id()) });
+                        (cheap, strong, strong_left) = (None, None, 0);
+                    } else if ran == 0 && matches!(turn, Turn::Next) {
                         empty_turns += 1;
                         history.push("your last reply had no valid command; write commands from the list only".into());
                     } else {
@@ -552,6 +561,8 @@ struct TurnState<'a> {
     text_only: &'a mut bool,
     /// The task has clicked or typed on the screen.
     screen_used: &'a mut bool,
+    /// Who checks "done": the main model, not a helper that may not see well.
+    judge: &'a Provider,
 }
 
 /// One model reply, its lines run as they stream in. `Err` only when the
@@ -585,6 +596,7 @@ async fn one_turn(
     let mut buf = String::new();
     let mut in_think = false;
     let mut ran = 0usize;
+    let mut fields = 0usize;
     let mut stop_reading = false;
     let mut stream_open = true;
     let mut first_chunk_ms: Option<u64> = None;
@@ -600,7 +612,18 @@ async fn one_turn(
     'turn: loop {
         let mut lines: Vec<String> = Vec::new();
         if stream_open {
-            match crx.recv().await {
+            let chunk = loop {
+                tokio::select! {
+                    c = crx.recv() => break c,
+                    _ = tokio::time::sleep(Duration::from_millis(100)) => {
+                        if matches!(engine.guard.check(), Some(Interrupt::Stop)) {
+                            end = Some(finish(State::Stopped, "stopped by you".into(), st.answers));
+                            break 'turn;
+                        }
+                    }
+                }
+            };
+            match chunk {
                 Some(chunk) => {
                     first_chunk_ms.get_or_insert(t_model.elapsed().as_millis() as u64);
                     buf.push_str(&chunk);
@@ -615,17 +638,11 @@ async fn one_turn(
             lines.push(std::mem::take(&mut buf));
         }
         for raw in lines {
-            let line = raw.trim();
-            if line.contains("<think>") {
-                in_think = !line.contains("</think>");
-                continue;
-            }
-            if in_think {
-                if line.contains("</think>") {
-                    in_think = false;
-                }
-                continue;
-            }
+            // Thoughts may end, or begin, in the middle of a line.
+            let whole = if in_think { format!("<think>{raw}") } else { raw };
+            in_think = whole.rfind("<think>") > whole.rfind("</think>");
+            let line = crate::provider::no_thoughts(&whole);
+            let line = line.trim();
             let mut cmd = match command::parse_line(line) {
                 Ok(Some(c)) => c,
                 Ok(None) => continue,
@@ -635,12 +652,22 @@ async fn one_turn(
                 }
             };
             ran += 1;
-            if ran > cfg.max_lines_per_turn {
+            // Filling a form is one thing, however many fields it has.
+            let field = matches!(cmd, Cmd::BrowserType { .. } | Cmd::BrowserSelect { .. });
+            fields += field as usize;
+            if ran - fields > cfg.max_lines_per_turn.max(1) || fields > 40 {
+                st.history.push(format!(
+                    "only the lines before `{cmd}` ran, that is the most for one reply; write the rest again"
+                ));
                 stop_reading = true;
                 break 'turn;
             }
             let line_ready_ms = t_model.elapsed().as_millis() as u64;
             emit(tx, Event::Line { text: cmd.to_string() });
+            if matches!(engine.guard.check(), Some(Interrupt::Stop)) {
+                end = Some(finish(State::Stopped, "stopped by you".into(), st.answers));
+                break 'turn;
+            }
             match &cmd {
                 Cmd::Done { summary } => {
                     let own;
@@ -651,7 +678,7 @@ async fn one_turn(
                             && !matches!(planner.kind, Kind::Mock | Kind::Codex)
                             && st.done_lines.iter().any(|l| acts_on_screen(l)) =>
                         {
-                            own = Decider { provider: planner.clone() };
+                            own = Decider { provider: st.judge.clone() };
                             Some(&own)
                         }
                         None => None,

@@ -185,6 +185,8 @@ impl PromptHub {
 
     async fn via_ui(&self, kind: &'static str, text: &str) -> Option<Answer> {
         if !self.has_ui() {
+            // A window on the computer asks; the phone alert should still say so.
+            self.emit(UiEvent::Prompt { id: String::new(), kind, text: text.to_string() });
             return None;
         }
         let id = uuid::Uuid::new_v4().simple().to_string()[..10].to_string();
@@ -206,8 +208,17 @@ impl PromptHub {
 
     /// "Are you sure?" `false` on no, timeout or when nobody can be asked.
     pub async fn confirm(&self, summary: &str) -> bool {
+        self.sure("confirm", summary).await
+    }
+
+    /// The same for payments and wipes: never answered from the phone alerts.
+    pub async fn confirm_here(&self, summary: &str) -> bool {
+        self.sure("confirm_here", summary).await
+    }
+
+    async fn sure(&self, kind: &'static str, summary: &str) -> bool {
         let Some(_one) = self.unless_stopped(self.one.lock()).await else { return false };
-        if let Some(Answer::Confirm(ok)) = self.via_ui("confirm", summary).await {
+        if let Some(Answer::Confirm(ok)) = self.via_ui(kind, summary).await {
             return ok;
         }
         let c = self.fallback;

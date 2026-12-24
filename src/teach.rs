@@ -7,9 +7,10 @@
 //! save, and leaves out SeaDive's own window. Text typed into a password field is
 //! never kept: the step says "password" and the vault fills it in later.
 
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{bail, Result};
 use tokio::sync::mpsc::UnboundedSender;
@@ -159,6 +160,7 @@ struct Look {
     window: String,
     /// `None` when this system does not tell.
     secret_focus: Option<bool>,
+    begun: Option<Instant>,
 }
 
 #[derive(Default)]
@@ -218,22 +220,28 @@ impl Teacher {
             let t = self.clone();
             move || t.is_on() && t.run.load(Ordering::SeqCst) == my
         };
-        let (l2, live2, desk) = (look.clone(), live.clone(), engine.desk.clone());
+        let (l2, live2, desk, t2) = (look.clone(), live.clone(), engine.desk.clone(), self.clone());
         tokio::spawn(async move {
-            let t0 = std::time::Instant::now();
+            let t0 = Instant::now();
             // Nobody shows a job for half an hour; do not keep watching by accident.
             while live2() && t0.elapsed() < Duration::from_secs(1800) {
+                let begun = Instant::now();
                 let l = desk
-                    .run(|d| {
+                    .run(move |d| {
                         let window = d.window_title().unwrap_or_default();
+                        let secret_focus = d.focus_is_password();
                         let elements = if ours(&window) { Vec::new() } else { d.elements(300).unwrap_or_default() };
-                        Ok(Look { elements, window, secret_focus: d.focus_is_password() })
+                        Ok(Look { elements, window, secret_focus, begun: Some(begun) })
                     })
                     .await;
                 if let Ok(l) = l {
                     *l2.lock().unwrap() = l;
                 }
-                tokio::time::sleep(Duration::from_millis(250)).await;
+                tokio::time::sleep(Duration::from_millis(150)).await;
+            }
+            // Keys are only kept while somebody checks where they go.
+            if live2() {
+                t2.on.store(false, Ordering::SeqCst);
             }
         });
         let size = {
@@ -248,52 +256,67 @@ impl Teacher {
             let mut buttons = state.get_mouse().button_pressed;
             // The field the typing goes to, for systems that do not name the focus.
             let mut last: Option<Element> = None;
+            let mut waiting: VecDeque<Seen> = VecDeque::new();
+            // Which number the right button has differs between systems.
+            let right_button = if cfg!(target_os = "linux") { 3 } else { 2 };
             while live() {
                 std::thread::sleep(Duration::from_millis(7));
                 let m = state.get_mouse();
                 let now_keys = state.get_keys();
                 let l = look.lock().unwrap().clone();
-                let down = |i: usize| m.button_pressed.get(i) == Some(&true) && buttons.get(i) != Some(&true);
-                for (i, right) in [(1, false), (3, true), (2, true)] {
-                    // Which number the right button has differs between systems.
-                    if !down(i)
-                        || (i == 2 && !cfg!(target_os = "macos"))
-                        || ours(&l.window)
-                        || l.window.is_empty() && l.elements.is_empty()
-                    {
+                let (mx, my) = crate::desk::pixels(m.coords);
+                let skip = ours(&l.window) || l.window.is_empty() && l.elements.is_empty();
+                for (i, right) in [(1, false), (right_button, true)] {
+                    if m.button_pressed.get(i) != Some(&true) || buttons.get(i) == Some(&true) || skip {
                         continue;
                     }
-                    let element = at(&l, m.coords.0, m.coords.1);
+                    let element = at(&l, mx, my);
                     last = element.clone();
-                    let (x, y) = ((m.coords.0 - origin.0) as f32 / w, (m.coords.1 - origin.1) as f32 / h);
+                    let (x, y) = ((mx - origin.0) as f32 / w, (my - origin.1) as f32 / h);
                     let s = Spot { element, window: l.window.clone(), x, y };
-                    t.notes.lock().unwrap().click(s, right, crate::now_ms());
+                    waiting.push_back(Seen::Click(s, right, crate::now_ms()));
                 }
                 if !ours(&l.window) {
-                    let held = |a: Keycode, b: Keycode| now_keys.contains(&a) || now_keys.contains(&b);
-                    let shift = held(Keycode::LShift, Keycode::RShift);
+                    let held = |k: &[Keycode]| k.iter().any(|k| now_keys.contains(k));
+                    let shift = held(&[Keycode::LShift, Keycode::RShift]);
                     let mut mods = Vec::new();
-                    if held(Keycode::LControl, Keycode::RControl) {
+                    if held(&[Keycode::LControl, Keycode::RControl]) {
                         mods.push("ctrl");
                     }
-                    if held(Keycode::LAlt, Keycode::RAlt) {
+                    if held(&[Keycode::LAlt, Keycode::RAlt, Keycode::LOption, Keycode::ROption]) {
                         mods.push("alt");
                     }
-                    if held(Keycode::LMeta, Keycode::RMeta) {
+                    if held(&[Keycode::LMeta, Keycode::RMeta, Keycode::Command, Keycode::RCommand]) {
                         mods.push("meta");
                     }
                     for k in now_keys.iter().filter(|k| !keys.contains(k)) {
                         let name = format!("{k:?}");
-                        if name == "Tab" && l.secret_focus.is_none() {
-                            // Unknown where the focus went: if there is a password field, assume it.
-                            last = l.elements.iter().find(|e| e.role == "password").cloned();
+                        let before = secret_field(&l, last.as_ref());
+                        if name == "Tab" {
+                            last = None; // the focus went on, nobody says where
                         }
-                        let in_password = l.secret_focus.unwrap_or(false)
-                            || last.as_ref().is_some_and(|e| e.role == "password") && l.secret_focus != Some(false);
-                        let secret = in_password.then(|| {
-                            last.as_ref().filter(|e| e.role == "password").map(|e| e.name.clone()).unwrap_or_default()
-                        });
-                        t.notes.lock().unwrap().key(&name, shift, &mods, secret.as_deref());
+                        let (mods, field) = (mods.clone(), last.clone());
+                        waiting.push_back(Seen::Key { name, shift, mods, at: Instant::now(), before, field });
+                    }
+                }
+                // A key is written down only after a look that began later has said what
+                // kind of field it went to. Password if it was one before or after.
+                while let Some(e) = waiting.front() {
+                    let known = match e {
+                        Seen::Click(..) => true,
+                        Seen::Key { at, .. } => l.begun.is_some_and(|b| b > *at),
+                    };
+                    if !known {
+                        break;
+                    }
+                    let mut notes = t.notes.lock().unwrap();
+                    match waiting.pop_front() {
+                        Some(Seen::Click(s, right, ms)) => notes.click(s, right, ms),
+                        Some(Seen::Key { name, shift, mods, before, field, .. }) => {
+                            let secret = before.or_else(|| secret_field(&l, field.as_ref()));
+                            notes.key(&name, shift, &mods, secret.as_deref());
+                        }
+                        None => {}
                     }
                 }
                 keys = now_keys;
@@ -301,6 +324,32 @@ impl Teacher {
             }
         })?;
         Ok(())
+    }
+}
+
+/// Something the person did, until it is clear whether it may be written down.
+enum Seen {
+    Click(Spot, bool, u64),
+    Key {
+        name: String,
+        shift: bool,
+        mods: Vec<&'static str>,
+        at: Instant,
+        before: Option<String>,
+        field: Option<Element>,
+    },
+}
+
+/// The name of the password field that typing goes to now, `None` when it goes
+/// somewhere else. When nobody can tell, a password field on the screen is enough
+/// to say yes: a missing text is easy to add, a password in a file is not.
+fn secret_field(l: &Look, last: Option<&Element>) -> Option<String> {
+    let named = last.filter(|e| e.role == "password").map(|e| e.name.clone());
+    match (l.secret_focus, &named, last) {
+        (Some(true), ..) => Some(named.unwrap_or_default()),
+        (_, Some(_), _) => named,
+        (None, None, None) => l.elements.iter().find(|e| e.role == "password").map(|e| e.name.clone()),
+        _ => None,
     }
 }
 
@@ -346,11 +395,22 @@ async fn find(engine: &Arc<Engine>, s: &Step, tx: &UnboundedSender<Event>) -> Re
     let want = stable(window);
     if !want.is_empty() {
         let now = engine.desk.run(|d| Ok(d.window_title())).await.ok().flatten().unwrap_or_default();
-        if !now.to_lowercase().contains(&want.to_lowercase()) {
-            let c = Cmd::Window { action: WinAction::Focus, title: want.to_string() };
-            let o = engine.execute(&c, None, false).await;
-            let _ = tx.send(Event::Action { outcome: o.clone() });
-            if o.status != Status::Done {
+        let good = |t: &str| !ours(t) && t.to_lowercase().contains(&want.to_lowercase());
+        if !good(&now) {
+            // The whole title first: "Google Chrome" alone could be SeaDive's own page.
+            let mut open = false;
+            for title in [window.as_str(), want] {
+                let c = Cmd::Window { action: WinAction::Focus, title: title.to_string() };
+                let o = engine.execute(&c, None, false).await;
+                let _ = tx.send(Event::Action { outcome: o.clone() });
+                let front = engine.desk.run(|d| Ok(d.window_title())).await.ok().flatten();
+                // The simulated screen has no titles.
+                if o.status == Status::Done && front.is_none_or(|t| good(&t)) {
+                    open = true;
+                    break;
+                }
+            }
+            if !open {
                 bail!("the window \"{want}\" is not open");
             }
         }
@@ -424,6 +484,21 @@ mod tests {
         assert_eq!(s.len(), 3, "{s:?}");
         assert_eq!(s[1], Step::Secret { name: "Password".into() });
         assert!(!format!("{s:?}").to_lowercase().contains("secret t") && !format!("{s:?}").contains("Type"));
+    }
+
+    #[test]
+    fn unknown_focus_counts_as_a_password_when_there_is_one() {
+        let e = |role: &str| Element { name: role.into(), role: role.into(), ..Default::default() };
+        let l =
+            |f, r: &[&str]| Look { secret_focus: f, elements: r.iter().map(|r| e(r)).collect(), ..Default::default() };
+        // A login page that put the cursor there by itself, on a system that names no focus.
+        assert!(secret_field(&l(None, &["edit", "password"]), None).is_some());
+        assert!(secret_field(&l(None, &["edit"]), None).is_none());
+        assert!(secret_field(&l(None, &["edit", "password"]), Some(&e("edit"))).is_none());
+        assert!(secret_field(&l(Some(true), &[]), Some(&e("edit"))).is_some());
+        assert!(secret_field(&l(Some(false), &["password"]), None).is_none());
+        // The look is a moment old and still says no: the clicked field decides.
+        assert!(secret_field(&l(Some(false), &[]), Some(&e("password"))).is_some());
     }
 
     #[test]

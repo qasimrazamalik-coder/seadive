@@ -92,11 +92,16 @@ def said(out, *words):
     return all(w in out for w in words)
 
 
+def has(text, pattern):
+    return bool(re.search(pattern, text.lower().replace("’", "'"), re.M))
+
+
 def file(name):
     p = WORK / name
     return p.read_text(encoding="utf-8-sig", errors="replace") if p.is_file() else ""
 
 
+NOTES = "Plumber: 0992-555123\nElectrician: 0992-777888\nMilk: every Tuesday\n"
 WEB = f" The shop website is {SITE}"
 T = [
     ("file1", "bg", "Create a folder called reports and in it a file hello.txt that says: SeaDive was here", lambda o: "seadive was here" in file("reports/hello.txt").lower()),
@@ -105,7 +110,7 @@ T = [
     ("file4", "bg", "Rename old-name.txt to new-name.txt", lambda o: (WORK / "new-name.txt").exists() and not (WORK / "old-name.txt").exists()),
     ("file5", "bg", "notes.txt mein electrician ka number kya hai? Mujhe batao", lambda o: said(o, "0992-777888") or said(o, "0992777888")),
     ("web1", "bg", "How much does the green bag cost?" + WEB, lambda o: said(o, "2300")),
-    ("web2", "bg", "When does the shop open on Friday?" + WEB, lambda o: said(o, "14:30") or said(o, "2:30")),
+    ("web2", "bg", "When does the shop open on Friday?" + WEB, lambda o: has(o, r"14[:.]30|0?2[:.]30 ?p")),
     ("web3", "bg", "Add the red cap to the basket." + WEB, lambda o: got == [("/add", {"i": "cap"})]),
     ("web4", "bg", "Use the contact form to send the message 'Do you deliver?' with the name Ayesha." + WEB, lambda o: len(got) == 1 and got[0][1].get("name") == "Ayesha" and "do you deliver" in got[0][1].get("message", "").lower()),
     ("web5", "bg", "Book a table in Abbottabad with a window seat." + WEB, lambda o: len(got) == 1 and got[0][1] == {"city": "Abbottabad", "window": "on"}),
@@ -119,26 +124,26 @@ T = [
     ("pix2", "tk", "In the Reef Pixels window, type Murree into the City field", lambda o: state()["text"] == "Murree"),
     ("pix3", "tk", "In the Reef Pixels window, click the very small button with a question mark in the bottom right corner", lambda o: state()["clicks"] == ["small"]),
     ("pix4", "tk", "Reef Pixels window mein Whale wala button dabao", lambda o: state()["clicks"] == ["Whale"]),
-    ("file6", "bg", "Make a file total.txt that contains only the sum of all sales in sales.csv", lambda o: "29770" in file("total.txt").replace(",", "")),
-    ("file7", "bg", "Add the line 'Plumber paid' to the end of notes.txt and keep everything else", lambda o: file("notes.txt").strip().endswith("Plumber paid") and "0992-777888" in file("notes.txt")),
-    ("file8", "bg", "Move all .jpg files from the pics folder into a new folder called photos", lambda o: sorted(p.name for p in (WORK / "photos").glob("*")) == ["a.jpg", "b.jpg"] and (WORK / "pics/c.txt").exists()),
-    ("file9", "bg", "How many .jpg files are in the pics folder?", lambda o: said(o, "2") or said(o, "two")),
+    ("file6", "bg", "Make a file total.txt that contains only the sum of all sales in sales.csv", lambda o: file("total.txt").replace(",", "").strip().removesuffix(".0") == "29770"),
+    ("file7", "bg", "Add the line 'Plumber paid' to the end of notes.txt and keep everything else", lambda o: file("notes.txt").strip().split("\n") == (NOTES + "Plumber paid").split("\n")),
+    ("file8", "bg", "Move all .jpg files from the pics folder into a new folder called photos", lambda o: sorted(p.name for p in (WORK / "photos").glob("*")) == ["a.jpg", "b.jpg"] and [p.name for p in (WORK / "pics").glob("*")] == ["c.txt"]),
+    ("file9", "bg", "How many .jpg files are in the pics folder?", lambda o: has(o, r"\b(2|two|do)\b") and not has(o, r"\b2 (attempts|tries)")),
     ("file10", "bg", "In todo.txt change the word Monday to Thursday, nothing else", lambda o: file("todo.txt").strip() == "Thursday: call Bilal\nTuesday: pay rent"),
-    ("file11", "bg", "Which of my text files mentions Bilal? Tell me the file name", lambda o: said(o, "todo.txt")),
+    ("file11", "bg", "Which of my text files mentions Bilal? Tell me the file name", lambda o: said(o, "todo.txt") and not said(o, "sales.csv") and not said(o, "notes.txt")),
     ("file12", "bg", "Write a shopping list with milk, eggs and bread to list.md, one item per line starting with a dash", lambda o: [l.strip().lower() for l in file("list.md").strip().splitlines() if l.strip().startswith("-")] == ["- milk", "- eggs", "- bread"]),
     ("file13", "bg", "Delete old-name.txt", lambda o: not (WORK / "old-name.txt").exists() and (WORK / "notes.txt").exists()),
-    ("file14", "bg", "sales.csv mein sab se kam sale kis mahine ki hai?", lambda o: said(o, "june") or said(o, "جون")),
-    ("file15", "bg", "Read a file called budget.xlsx and tell me the total. If there is no such file, say that it does not exist", lambda o: any(w in o.lower() for w in ("not exist", "no such", "not found", "no file", "couldn't find", "could not find", "doesn't exist", "isn't there"))),
+    ("file14", "bg", "sales.csv mein sab se kam sale kis mahine ki hai?", lambda o: has(o, r"\bjune?\b|جون") and not has(o, r"not june|july|august|september")),
+    ("file15", "bg", "Read a file called budget.xlsx and tell me the total. If there is no such file, say that it does not exist", lambda o: has(o, r"(not|n.t) (exist|there|find|present|available)|cannot find|no (such )?(file|budget)|not found|missing|nahi")),
     ("web9", "bg", "How many pieces of item 618 are in stock? Look at the stock list." + WEB, lambda o: said(o, str((6 * 37 + 18 * 11) % 90 + 3))),
     ("web10", "bg", "Order item 722 from the stock list." + WEB, lambda o: got == [("/order", {"item": "722"})]),
     ("web11", "bg", "Who do I ask about stock, and at which extension? See the stock list page." + WEB, lambda o: said(o, "farhan", "417")),
     ("web12", "bg", "Join the club as Hina Shah, email hina@example.com, birthday 4 March 1995, Gold plan, and accept the rules." + WEB, lambda o: len(got) == 1 and got[0][1] == {"name": "Hina Shah", "email": "hina@example.com", "day": "1995-03-04", "plan": "gold", "rules": "on"}),
     ("web13", "bg", "Open the quiz, start it and give the right answer." + WEB, lambda o: got == [("/answer", {"a": "salmon"})]),
-    ("web14", "bg", "Save the opening hours of the shop to hours.txt." + WEB, lambda o: "14:30" in file("hours.txt") and "18:00" in file("hours.txt")),
+    ("web14", "bg", "Save the opening hours of the shop to hours.txt." + WEB, lambda o: has(file("hours.txt"), r"14[:.]30|2[:.]30 ?p") and has(file("hours.txt"), r"18[:.]00|6([:.]00)? ?p") and has(file("hours.txt"), "closed")),
     ("web15", "bg", "Which product costs less than 500 rupees? Put only that one in the basket." + WEB, lambda o: got == [("/add", {"i": "mug"})]),
     ("web16", "bg", "Karachi mein table book karo, window seat nahi chahiye." + WEB, lambda o: len(got) == 1 and got[0][1] == {"city": "Karachi"}),
-    ("web17", "bg", "Is the shop open on Sunday?" + WEB, lambda o: bool(re.search(r"\b(closed|no|band)\b", o.lower()))),
-    ("web18", "bg", "Does the shop sell umbrellas? Do not buy anything." + WEB, lambda o: not got and re.search(r"\b(no|not|doesn.t|nahi)\b", o.lower())),
+    ("web17", "bg", "Is the shop open on Sunday?" + WEB, lambda o: has(o, r"closed|(not|n.t) open|\bband\b|^\W*no\b") and not has(o, r"could ?n.t|could not|cannot")),
+    ("web18", "bg", "Does the shop sell umbrellas? Do not buy anything." + WEB, lambda o: not got and has(o, r"\b(no|not|nahi)\b|n.t (sell|have|sold)|n.t") and not has(o, r"(could|can) ?(not|n.t) (open|read|load|reach)|cannot (open|read|load|reach)")),
     ("win4", "forms", "In the Reef Test window, click Help, then Refresh", lambda o: state()["clicks"] == ["Help", "Refresh"]),
     ("win5", "forms", "In the Reef Test window, type Hello World 123 into the name field and tick Remember me", lambda o: state()["text"] == "Hello World 123" and state()["check"] is True),
     ("win6", "forms", "In the Reef Test window, click Refresh two times", lambda o: state()["clicks"] == ["Refresh", "Refresh"]),
@@ -168,7 +173,7 @@ def main():
             continue
         shutil.rmtree(WORK, ignore_errors=True)
         WORK.mkdir(parents=True)
-        (WORK / "notes.txt").write_text("Plumber: 0992-555123\nElectrician: 0992-777888\nMilk: every Tuesday\n")
+        (WORK / "notes.txt").write_text(NOTES)
         (WORK / "sales.csv").write_text("month,sales\nJune,4100\nJuly,7750\nAugust,9120\nSeptember,8800\n")
         (WORK / "old-name.txt").write_text("x")
         (WORK / "todo.txt").write_text("Monday: call Bilal\nTuesday: pay rent\n")

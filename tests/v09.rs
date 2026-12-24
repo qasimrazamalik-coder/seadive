@@ -344,7 +344,7 @@ async fn typing_into_a_page_never_only_pretends() {
     put("Level", "7").await.unwrap();
     put("Name", "سنا").await.unwrap();
     assert!(put("Day", "4 March").await.unwrap_err().to_string().contains("2026-03-31"));
-    assert!(put("Fixed", "x").await.unwrap_err().to_string().contains("still empty"));
+    assert!(put("Fixed", "x").await.unwrap_err().to_string().contains("locked"));
     put("Day", "1995-03-04").await.unwrap();
     b.select("City", "Karachi").await.unwrap();
     let page = b.read(1, 2000).await.unwrap();
@@ -352,6 +352,110 @@ async fn typing_into_a_page_never_only_pretends() {
         assert!(page.contains(want), "{want}: {page}");
     }
     b.leave().await;
+}
+
+#[tokio::test]
+async fn a_field_that_takes_no_text_says_so_and_changes_nothing() {
+    if seadive::browser::find_browser().is_none() {
+        return;
+    }
+    let html = "<label>First <input id=a value=keep></label><label>Agree <input type=checkbox id=c></label><label>Off <input id=o disabled></label>
+        <button id=b onclick=\"document.title='pressed'\">Send</button><label>Level <input type=range min=1 max=10 value=5 id=r></label>
+        <div style=position:relative><label>Under <input id=u></label><div style='position:absolute;inset:0;background:red'></div></div>
+        <input id=k1 maxlength=1 aria-label='Code 1' oninput='k2.focus()'><input id=k2 maxlength=1 aria-label='Code 2'>";
+    let url = serve(Router::new().route("/", get(move || async move { axum::response::Html(html) }))).await;
+    let mut b = seadive::browser::Browser::new(9781, true, None, home().join("honest-profile"));
+    b.open(&url).await.unwrap();
+    let at = b.locate("First").await.unwrap();
+    b.type_into(&at, "one", false).await.unwrap();
+    for (field, text) in [("Agree", "x"), ("Off", "x"), ("Send", "x"), ("Under", "x"), ("Level", "99")] {
+        let at = b.locate(field).await.unwrap();
+        assert!(b.type_into(&at, text, false).await.is_err(), "{field}");
+    }
+    let at = b.locate("Code 1").await.unwrap();
+    b.type_into(&at, "4", false).await.unwrap();
+    let page = b.read(1, 2000).await.unwrap();
+    for want in ["value \"one\"", "not checked", "value \"5\"", "value \"4\"", "page: \n"] {
+        assert!(page.contains(want), "{want}: {page}");
+    }
+    assert!(b.open("http://127.0.0.1:1/").await.unwrap_err().to_string().contains("did not open"));
+    b.leave().await;
+}
+
+#[tokio::test]
+async fn stop_works_while_the_ai_thinks() {
+    let slow = Router::new()
+        .route("/v1/chat/completions", post(|| async { tokio::time::sleep(Duration::from_secs(30)).await }));
+    let url = serve(slow).await;
+    let p = Provider::parse(&format!("compat:m@{url}/v1"), 40).unwrap();
+    let e = engine(Config { parallel: 1, ..Default::default() });
+    let one = seadive::mcp::spawn_task(e.clone(), vec![p.clone()], None, "x".into(), RunOpts::default());
+    let job = seadive::team::spawn(e.clone(), vec![p], "y".into(), RunOpts::default());
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    let t = std::time::Instant::now();
+    assert!(e.stop_task(&one) && e.stop_task(&job));
+    assert_eq!((finished(&e, &one).await.state, finished(&e, &job).await.state), ("stopped".into(), "stopped".into()));
+    assert!(t.elapsed() < Duration::from_secs(3), "{:?}", t.elapsed());
+}
+
+#[tokio::test]
+async fn a_weak_cheap_model_and_long_forms() {
+    let dir = home().join("weak-work");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("n.txt"), "4711").unwrap();
+    let (main, asked) = model(|q| {
+        if q.contains("STEP 1") {
+            "read_file \"n.txt\"".into()
+        } else if q.contains("only the lines before") {
+            "write_file \"f8.txt\" \"x\"\ndone \"all\"".into()
+        } else {
+            let l: Vec<String> = (0..9).map(|i| format!("write_file \"f{i}.txt\" \"x\"")).collect();
+            format!("<think>write_file \"bad.txt\" \"x\"</think>{}", l.join("\n"))
+        }
+    })
+    .await;
+    let (weak, _) = model(|_| "I think so".into()).await;
+    let cheap = Some(format!("compat:{}@{}", weak.model, weak.base_url));
+    let e = engine(Config { workdir: Some(dir.clone()), cheap, ..Default::default() });
+    let (o, log) = run(&e, &[main], "write files", "weak-1", RunOpts::default()).await;
+    assert_eq!((o.state, o.summary.as_str()), (State::Done, "all"), "{log}");
+    assert!(log.contains("going on without it") && asked.lock().unwrap().len() >= 3, "{log}");
+    assert!((0..9).all(|i| dir.join(format!("f{i}.txt")).exists()) && !dir.join("bad.txt").exists());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn undo_and_links_and_failures() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    let dir = home().join("link-work");
+    std::fs::create_dir_all(dir.join("folder")).unwrap();
+    std::fs::create_dir_all(dir.join("locked")).unwrap();
+    std::fs::write(dir.join("real.txt"), "old").unwrap();
+    std::fs::write(dir.join("locked/a.txt"), "old").unwrap();
+    symlink(dir.join("real.txt"), dir.join("link.txt")).unwrap();
+    symlink(dir.join("real.txt"), dir.join("link2.txt")).unwrap();
+    symlink("../real.txt", dir.join("folder/inner")).unwrap();
+    let e = engine(Config { workdir: Some(dir.clone()), ..Default::default() });
+    let p = mock(&["write_file \"link.txt\" \"new\"\ndelete \"link2.txt\"\ndelete \"folder\"", "done \"ok\""]);
+    run(&e, &[p], "x", "link-1", RunOpts::default()).await;
+    let is_link = |f: &str| dir.join(f).symlink_metadata().is_ok_and(|m| m.is_symlink());
+    assert!(!is_link("link2.txt") && dir.join("real.txt").exists());
+    let said = seadive::undo::undo("link-1").unwrap();
+    assert_eq!(std::fs::read_to_string(dir.join("real.txt")).unwrap(), "old", "{said}");
+    assert!(is_link("link.txt") && is_link("link2.txt") && is_link("folder/inner"), "{said}");
+    // The copies are for your eyes only.
+    let mode = std::fs::metadata(seadive::undo::dir()).unwrap().permissions().mode();
+    assert_eq!(mode & 0o077, 0);
+    // A restore that fails keeps the copy, so it can be tried again.
+    let p = mock(&["write_file \"locked/a.txt\" \"new\"", "done \"ok\""]);
+    run(&e, &[p], "x", "lock-1", RunOpts::default()).await;
+    let block = dir.join("locked/.a.txt.seadive-undo");
+    std::fs::create_dir_all(block.join("x")).unwrap();
+    let said = seadive::undo::undo("lock-1").unwrap();
+    assert!(said.contains("press Undo again"), "{said}");
+    let _ = std::fs::remove_dir_all(&block);
+    seadive::undo::undo("lock-1").unwrap();
+    assert_eq!(std::fs::read_to_string(dir.join("locked/a.txt")).unwrap(), "old");
 }
 
 /// A stand-in for ntfy: keeps what was sent and hands out answers.
