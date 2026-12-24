@@ -26,6 +26,17 @@ Better:
 - The app can test your AI and your microphone.
 - Starting SeaDive twice opens the one that already runs.
 
+Safety and reliability, from four separate test rounds before this release:
+
+- Stop works within a moment while the AI is still thinking, and stops every worker of a split job.
+- Text in a password field is never kept while you show it a job, also when the page put the cursor there itself.
+- Undo keeps its copies when a file cannot be restored yet, handles links, and leaves room on a nearly full disk.
+- Payments and wipes can never be approved from the phone.
+- The model can no longer reach SeaDive's web key through wildcards or `view-source:`, and never sees it in results.
+- Urdu, emoji and other letters no longer break when a reply arrives in small pieces.
+- A page that does not open, a locked field and a misspelled setting are reported instead of passed over.
+- The app works with the keyboard alone and tells screen readers what happens.
+
 The task test (`bench/tasks.py`) grew from 20 to 50 tasks.
 
 ## 0.8.0 (beta) - 2026-12-25

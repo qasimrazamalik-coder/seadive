@@ -5,6 +5,7 @@ Unicode true
 Target amd64-unicode
 !include MUI2.nsh
 !include LogicLib.nsh
+!include FileFunc.nsh
 
 !define KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\SeaDive"
 
@@ -25,7 +26,7 @@ VIAddVersionKey "LegalCopyright" "MIT or Apache-2.0"
 !define MUI_ICON "seadive.ico"
 !define MUI_UNICON "seadive.ico"
 !define MUI_ABORTWARNING
-!define MUI_DIRECTORYPAGE_TEXT_TOP "SeaDive keeps its settings, voices and memory in this folder too. Choose another drive if C is full."
+!define MUI_DIRECTORYPAGE_TEXT_TOP "A new SeaDive keeps its settings, voices and memory in this folder too. Choose another drive if C is full."
 !define MUI_FINISHPAGE_RUN
 !define MUI_FINISHPAGE_RUN_TEXT "Open SeaDive now"
 !define MUI_FINISHPAGE_RUN_FUNCTION Open
@@ -40,9 +41,25 @@ Function Open
   ExecShell "open" "$SMPROGRAMS\SeaDive.lnk"
 FunctionEnd
 
+; An older SeaDive is updated where it is, also when install.ps1 put it there.
+Function .onInit
+  ReadRegStr $0 HKCU "Software\SeaDive" "Folder"
+  ${If} $0 == ""
+    ReadRegStr $0 HKCU "Environment" "SEADIVE_HOME"
+    ${If} $0 != ""
+      ${GetParent} $0 $1
+      ${If} ${FileExists} "$1\bin\seadive.exe"
+        StrCpy $INSTDIR $1
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+FunctionEnd
+
 ; The person's PATH can be longer than an NSIS text, so Windows' own tool edits it.
+; The folder goes in through the environment: a name like O'Brien would end the quote.
 !macro PATH_EDIT CODE
-  nsExec::Exec `powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$$b='$INSTDIR\bin'; $$p=@([Environment]::GetEnvironmentVariable('Path','User') -split ';' | Where-Object { $$_ -and $$_ -ne $$b }); ${CODE}; [Environment]::SetEnvironmentVariable('Path', ($$p -join ';'), 'User')"`
+  System::Call 'kernel32::SetEnvironmentVariable(t "SD_BIN", t "$INSTDIR\bin")'
+  nsExec::Exec `powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$$b=$$env:SD_BIN; $$p=@([Environment]::GetEnvironmentVariable('Path','User') -split ';' | Where-Object { $$_ -and $$_ -ne $$b }); ${CODE}; [Environment]::SetEnvironmentVariable('Path', ($$p -join ';'), 'User')"`
   Pop $0
 !macroend
 
@@ -73,7 +90,10 @@ Section
 
   ; Settings made before stay where they are.
   ReadRegStr $1 HKCU "Environment" "SEADIVE_HOME"
+  ; A SeaDive used without an installer kept them in the usual Windows places.
   ${If} $1 == ""
+  ${AndIfNot} ${FileExists} "$APPDATA\seadive\config.toml"
+  ${AndIfNot} ${FileExists} "$LOCALAPPDATA\seadive\token"
     ${IfNot} ${FileExists} "$INSTDIR\data\*.*"
       CreateDirectory "$INSTDIR\data"
       WriteRegStr HKCU "Software\SeaDive" "MadeData" "$INSTDIR\data"

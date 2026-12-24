@@ -27,7 +27,7 @@ Copies of files that tasks changed (for **Undo**, the last 20 tasks), jobs you s
 | You connect an MCP client | Screenshots and results it asks for | That client and its model |
 | A task uses websites | Whatever the task does there | Those websites |
 
-**Answers from your phone** are off until you turn them on. Then anyone who knows the topic could also say yes to "Are you sure?", so keep it secret. Passwords and codes can never be typed there.
+**Answers from your phone** are off until you turn them on. Then anyone who knows the secret name could also say yes to "Are you sure?", so keep it to yourself. Payments, wipes, passwords and codes can only be answered at your computer.
 
 **Show it a job** records which buttons you press and what you type, on your computer only. Password fields are not recorded. Check the list of steps before you save it.
 

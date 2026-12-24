@@ -13,7 +13,7 @@
 <style>
 :root {
   --abyss: #020c19; --deep: #041a2e; --sea: #062743; --wave: #0a4f78; --reef: #0e6c96;
-  --teal: #22c7d6; --aqua: #5ff2df; --foam: #e9fffc; --text: #d6f3f5; --muted: #7fa9b5;
+  --teal: #22c7d6; --aqua: #5ff2df; --foam: #e9fffc; --text: #d6f3f5; --muted: #8fb8c4;
   --coral: #ff6b6b; --sand: #f5c26b; --line: rgba(95, 242, 223, .14); --glass: rgba(8, 48, 79, .55);
   --radius: 18px; --font: "Inter", "Segoe UI", system-ui, -apple-system, Roboto, sans-serif;
   --mono: "JetBrains Mono", "Cascadia Code", ui-monospace, Consolas, monospace;
@@ -81,7 +81,7 @@ main { flex: 1; display: grid; grid-template-columns: minmax(0, 1fr) minmax(320p
 .pill.queued { color: var(--aqua); background: transparent; box-shadow: inset 0 0 0 1px var(--aqua); }
 .pill.running { color: var(--abyss); background: var(--aqua); }
 .pill.done { color: var(--abyss); background: #7ee8a8; }
-.pill.failed, .pill.stopped, .pill.out_of_steps { color: #fff; background: var(--coral); }
+.pill.failed, .pill.stopped, .pill.out_of_steps { color: var(--abyss, #020c19); background: var(--coral); }
 .pill.needs_input, .pill.paused { color: var(--abyss); background: var(--sand); }
 .part { margin-top: 10px; border-top: 1px solid var(--line); padding-top: 8px; }
 .part summary { cursor: pointer; color: var(--muted); font-size: 13px; }
@@ -135,13 +135,13 @@ pre { margin: 6px 0 0; padding: 10px; max-height: 260px; overflow: auto; border-
   flex: 1; resize: none; max-height: 160px; min-height: 46px; padding: 12px 14px; border-radius: 14px; border: 1px solid var(--line);
   background: rgba(2, 12, 25, .55); color: var(--foam); font: 15px/1.45 var(--font);
 }
-.composer textarea::placeholder { color: #5d8794; }
+.composer textarea::placeholder { color: #8fb8c4; }
 .round { width: 46px; height: 46px; border-radius: 14px; display: grid; place-items: center; background: rgba(95, 242, 223, .08); border: 1px solid var(--line); flex: none; }
 .round svg { width: 21px; height: 21px; }
 .round.on { background: rgba(95, 242, 223, .22); color: var(--aqua); border-color: rgba(95, 242, 223, .5); }
 .round.rec { background: var(--coral); color: #fff; animation: pulse 1s infinite; }
 .send { background: linear-gradient(135deg, var(--aqua), var(--teal)); color: var(--abyss); border: 0; box-shadow: 0 6px 18px rgba(34, 199, 214, .35); }
-.hint { font-size: 12px; color: #5d8794; padding: 0 12px 8px; }
+.hint { font-size: 12px; color: #8fb8c4; padding: 0 12px 8px; }
 
 /* screen */
 .screen { display: flex; flex-direction: column; min-height: 0; padding: 12px; }
@@ -152,7 +152,7 @@ pre { margin: 6px 0 0; padding: 10px; max-height: 260px; overflow: auto; border-
 .ripple { position: absolute; width: 14px; height: 14px; margin: -7px 0 0 -7px; border-radius: 50%; border: 2px solid var(--aqua); pointer-events: none; animation: ripple .9s ease-out forwards; }
 @keyframes ripple { from { transform: scale(.4); opacity: 1; box-shadow: 0 0 0 0 rgba(95, 242, 223, .5); } to { transform: scale(5); opacity: 0; box-shadow: 0 0 0 6px rgba(95, 242, 223, 0); } }
 .frame img { max-width: 100%; max-height: 100%; object-fit: contain; display: block; }
-.frame .empty { color: #5d8794; font-size: 13px; padding: 30px; text-align: center; }
+.frame .empty { color: #8fb8c4; font-size: 13px; padding: 30px; text-align: center; }
 .stats { display: flex; gap: 14px; margin-top: 10px; font-size: 12px; color: var(--muted); }
 
 /* modal and drawer */
@@ -167,17 +167,17 @@ pre { margin: 6px 0 0; padding: 10px; max-height: 260px; overflow: auto; border-
 .row { display: flex; gap: 10px; justify-content: flex-end; }
 .btn { padding: 10px 18px; border-radius: 12px; font-weight: 600; border: 1px solid var(--line); background: rgba(95, 242, 223, .06); }
 .btn.primary { background: linear-gradient(135deg, var(--aqua), var(--teal)); color: var(--abyss); border: 0; }
-.btn.danger { background: var(--coral); color: #fff; border: 0; }
+.btn.danger { background: var(--coral); color: #1d0508; border: 0; }
 .timer { height: 3px; border-radius: 3px; background: rgba(95, 242, 223, .15); margin: 4px 0 16px; overflow: hidden; }
 .timer i { display: block; height: 100%; background: var(--aqua); width: 100%; transition: width 1s linear; }
 
-.drawer { position: fixed; top: 0; right: 0; bottom: 0; width: min(400px, 100%); background: linear-gradient(180deg, #08304f, #041a2e); border-left: 1px solid var(--line); transform: translateX(100%); transition: transform .25s ease; z-index: 15; padding: 20px; overflow-y: auto; }
-.drawer.show { transform: none; }
+.drawer { position: fixed; top: 0; right: 0; bottom: 0; width: min(400px, 100%); background: linear-gradient(180deg, #08304f, #041a2e); border-left: 1px solid var(--line); transform: translateX(100%); transition: transform .25s ease, visibility 0s .25s; z-index: 15; padding: 20px; overflow-y: auto; }
+.drawer { visibility: hidden; } .drawer.show { transform: none; visibility: visible; transition: transform .25s ease; }
 .drawer h2 { margin: 0 0 18px; color: var(--foam); font-size: 18px; display: flex; align-items: center; }
 .field { margin-bottom: 16px; }
 .field label { display: block; font-size: 12px; font-weight: 600; letter-spacing: .4px; text-transform: uppercase; color: var(--muted); margin-bottom: 6px; }
 .field input, .field select { width: 100%; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line); background: rgba(2, 12, 25, .6); color: var(--foam); font: 14px var(--font); }
-.field small { display: block; margin-top: 5px; color: #5d8794; font-size: 12px; }
+.field small { display: block; margin-top: 5px; color: #8fb8c4; font-size: 12px; }
 .seg { display: flex; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
 .seg button { flex: 1; padding: 9px 6px; font-size: 13px; color: var(--muted); }
 .seg button.on { background: rgba(95, 242, 223, .18); color: var(--aqua); font-weight: 600; }
@@ -233,6 +233,7 @@ pre { margin: 6px 0 0; padding: 10px; max-height: 260px; overflow: auto; border-
 .shown li > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .shown input[type=text] { flex: 1; min-width: 0; margin: 0; padding: 7px 10px; font-size: 14px; }
 .shown label { font-size: 12px; color: var(--muted); white-space: nowrap; }
+.shown input[type=checkbox] { width: 20px; height: 20px; margin: 0 6px 0 0; padding: 0; vertical-align: middle; }
 .shown button { width: 30px; height: 30px; border-radius: 8px; color: #ffb4b4; background: rgba(255, 107, 107, .12); flex: none; }
 .teachbar { position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%); z-index: 25; display: flex; align-items: center; gap: 12px; padding: 10px 14px; border-radius: 14px; background: #0a3354; border: 1px solid var(--coral); box-shadow: 0 14px 40px rgba(0, 0, 0, .5); font-size: 14px; max-width: 94vw; }
 .teachbar::before { content: ""; width: 10px; height: 10px; border-radius: 50%; background: var(--coral); animation: pulse 1s infinite; flex: none; }
@@ -245,6 +246,22 @@ pre { margin: 6px 0 0; padding: 10px; max-height: 260px; overflow: auto; border-
 #live-you { color: var(--muted); max-width: 640px; min-height: 24px; }
 #live-it { color: var(--foam); font-size: 20px; max-width: 640px; min-height: 60px; }
 #live-tasks { color: var(--muted); font-size: 13px; min-height: 20px; max-width: 640px; }
+
+#live { overflow-y: auto; justify-content: safe center; }
+#live > * { flex: none; max-width: min(640px, 100%); overflow-wrap: anywhere; }
+#live-it { max-height: 40vh; overflow-y: auto; }
+@media (max-height: 500px) { #live canvas { width: 90px; height: 90px; } #live { gap: 8px; padding: 12px; } #live-it { min-height: 0; } }
+::placeholder { color: #8fb8c4; opacity: 1; }
+input[type=checkbox] { width: 18px; height: 18px; accent-color: var(--teal); vertical-align: middle; }
+.beside, .part summary { min-height: 24px; }
+.part summary { padding: 3px 0; }
+.you div, .recent li, .final, .answer, .part summary { overflow-wrap: anywhere; }
+.recent li > button { all: unset; cursor: pointer; display: block; width: 100%; box-sizing: border-box; }
+.recent li > button:focus-visible { outline: 2px solid var(--aqua); outline-offset: 2px; }
+[role=dialog]:focus, .drawer:focus { outline: none; }
+.only-heard { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.pill.partly { color: var(--abyss, #020c19); background: var(--sand); }
+.raw { margin-top: 6px; }
 
 /* phones */
 .only-mobile { display: none; }
@@ -264,6 +281,11 @@ pre { margin: 6px 0 0; padding: 10px; max-height: 260px; overflow: auto; border-
   .only-mobile { display: grid; }
   .hero { padding-top: 4vh; }
   .composer { padding-bottom: max(10px, env(safe-area-inset-bottom)); flex-wrap: wrap; }
+  .beside, .part summary { min-height: 44px; }
+  .part summary { display: flex; align-items: center; }
+  .teachbar { flex-wrap: wrap; width: calc(100vw - 24px); justify-content: flex-end; }
+  .teachbar span { flex: 1 1 70%; }
+  body.teaching .composer { visibility: hidden; }
   .composer textarea { order: -1; flex: 1 0 100%; }
   #btn-voice { margin-right: auto; }
   .hint { display: none; }
@@ -317,7 +339,7 @@ pre { margin: 6px 0 0; padding: 10px; max-height: 260px; overflow: auto; border-
     </div>
     <div class="lanes" id="lanes" hidden></div>
     <div class="card">
-      <div class="now"><canvas id="orb" aria-hidden="true"></canvas><span id="now" role="status">Ready</span>
+      <div class="now"><canvas id="orb" aria-hidden="true"></canvas><span id="now">Ready</span>
         <label class="beside" title="Runs in its own hidden browser at the same time as other tasks. For web, file and shell work."><input type="checkbox" id="beside"> Run in background</label>
         <label class="beside" title="Several workers do parts of a big web or file job at the same time."><input type="checkbox" id="split"> Split between workers</label></div>
       <div class="composer">
@@ -327,7 +349,7 @@ pre { margin: 6px 0 0; padding: 10px; max-height: 260px; overflow: auto; border-
         <button class="round" id="btn-live" title="Live conversation: just talk" aria-label="Live conversation">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M4 10v4M8 7v10M12 4v16M16 7v10M20 10v4"/></svg>
         </button>
-        <textarea id="input" rows="1" placeholder="Tell me what to do…" aria-label="Task"></textarea>
+        <textarea id="input" dir="auto" rows="1" placeholder="Tell me what to do…" aria-label="Task"></textarea>
         <button class="round" id="btn-voice" title="Read replies out loud" aria-label="Read replies out loud">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 9v6h4l5 4V5L8 9H4z"/><path d="M16 9a4 4 0 0 1 0 6M18.5 6.5a8 8 0 0 1 0 11"/></svg>
         </button>
@@ -377,7 +399,7 @@ pre { margin: 6px 0 0; padding: 10px; max-height: 260px; overflow: auto; border-
     <div class="ai" id="ai-free"><h3>🆓 Free online<em></em></h3>
       <p>Google's Gemini free tier, then other free models when a daily limit is used up. Screenshots go to these companies, and on free tiers they may use them to improve their products.</p>
       <select id="key-name" aria-label="Which key"><option value="GEMINI_API_KEY">Gemini key</option><option value="OPENROUTER_API_KEY">OpenRouter key</option><option value="GROQ_API_KEY">Groq key (hearing only)</option></select>
-      <input id="key-value" type="password" autocomplete="off" placeholder="Paste the key here">
+      <input id="key-value" aria-label="Key" type="password" autocomplete="off" placeholder="Paste the key here">
       <div class="row"><button class="btn small" id="key-get">Get a free key</button><button class="btn small" id="key-save">Save key</button><button class="btn small primary" data-use="free">Use this</button></div></div>
     <div class="ai" id="ai-local"><h3>💻 On this computer<em></em></h3>
       <p>Free, private and offline: nothing leaves your computer. Needs Ollama and a graphics card with about 8 GB.</p>
@@ -396,7 +418,7 @@ pre { margin: 6px 0 0; padding: 10px; max-height: 260px; overflow: auto; border-
 
 <div id="live" role="dialog" aria-modal="true" aria-label="Live conversation" hidden>
   <canvas id="orb-live" aria-hidden="true"></canvas>
-  <div id="live-state" role="status"></div><div id="live-you"></div><div id="live-it" aria-live="polite"></div><div id="live-tasks"></div>
+  <div id="live-state" role="status"></div><div id="live-you" dir="auto"></div><div id="live-it" dir="auto" aria-live="polite"></div><div id="live-tasks"></div>
   <button class="btn danger" id="live-end">End conversation</button>
 </div>
 
@@ -406,7 +428,8 @@ pre { margin: 6px 0 0; padding: 10px; max-height: 260px; overflow: auto; border-
     <div class="row" style="justify-content:flex-start"><button class="btn primary" id="sk-teach">Show it a new job</button></div>
     <div class="skills" id="sk-list"></div></div>
   <div id="sk-form" class="form" hidden><p id="sk-about"></p><div id="sk-fields"></div>
-    <div class="row" style="flex-wrap:wrap"><button class="btn" id="sk-back">Back</button><button class="btn" id="sk-delete">Delete</button><button class="btn" id="sk-ai">Let the AI do it</button><button class="btn primary" id="sk-run">Start</button></div></div>
+    <div class="row" style="flex-wrap:wrap"><button class="btn" id="sk-back">Back</button><button class="btn" id="sk-delete">Delete</button><button class="btn" id="sk-ai">Let the AI do it</button><button class="btn primary" id="sk-run">Start</button></div>
+    <p class="note" id="sk-how" hidden><b>Repeat it exactly</b> presses the same buttons, fast and without an AI. <b>Let the AI do it</b> is slower, and copes when things look different.</p></div>
   <div id="sk-review" class="form" hidden><p>This is what you did. Remove what should not be repeated. Tick <b>ask me</b> for text that changes each time.</p>
     <ul class="shown" id="sk-steps"></ul>
     <label for="sk-name">Name</label><input id="sk-name" maxlength="80" placeholder="Weekly report">
@@ -427,10 +450,10 @@ pre { margin: 6px 0 0; padding: 10px; max-height: 260px; overflow: auto; border-
   <div id="v-list"></div>
 </div></div>
 
-<div class="scrim" id="connect"><div class="modal">
+<div class="scrim" id="connect"><div class="modal" role="dialog" aria-modal="true" aria-label="Connect">
   <h2>Connect to SeaDive</h2>
   <p>Paste the token that <code>seadive ui</code> printed in the terminal.</p>
-  <input id="token-input" type="password" placeholder="Token">
+  <input id="token-input" aria-label="Token" type="password" placeholder="Token">
   <div class="row"><button class="btn primary" id="token-save">Connect</button></div>
 </div></div>
 
@@ -462,18 +485,18 @@ pre { margin: 6px 0 0; padding: 10px; max-height: 260px; overflow: auto; border-
   <div class="field"><label for="si-url">Sign in for background tasks</label>
     <input id="si-url" placeholder="mail.google.com"><div class="row" style="margin:6px 0"><button class="btn" id="si-go">Open the sign-in window</button></div>
     <small>Sign in there once and close the window. All background tasks then stay signed in.</small></div>
-  <div class="field"><label>Alerts on your phone</label><div id="ph-on" hidden><small>1. Install the free <b>ntfy</b> app. 2. Tap + and enter this topic. Keep it secret: whoever knows it can read your alerts.</small><input id="ph-topic" readonly aria-label="Your secret topic">
-      <label style="text-transform:none;margin-top:8px"><input type="checkbox" id="ph-answers" style="width:auto;margin-right:8px">Let me answer questions from the phone</label><small>Also "Are you sure?" Whoever knows the topic could answer too. Passwords are never asked for there.</small>
+  <div class="field"><label>Alerts on your phone</label><div id="ph-on" hidden><small>1. Install the free <b>ntfy</b> app. 2. Tap + there and paste this secret name. Keep it to yourself: whoever knows it can read your alerts.</small><input id="ph-topic" readonly aria-label="Your secret name"><button class="btn small" id="ph-copy" style="margin-top:6px">Copy it</button>
+      <label style="text-transform:none;margin-top:8px"><input type="checkbox" id="ph-answers" style="width:auto;margin-right:8px">Let me answer questions from the phone</label><small>Whoever knows the secret name could answer too. Payments, wipes and passwords can only be answered here.</small>
       <div class="row" style="margin:6px 0"><button class="btn" id="ph-off">Turn off</button><button class="btn" id="ph-test">Send a test</button></div></div>
     <div id="ph-none"><div class="row" style="margin:0 0 6px;justify-content:flex-start"><button class="btn" id="ph-new">Turn on</button></div><small>Get a message when a long task ends or needs you. Alerts go through ntfy.sh.</small></div></div>
   <div class="field"><label>Scheduled tasks</label>
-    <input id="sch-when" placeholder="When: daily 09:00, weekdays 08:30, every 2h, once 2026-12-21 10:00">
-    <input id="sch-task" placeholder="Task: check my email and summarise it">
+    <input id="sch-when" aria-label="When" placeholder="When: daily 09:00, weekdays 08:30, every 2h, once 2026-12-21 10:00">
+    <input id="sch-task" aria-label="Task to schedule" placeholder="Task: check my email and summarise it">
     <div class="row" style="margin:0 0 6px"><button class="btn" id="sch-add">Schedule it</button></div>
     <ul class="recent" id="sch-list"></ul><small>They run while SeaDive is open, or always with <code>seadive schedule startup</code>.</small></div>
   <div class="field"><label>Memory</label>
-    <input id="mem-add" placeholder="Something to remember about you, then Enter">
-    <input id="mem-q" placeholder="Search memory">
+    <input id="mem-add" aria-label="Something to remember" placeholder="Something to remember about you, then Enter">
+    <input id="mem-q" aria-label="Search memory" placeholder="Search memory">
     <small id="mem-stats"></small><ul class="recent" id="mem-list"></ul></div>
   <div class="field"><label>Recent tasks</label><ul class="recent" id="recent"></ul></div>
   <div class="field"><label>Updates</label><div class="row" style="justify-content:flex-start;margin-bottom:6px"><button class="btn" id="up-check">Look for a new version</button></div>
@@ -482,7 +505,8 @@ pre { margin: 6px 0 0; padding: 10px; max-height: 260px; overflow: auto; border-
   <div class="field"><label>This device</label><small id="about"></small></div>
 </aside>
 
-<div class="toast" id="toast"></div>
+<div class="toast" id="toast" role="status"></div>
+<div class="only-heard" id="heard" role="status"></div>
 
 <script>
 // The sea behind the page and the orb. They follow what SeaDive is doing: calm
@@ -560,7 +584,7 @@ const Sea = (() => {
     voice: (on, m) => { want.talk = on ? 1 : 0; meter = on ? m || null : null; },
     listen: (on, m) => { want.hear = on ? 1 : 0; meter = on ? m || null : null; },
     think: (on) => { want.think = on ? 1 : 0; }, act: () => { st.act = 1; },
-    mood: (m) => { st[m] = 1; }, levels: (on, l) => { want.talk = on ? 1 : 0; queue = on ? l || [] : []; qAt = performance.now(); }, state: st,
+    mood: (m) => { st[m] = 1; }, redraw: () => { if (still.matches) setTimeout(() => frame(0)); }, levels: (on, l) => { want.talk = on ? 1 : 0; queue = on ? l || [] : []; qAt = performance.now(); }, state: st,
   };
 })();
 (() => {
@@ -580,11 +604,22 @@ const Sea = (() => {
     if (!r.ok) throw new Error(j.error || r.statusText);
     return j;
   };
-  const toast = (msg) => { const t = $('toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('show'), 3200); };
+  // What went wrong, in words that say what to do.
+  const plain = (msg) => {
+    msg = String(msg); const tip = msg.match(/\nWhat to do: ([\s\S]+)$/);
+    if (tip) return tip[1][0].toUpperCase() + tip[1].slice(1);
+    if (/failed to fetch|networkerror|load failed/i.test(msg)) return 'SeaDive is not running on your computer. Open it again.';
+    if (/error sending request|dns error|tunnel|timed out/i.test(msg) && !/11434/.test(msg)) return 'No internet, or the service is not answering. Try again.';
+    return msg;
+  };
+  const announce = (text) => { $('heard').textContent = ''; setTimeout(() => { $('heard').textContent = text; }, 60); };
+  // A second press while the first one works does nothing.
+  const once = (id, f) => { const b = $(id); b.onclick = async () => { if (b.disabled) return; b.disabled = true; try { await f(); } finally { b.disabled = false; } }; };
+  const toast = (msg) => { const t = $('toast'); t.textContent = plain(msg); t.classList.add('show'); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('show'), 3200); };
 
   // ---------- voice out ----------
   let speakOn = store.get('seadive.speak', '0') === '1';
-  const setSpeak = (v) => { speakOn = v; store.set('seadive.speak', v ? '1' : '0'); $('btn-voice').classList.toggle('on', v); };
+  const setSpeak = (v) => { speakOn = v; store.set('seadive.speak', v ? '1' : '0'); $('btn-voice').classList.toggle('on', v); $('btn-voice').setAttribute('aria-pressed', v); };
   setSpeak(speakOn);
   $('btn-voice').onclick = () => { setSpeak(!speakOn); if (!speakOn) hush(); else audio(); toast(speakOn ? 'Replies will be read out loud' : 'Voice off'); };
   const voices = () => (window.speechSynthesis ? speechSynthesis.getVoices() : []);
@@ -814,7 +849,7 @@ const Sea = (() => {
     if (tasks.has(id)) { const g = tasks.get(id); g.alongside = g.alongside || alongside; return g; }
     $('hero')?.remove();
     const box = el('div', 'task'), up = parent && tasks.get(parent);
-    const you = el('div', 'you'); you.appendChild(el('div', null, text)); box.appendChild(you);
+    const you = el('div', 'you'); you.appendChild(el('div', null, text)).dir = 'auto'; box.appendChild(you);
     const run = el('div', 'card run');
     const head = el('div', 'run-head'); const pill = el('span', 'pill running', 'running'); const meta = el('span', null, '');
     head.append(pill, meta); run.appendChild(head);
@@ -897,7 +932,7 @@ const Sea = (() => {
       g.last = null;
       $('stat-last').textContent = `${o.exec_ms} ms + settle ${o.settle_ms} ms`;
     } else if (ev.type === 'answer') {
-      g.run.appendChild(el('div', 'answer', ev.text)); if (g.parent) { /* the job speaks for its workers */ } else if (!Live.on) say(ev.text, false, ev.tone); else Live.queue(ev.text, ev.tone);
+      g.run.appendChild(el('div', 'answer', ev.text)).dir = 'auto'; if (!g.parent) announce(ev.text); if (g.parent) { /* the job speaks for its workers */ } else if (!Live.on) say(ev.text, false, ev.tone); else Live.queue(ev.text, ev.tone);
     }
     scroll();
   }
@@ -909,15 +944,18 @@ const Sea = (() => {
     const was = g.state; g.state = e.state;
     drawLanes();
     if (e.state === 'queued') { $('btn-stop').disabled = false; scroll(); return; }
-    if (e.state === 'running') { running++; startedAt = g.t0 = Date.now(); stepNo = 0; }
+    if (e.state === 'running') { if (!g.parent) announce('Started'); running++; startedAt = g.t0 = Date.now(); stepNo = 0; }
     else {
       if (was !== 'queued') running = Math.max(0, running - 1);
       if (g.status && g.status.classList.contains('thinking')) g.status.remove();
       if (e.result) {
         const answered = !!g.run.querySelector(':scope > .answer');
         const job = !!g.run.querySelector('.part'), summary = job ? e.result : e.result.split('\n').pop();
-        if (summary) { const f = el('div', 'final', e.state === 'done' ? (answered ? '✓ ' + summary : summary) : e.result); f.style.whiteSpace = 'pre-wrap'; g.run.appendChild(f); if (/✨/.test(e.result)) { const b = el('button', 'btn small', '✨ Choose your AI'); b.onclick = openAi; f.appendChild(el('br')); f.appendChild(b); } }
-        if (!g.parent) { if (!answered && !Live.on) say(summary); Live.finished(g.text, e.state, summary); }
+        if (summary) { const part = e.result.match(/\((\d+) of \d+ parts finished\)/); if (part && +part[1]) { g.pill.className = 'pill partly'; g.pill.textContent = 'partly done'; }
+          const told = e.state === 'done' ? (answered ? '✓ ' + summary : summary) : plain(e.result);
+          const f = el('div', 'final', told); f.dir = 'auto'; f.style.whiteSpace = 'pre-wrap'; g.run.appendChild(f); if (!g.parent) announce((e.state === 'done' ? '' : 'Not finished: ') + told);
+          if (e.state !== 'done' && told !== e.result) { const d = el('details', 'raw'); d.append(el('summary', null, 'Details'), el('pre', null, e.result)); f.appendChild(d); } if (/✨/.test(e.result)) { const b = el('button', 'btn small', '✨ Choose your AI'); b.onclick = openAi; f.appendChild(el('br')); f.appendChild(b); } }
+        if (!g.parent) { const spoken = e.state === 'done' ? summary : plain(e.result); if (!answered && !Live.on) say(spoken); Live.finished(g.text, e.state, spoken); }
       }
       offerUndo(e.task_id, g);
       g.meta.textContent = ((Date.now() - g.t0) / 1000).toFixed(1) + ' s';
@@ -938,7 +976,8 @@ const Sea = (() => {
     promptKind = p.kind;
     $('prompt-secret').type = open ? 'text' : 'password';
     $('prompt-title').textContent = secret ? '🔐 SeaDive needs a secret' : open ? '💬 SeaDive asks' : '⚠️ Are you sure?';
-    $('prompt-text').textContent = secret ? `Type your ${p.text}.` : p.text;
+    const does = p.text.match(/^(write_file|run|delete|type|open) "((?:[^"\\]|\\.)*)"/), verb = { write_file: 'Write the file', run: 'Run the command', delete: 'Delete', type: 'Type', open: 'Open' };
+    $('prompt-text').textContent = secret ? `Type your ${p.text}.` : does ? `${verb[does[1]]} ${does[2]}?` : p.text;
     $('prompt-note').textContent = secret ? 'It goes straight to your computer and is never sent to the AI model.' : open ? 'Your answer lets it carry on with the task.' : 'Only you can approve this. Nothing happens if you cancel.';
     $('prompt-secret').style.display = secret || open ? 'block' : 'none'; $('prompt-secret').value = '';
     $('prompt-yes').textContent = secret ? 'Type it' : open ? 'Answer' : 'Yes, do it';
@@ -950,7 +989,7 @@ const Sea = (() => {
     promptTimer = setInterval(() => { left--; bar.style.width = (left / 180 * 100) + '%'; if (left <= 0) closePrompt(); }, 1000);
     if (navigator.vibrate) navigator.vibrate(120);
     const myId = p.id;
-    if (handsFree()) {
+    if (handsFree() && !Live.on) {
       (async () => {
         for (let tries = 0; tries < 3 && promptId === myId; tries++) {
           await say(secret ? 'Say your ' + p.text : open ? p.text : p.text + '. Say yes or no.', true);
@@ -1029,13 +1068,13 @@ const Sea = (() => {
 
   // ---------- settings ----------
   const helpFor = { careful: 'Asks before every click, keystroke and command.', balanced: 'Asks before sending, deleting, closing, publishing and pushing.', full: 'Never stops to ask, except for payments, typing into password fields and destructive commands.', unrestricted: 'Never asks anything. The one exception: wiping a whole disk or your home folder. Saved passwords still only go to their own site.' };
-  const seg = (id, value) => document.querySelectorAll(`#${id} button`).forEach(b => b.classList.toggle('on', b.dataset.v === value));
+  const seg = (id, value) => document.querySelectorAll(`#${id} button`).forEach(b => { b.classList.toggle('on', b.dataset.v === value); b.setAttribute('aria-pressed', b.dataset.v === value); });
   document.querySelectorAll('.seg button').forEach(b => b.onclick = () => { seg(b.parentElement.id, b.dataset.v); if (b.parentElement.id === 'seg-autonomy') $('autonomy-help').textContent = helpFor[b.dataset.v]; });
   const current = (id) => document.querySelector(`#${id} button.on`)?.dataset.v;
   function applySettings(s) {
     $('chip-device').textContent = s.device === 'desktop' ? 'this computer' : s.device;
     serverHears = s.stt; conf = s; $('f-strong').value = s.strong || ''; $('f-parallel').value = s.parallel; $('f-cheap').value = s.cheap || '';
-    $('ph-on').hidden = !s.phone_alerts; $('ph-none').hidden = !!s.phone_alerts; $('ph-topic').value = (s.phone_alerts || '').split('/').pop(); $('ph-answers').checked = s.phone_answers; $('up-auto').checked = s.check_updates;
+    drawPhone(s); $('up-auto').checked = s.check_updates;
     if (s.new_version) offerUpdate(s.new_version); $('teachbar').hidden = !s.teaching;
     const nice = { free: 'free AI', 'codex:default': 'ChatGPT plan' };
     $('chip-model').textContent = (nice[s.planner] || s.planner.split('@')[0]) + (s.fallbacks && s.fallbacks.length ? ` +${s.fallbacks.length} fallback` : '');
@@ -1045,11 +1084,14 @@ const Sea = (() => {
     $('f-lang').value = s.reply_language; $('f-mic').value = store.get('seadive.mic', 'en-US'); $('f-handsfree').checked = handsFree(); $('f-wake').checked = store.get('seadive.wake', '0') === '1';
     $('about').textContent = `SeaDive ${s.version} · ${s.backend} · stop guard ${s.guard ? 'on' : 'off'} · speech-to-text server ${s.stt ? 'set' : 'not set'}`;
     const ul = $('recent'); ul.innerHTML = '';
-    for (const t of s.tasks || []) { const li = el('li', null, t.task); li.appendChild(el('span', null, t.state)); li.onclick = () => { input.value = t.task; grow(); closeDrawer(); input.focus(); }; ul.appendChild(li); }
+    for (const t of s.tasks || []) { const li = el('li'), go = el('button', null, t.task); go.appendChild(el('span', null, t.state)); li.appendChild(go); go.title = 'Use this task again'; go.onclick = () => { input.value = t.task; grow(); closeDrawer(); input.focus(); }; ul.appendChild(li); }
     running = (s.tasks || []).filter(t => t.state === 'running').length; $('btn-stop').disabled = !(s.tasks || []).some(t => t.state === 'running' || t.state === 'queued');
   }
+  function drawPhone(s) { $('ph-on').hidden = !s.phone_alerts; $('ph-none').hidden = !!s.phone_alerts; $('ph-topic').value = (s.phone_alerts || '').split('/').pop(); $('ph-answers').checked = s.phone_answers; }
   async function loadSettings() { try { applySettings(await api('/v1/settings')); } catch (err) { if (token) toast(err.message); } }
   const openDrawer = () => { loadSettings(); loadSchedules(); loadMemory(); $('drawer').classList.add('show'); };
+  // Things that cannot be brought back need a second press.
+  const twice = (b, ask, f) => { const first = b.textContent; b.onclick = async () => { if (b.textContent !== ask) { b.textContent = ask; setTimeout(() => { b.textContent = first; }, 4000); return; } b.textContent = first; try { await f(); } catch (e) { toast(e.message); } }; };
   async function loadSchedules() {
     try {
       const { schedules } = await api('/v1/schedules');
@@ -1057,8 +1099,8 @@ const Sea = (() => {
       if (!schedules.length) ul.appendChild(el('li', null, 'Nothing scheduled yet.'));
       for (const sc of schedules) {
         const li = el('li', null, `${sc.when} — ${sc.task}`);
-        li.appendChild(el('span', null, (sc.enabled ? 'next ' + (sc.next || '').slice(0, 16).replace('T', ' ') : 'off') + ' · tap to remove'));
-        li.onclick = async () => { await api('/v1/schedules/' + sc.id, { method: 'DELETE' }); loadSchedules(); };
+        li.appendChild(el('span', null, sc.enabled ? 'next ' + (sc.next || '').slice(0, 16).replace('T', ' ') : 'off'));
+        const no = el('button', null, 'Remove'); no.style.color = '#ffb4b4'; twice(no, 'Press again to remove', async () => { await api('/v1/schedules/' + sc.id, { method: 'DELETE' }); loadSchedules(); }); li.appendChild(no);
         ul.appendChild(li);
       }
     } catch (err) { toast('Schedules: ' + err.message); }
@@ -1210,36 +1252,39 @@ const Sea = (() => {
   // ---------- skills ----------
   let skill = null, shown = [];
   const page = (id) => { for (const x of ['sk-home', 'sk-form', 'sk-review']) $(x).hidden = x !== id; };
-  async function openSkills() { closeDrawer(); $('skillbox').classList.add('show'); page('sk-home'); await drawSkills(); }
+  async function openSkills() { closeDrawer(); $('skillbox').classList.add('show'); if (shown.length) { page('sk-review'); drawShown(); return; } page('sk-home'); await drawSkills(); }
   async function drawSkills() {
     try {
       const { skills } = await api('/v1/skills'); const box = $('sk-list'); box.innerHTML = '';
       for (const s of skills) {
         const b = el('button', 'skill'); const t = el('span'); t.append(el('b', null, s.name), el('small', null, s.about || (s.steps.length ? `${s.steps.length} steps you showed` : 'yours')));
-        b.append(el('i', null, s.icon), t); b.onclick = () => openSkill(s); box.appendChild(b);
+        b.append(el('i', null, s.icon), t); b.dataset.id = s.id; b.onclick = () => openSkill(s); box.appendChild(b);
       }
     } catch (e) { toast(e.message); }
   }
   function openSkill(s) {
     skill = s; page('sk-form'); $('sk-about').textContent = `${s.icon} ${s.name}. ${s.about}`; const f = $('sk-fields'); f.innerHTML = '';
-    for (const x of s.fields) { const l = el('label', null, x.label), i = el('input'); i.value = store.get('seadive.skill.' + s.id + '.' + x.key, x.default); i.dataset.key = x.key; l.appendChild(i); f.appendChild(l); i.addEventListener('keydown', (e) => { if (e.key === 'Enter') runSkill(false); }); }
-    $('sk-delete').hidden = !s.own; $('sk-ai').hidden = !s.steps.length; $('sk-run').textContent = s.steps.length ? 'Repeat it exactly' : 'Start'; (f.querySelector('input') || $('sk-run')).focus();
+    for (const x of s.fields) { const l = el('label', null, x.label), i = el('input'); i.value = store.get('seadive.skill.' + s.id + '.' + x.key, x.default); i.dataset.key = x.key; i.dir = 'auto'; l.appendChild(i); f.appendChild(l); i.addEventListener('keydown', (e) => { if (e.key === 'Enter') runSkill(false); }); }
+    $('sk-delete').hidden = !s.own; $('sk-ai').hidden = $('sk-how').hidden = !s.steps.length; $('sk-run').textContent = s.steps.length ? 'Repeat it exactly' : 'Start'; (f.querySelector('input') || $('sk-run')).focus();
   }
+  let starting = false;
   async function runSkill(ai) {
+    if (starting) return; starting = true; $('sk-run').disabled = $('sk-ai').disabled = true;
     const values = {}; for (const i of $('sk-fields').querySelectorAll('input')) { values[i.dataset.key] = i.value; store.set('seadive.skill.' + skill.id + '.' + i.dataset.key, i.value); }
     try { const r = await post(`/v1/skills/${encodeURIComponent(skill.id)}/run`, { values, ai, read_aloud: speakOn }); $('skillbox').classList.remove('show'); group(r.task_id, r.task, r.alongside); } catch (e) { toast(e.message); }
+    starting = $('sk-run').disabled = $('sk-ai').disabled = false;
   }
-  $('btn-skills').onclick = openSkills; $('sk-close').onclick = () => $('skillbox').classList.remove('show'); $('sk-back').onclick = () => page('sk-home');
+  $('btn-skills').onclick = openSkills; $('sk-close').onclick = () => $('skillbox').classList.remove('show'); $('sk-back').onclick = () => { page('sk-home'); ($('sk-list').querySelector(`[data-id="${CSS.escape(skill.id)}"]`) || $('sk-teach')).focus(); };
   $('sk-run').onclick = () => runSkill(false); $('sk-ai').onclick = () => runSkill(true);
-  $('sk-delete').onclick = async () => { try { await api('/v1/skills/' + encodeURIComponent(skill.id), { method: 'DELETE' }); toast('Deleted'); page('sk-home'); drawSkills(); } catch (e) { toast(e.message); } };
-  const watching = (on) => { $('teachbar').hidden = !on; };
-  $('sk-teach').onclick = async () => { try { await post('/v1/teach', { do: 'start' }); $('skillbox').classList.remove('show'); watching(true); } catch (e) { toast(e.message); } };
+  twice($('sk-delete'), 'Press again to delete', async () => { await api('/v1/skills/' + encodeURIComponent(skill.id), { method: 'DELETE' }); toast('Deleted'); page('sk-home'); await drawSkills(); $('sk-teach').focus(); });
+  const watching = (on) => { $('teachbar').hidden = !on; document.body.classList.toggle('teaching', on); if (on) $('teach-done').focus(); };
+  once('sk-teach', async () => { try { await post('/v1/teach', { do: 'start' }); $('skillbox').classList.remove('show'); setTimeout(() => watching(true)); } catch (e) { toast(e.message); } });
   $('teach-cancel').onclick = async () => { watching(false); try { await post('/v1/teach', { do: 'finish' }); toast('Nothing was kept'); } catch (e) { toast(e.message); } };
   $('teach-done').onclick = async () => {
     watching(false);
     try { shown = (await post('/v1/teach', { do: 'finish' })).steps; } catch (e) { toast(e.message); return; }
     if (!shown.length) { toast('I saw no steps. Do the job in another window while I watch.'); return; }
-    $('skillbox').classList.add('show'); page('sk-review'); $('sk-name').value = ''; drawShown();
+    $('skillbox').classList.add('show'); page('sk-review'); $('sk-name').value = ''; drawShown(); setTimeout(() => $('sk-name').focus());
   };
   function drawShown() {
     const ul = $('sk-steps'); ul.innerHTML = '';
@@ -1249,57 +1294,61 @@ const Sea = (() => {
         const t = el('input'); t.type = 'text'; t.value = s.text; t.setAttribute('aria-label', 'Text typed in step ' + (i + 1)); t.oninput = () => { s.text = t.value; };
         const l = el('label'), c = el('input'); c.type = 'checkbox'; c.checked = !!s.ask; c.onchange = () => { s.ask = c.checked; }; l.append(c, ' ask me'); li.append(t, l);
       } else li.appendChild(el('span', null, s.do === 'click' ? `${s.double ? 'Double-click' : s.right ? 'Right-click' : 'Click'} ${s.name ? '"' + s.name + '"' : 'a spot without a name'}${s.window ? ' in ' + s.window : ''}` : s.do === 'press' ? 'Press ' + s.keys : 'Type the saved password "' + s.name + '" (not recorded)'));
-      const x = el('button', null, '✕'); x.setAttribute('aria-label', 'Remove step ' + (i + 1)); x.onclick = () => { shown.splice(i, 1); drawShown(); }; li.appendChild(x); ul.appendChild(li);
+      const x = el('button', null, '✕'); x.setAttribute('aria-label', 'Remove step ' + (i + 1)); x.onclick = () => { shown.splice(i, 1); drawShown(); const l = ul.querySelectorAll('li > button'); (l[Math.min(i, l.length - 1)] || $('sk-drop')).focus(); }; li.appendChild(x); ul.appendChild(li);
     });
   }
-  $('sk-drop').onclick = () => { shown = []; page('sk-home'); drawSkills(); };
-  $('sk-save').onclick = async () => {
-    const fields = []; const steps = shown.map((s, i) => { const { ask, ...rest } = s; if (s.do === 'type' && ask) { const key = 'text' + (i + 1); fields.push({ key, label: 'Text for step ' + (i + 1), default: s.text }); return { ...rest, text: '{' + key + '}' }; } return rest; });
-    try { await post('/v1/skills', { name: $('sk-name').value, about: `${steps.length} steps you showed`, steps, fields }); toast('Saved. It is in your skills now'); shown = []; page('sk-home'); drawSkills(); } catch (e) { toast(e.message); }
-  };
+  twice($('sk-drop'), 'Press again to throw away', async () => { shown = []; page('sk-home'); drawSkills(); $('sk-teach').focus(); });
+  once('sk-save', async () => {
+    if (!/[\p{L}\p{N}]/u.test($('sk-name').value)) { toast('Give it a name with letters'); $('sk-name').focus(); return; }
+    const fields = []; const steps = shown.map((s, i) => { const { ask, ...rest } = s; if (s.do === 'type' && ask) { const key = 'text' + (i + 1); fields.push({ key, label: `Text (was "${s.text.slice(0, 40)}")`, default: s.text }); return { ...rest, text: '{' + key + '}' }; } return rest; });
+    try { await post('/v1/skills', { name: $('sk-name').value, about: `${steps.length} steps you showed`, steps, fields }); toast('Saved. It is in your skills now'); shown = []; page('sk-home'); drawSkills(); $('sk-teach').focus(); } catch (e) { toast(e.message); }
+  });
 
   // ---------- phone, updates, sign-in, undo ----------
-  $('ph-new').onclick = async () => { try { await post('/v1/phone', { do: 'new' }); await loadSettings(); toast('On. Add the topic in the ntfy app, then send a test'); } catch (e) { toast(e.message); } };
-  $('ph-off').onclick = async () => { try { await post('/v1/phone', { do: 'off' }); await loadSettings(); toast('Phone alerts are off'); } catch (e) { toast(e.message); } };
-  $('ph-test').onclick = async () => { try { await post('/v1/phone', { do: 'test' }); toast('Sent. Look at your phone'); } catch (e) { toast(e.message); } };
-  $('ph-topic').onclick = () => { $('ph-topic').select(); navigator.clipboard?.writeText($('ph-topic').value).then(() => toast('Copied'), () => {}); };
-  $('ph-answers').onchange = async () => { try { await post('/v1/settings', { phone_answers: $('ph-answers').checked }); } catch (e) { toast(e.message); } };
-  $('up-auto').onchange = async () => { try { await post('/v1/settings', { check_updates: $('up-auto').checked }); } catch (e) { toast(e.message); } };
+  // Only this part is drawn again: the other fields may hold changes you have not saved.
+  const phone = async (what, then) => { try { await post('/v1/phone', { do: what }); if (what !== 'test') drawPhone(await api('/v1/settings')); toast(then); } catch (e) { toast(e.message); } };
+  once('ph-new', () => phone('new', 'On. Paste the secret name in the ntfy app, then send a test')); once('ph-off', () => phone('off', 'Phone alerts are off')); once('ph-test', () => phone('test', 'Sent. Look at your phone'));
+  $('ph-topic').onclick = $('ph-copy').onclick = () => { $('ph-topic').select(); navigator.clipboard?.writeText($('ph-topic').value).then(() => toast('Copied'), () => {}); };
+  $('ph-answers').onchange = async () => { try { await post('/v1/settings', { phone_answers: $('ph-answers').checked }); } catch (e) { $('ph-answers').checked = !$('ph-answers').checked; toast(e.message); } };
+  $('up-auto').onchange = async () => { try { await post('/v1/settings', { check_updates: $('up-auto').checked }); } catch (e) { $('up-auto').checked = !$('up-auto').checked; toast(e.message); } };
   let offered = '';
   function offerUpdate(v) {
     if (offered === v) return; offered = v;
     const t = $('toast'); t.innerHTML = ''; t.appendChild(el('span', null, `SeaDive ${v} is out. `));
-    const go = el('button', 'btn small primary', 'Update'); go.onclick = async () => { t.classList.remove('show'); nowText('Downloading the update…'); try { const r = await post('/v1/update', { do: 'install' }); toast(`SeaDive ${r.installed} is installed. Close and reopen SeaDive to use it`); nowText('Update installed; reopen SeaDive'); } catch (e) { toast(e.message); nowText('Ready'); } };
+    const go = el('button', 'btn small primary', 'Update'); go.onclick = async () => { go.disabled = true; t.classList.remove('show'); nowText('Downloading the update…'); try { const r = await post('/v1/update', { do: 'install' }); toast(`SeaDive ${r.installed} is installed. Close and reopen SeaDive to use it`); nowText('Update installed; reopen SeaDive'); } catch (e) { toast(e.message); nowText('Ready'); } };
     const no = el('button', 'btn small', 'Later'); no.style.marginLeft = '6px'; no.onclick = () => t.classList.remove('show'); t.append(go, no); t.classList.add('show'); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('show'), 20000);
   }
-  $('up-check').onclick = async () => { try { const r = await post('/v1/update', { do: 'check' }); offered = ''; r.new_version ? offerUpdate(r.new_version) : toast('You have the newest version'); } catch (e) { toast(e.message); } };
-  $('si-go').onclick = async () => { try { await post('/v1/signin', { url: $('si-url').value }); toast('Sign in in the window on your computer, then close it'); } catch (e) { toast(e.message); } };
-  $('undo-last').onclick = async () => { try { const { said } = await post('/v1/undo', {}); closeDrawer(); toast(said.split('\n')[0].replace(/:$/, '')); } catch (e) { toast(e.message); } };
+  once('up-check', async () => { try { const r = await post('/v1/update', { do: 'check' }); offered = ''; r.new_version ? offerUpdate(r.new_version) : toast('You have the newest version'); } catch (e) { toast(e.message); } });
+  once('si-go', async () => { try { await post('/v1/signin', { url: $('si-url').value }); toast('Sign in in the window on your computer, then close it'); } catch (e) { toast(e.message); } });
+  once('undo-last', async () => { try { const { said } = await post('/v1/undo', {}); closeDrawer(); toast(said.split('\n')[0].replace(/:$/, '')); } catch (e) { toast(e.message); } });
 
   // ---------- live conversation ----------
   // One open microphone: it hears you while SeaDive talks, so you can cut in.
   const Live = {
-    on: false, stream: null, an: null, history: [], waiting: [], busy: false, speaking: false,
+    on: false, run: 0, starting: false, stream: null, an: null, history: [], waiting: [], busy: false, speaking: false,
     show(state) { $('live-state').textContent = state; },
     async start() {
       if (!useServer() && !Rec) { toast('Live needs a free Gemini or Groq key, or Chrome or Edge'); return; }
+      if (this.on || this.starting) return; this.starting = true;
       try { this.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } }); }
       catch (e) { toast('Allow the microphone: ' + e.message); return; }
-      this.on = true; pauseWake(); hush(); this.history = []; this.waiting = []; $('live').hidden = false; $('live-you').textContent = ''; $('live-it').textContent = 'I am listening.'; $('live-end').focus();
+      finally { this.starting = false; }
+      this.on = true; pauseWake(); hush(); this.history = []; this.waiting = []; $('live').hidden = false; $('live-you').textContent = ''; $('live-tasks').textContent = ''; $('live-it').textContent = 'I am listening.'; Sea.redraw();
       const c = audio(); this.an = c.createAnalyser(); this.an.fftSize = 512; this.node = c.createMediaStreamSource(this.stream); this.node.connect(this.an);
-      this.loop();
+      this.loop(++this.run);
     },
-    end() { this.on = false; hush(); try { this.rec?.stop(); } catch {} this.stream?.getTracks().forEach(t => t.stop()); try { this.node?.disconnect(); } catch {} Sea.listen(false); Sea.think(false); $('live').hidden = true; resumeWake(); $('btn-live').focus(); },
+    end() { this.on = false; hush(); try { this.rec?.stop(); } catch {} this.stream?.getTracks().forEach(t => t.stop()); try { this.node?.disconnect(); } catch {} Sea.listen(false); Sea.think(false); $('live').hidden = true; resumeWake(); },
     level() { const b = new Uint8Array(this.an.fftSize); this.an.getByteTimeDomainData(b); let s = 0; for (const x of b) s += ((x - 128) / 128) ** 2; return Math.sqrt(s / b.length); },
     // Waits for you to speak and returns what you said; '' when something else needs saying first.
-    async hear() {
-      if (!useServer()) return this.hearBrowser();
+    async hear(run) {
+      if (!useServer()) return this.hearBrowser(run);
+      const on = () => this.on && run === this.run;
       let floor = .012, spoke = 0, quiet = 0; const chunks = []; let mr = null; this.show('Listening'); Sea.listen(true, this.an);
       return new Promise((done) => {
         const fresh = () => { chunks.length = 0; mr = new MediaRecorder(this.stream); mr.ondataavailable = (e) => chunks.push(e.data); mr.start(); };
         fresh(); let t0 = Date.now();
         const timer = setInterval(async () => {
-          if (!this.on) { clearInterval(timer); if (mr.state !== 'inactive') mr.stop(); return done(''); }
+          if (!on()) { clearInterval(timer); if (mr.state !== 'inactive') mr.stop(); return done(''); }
           const l = this.level(), loud = l > Math.max(.02, floor * 2.6);
           if (loud) { spoke += 60; quiet = 0; } else { quiet += 60; if (spoke < 180) { floor = floor * .96 + l * .04; if (quiet > 400) spoke = 0; } }
           if (spoke < 180 && this.waiting.length && quiet > 300) { clearInterval(timer); mr.stop(); return done(''); }
@@ -1309,20 +1358,25 @@ const Sea = (() => {
             clearInterval(timer); mr.onstop = async () => {
               Sea.listen(false); this.show('Thinking'); Sea.think(true);
               try { const r = await fetch('/v1/stt', { method: 'POST', body: await wav16(new Blob(chunks)), headers: { authorization: 'Bearer ' + token } }); const j = await r.json(); if (!r.ok) throw new Error(j.error); done((j.text || '').trim()); }
-              catch (e) { this.show('I could not hear that: ' + e.message); Sea.think(false); setTimeout(() => done(''), 2500); }
+              catch (e) { this.show('I could not hear that. ' + plain(e.message)); Sea.think(false); setTimeout(() => done(''), 2500); }
             }; mr.stop();
           }
         }, 60);
       });
     },
-    hearBrowser() {
+    hearBrowser(run) {
+      const on = () => this.on && run === this.run;
       this.show('Listening'); Sea.listen(true, this.an);
       return new Promise((done) => {
-        const r = this.rec = new Rec(); r.lang = store.get('seadive.mic', 'en-US'); r.interimResults = true; let said = '';
+        const r = this.rec = new Rec(); r.lang = store.get('seadive.mic', 'en-US'); r.interimResults = true; let said = '', wait = 0;
+        const w = setInterval(() => { if (!on() || (this.waiting.length && !said)) { clearInterval(w); try { r.stop(); } catch {} } }, 200);
         r.onresult = (e) => { said = Array.from(e.results).map(x => x[0].transcript).join(' '); $('live-you').textContent = said; };
-        r.onerror = (e) => { if (e.error === 'not-allowed') this.end(); }; r.onend = () => { Sea.listen(false); done(said.trim()); };
-        const w = setInterval(() => { if (!this.on || (this.waiting.length && !said)) { clearInterval(w); try { r.stop(); } catch {} } }, 200);
-        try { r.start(); } catch { clearInterval(w); setTimeout(() => done(''), 500); }
+        r.onerror = (e) => {
+          if (e.error === 'not-allowed') { toast('Allow the microphone in the browser first'); this.end(); }
+          else if (!/no-speech|aborted/.test(e.error)) { this.show('I cannot hear you'); $('live-it').textContent = 'Check the internet, or add a free key under ✨. I will try again.'; wait = 5000; }
+        };
+        r.onend = () => { clearInterval(w); Sea.listen(false); setTimeout(() => done(said.trim()), wait); };
+        try { r.start(); } catch { clearInterval(w); setTimeout(() => done(''), 1000); }
       });
     },
     // Says it, and stops at once when you start to talk.
@@ -1333,17 +1387,23 @@ const Sea = (() => {
     },
     queue(text, tone) { if (this.on) this.waiting.push([text, tone]); },
     finished(task, state, summary) { if (this.on && state !== 'stopped' && summary) this.waiting.push([state === 'done' ? summary : 'That did not work: ' + summary, state === 'done' ? null : 'apologetic']); },
-    async loop() {
-      while (this.on) {
-        while (this.on && this.waiting.length) { const [t, tone] = this.waiting.shift(); await this.speak(t, tone); }
-        const said = await this.hear(); if (!this.on) break; if (!said) { Sea.think(false); continue; }
+    async loop(run) {
+      const on = () => this.on && run === this.run;
+      while (on()) {
+        while (on() && this.waiting.length) { const [t, tone] = this.waiting.shift(); await this.speak(t, tone); }
+        const said = await this.hear(run); if (!on()) break; if (!said) { Sea.think(false); continue; }
+        if (promptId) { // a question of a running task is open: this is the answer to it
+          $('live-you').textContent = 'You: ' + said;
+          if (promptKind === 'text') { $('prompt-secret').value = said; answer(true); } else if (promptKind === 'secret') this.show('Type it in the box'); else if (NO.test(said)) answer(false); else if (YES.test(said)) answer(true); else this.show('Say yes or no');
+          continue;
+        }
         $('live-you').textContent = 'You: ' + said; this.show('Thinking'); Sea.think(true);
         if (/^(bye|goodbye|khuda hafiz|allah hafiz|خدا حافظ|اللہ حافظ|end conversation)[.! ]*$/i.test(said)) { await this.speak('Bye!', 'warm'); this.end(); break; }
         try {
-          const r = await post('/v1/talk', { text: said, history: this.history.slice(-12) }); Sea.think(false); this.history.push({ who: 'you', text: said });
+          const r = await post('/v1/talk', { text: said, history: this.history.slice(-12) }); Sea.think(false); if (!on()) break; this.history.push({ who: 'you', text: said });
           if (r.started) { group(r.started.task_id, r.started.task, r.started.alongside); $('live-tasks').textContent = 'Working on: ' + r.started.task; }
-          if (r.say && this.on) await this.speak(r.say, r.tone);
-        } catch (e) { Sea.think(false); $('live-it').textContent = e.message; this.show('Something went wrong'); await new Promise(r => setTimeout(r, 3000)); }
+          if (r.say && on()) await this.speak(r.say, r.tone);
+        } catch (e) { Sea.think(false); if (!on()) break; $('live-it').textContent = plain(e.message); this.show('Something went wrong'); await new Promise(r => setTimeout(r, 3000)); }
       }
     },
   };
@@ -1385,6 +1445,23 @@ const Sea = (() => {
   function showConnect() { $('connect').classList.add('show'); $('token-input').focus(); }
   $('token-save').onclick = () => { token = $('token-input').value.trim(); store.set('seadive.token', token); $('connect').classList.remove('show'); connect(); loadSettings(); refreshShot(false); };
   $('token-input').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('token-save').click(); });
+
+  // ---------- panels: focus goes in, stays in and comes back ----------
+  const PANELS = ['drawer', 'voicebox', 'brains', 'skillbox', 'feedback', 'live', 'connect', 'prompt']; // later ones lie on top
+  let top = null, back = null, outside = null;
+  document.addEventListener('focusin', (e) => { if (!PANELS.some(id => $(id).contains(e.target)) && e.target !== document.body) outside = e.target; });
+  const panels = () => {
+    const now = PANELS.filter(id => id === 'live' ? !$(id).hidden : $(id).classList.contains('show')).pop() || null;
+    if (now === top) return;
+    if (!top) back = outside;
+    top = now;
+    for (const e of [document.querySelector('header'), document.querySelector('main')]) e.inert = !!now;
+    for (const id of PANELS) $(id).inert = !!now && id !== now;
+    if (!now) { if (back?.isConnected) back.focus({ preventScroll: true }); return; }
+    if ($(now).contains(document.activeElement)) return;
+    const d = $(now).querySelector('[role=dialog]') || $(now); d.tabIndex = -1; d.focus({ preventScroll: true });
+  };
+  for (const id of PANELS) new MutationObserver(panels).observe($(id), { attributes: true, attributeFilter: ['class', 'hidden'] });
 
   connect(); loadSettings(); refreshShot(false);
   // First start: nothing to think with yet, so ask.
