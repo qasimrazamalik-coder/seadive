@@ -1,0 +1,435 @@
+//! Teach by showing. You press Start, do the job once, press Finish, and SeaDive
+//! has the steps: which button you clicked in which window, what you typed, which
+//! keys you pressed. You look them over, change what should differ each time,
+//! and save them as a skill.
+//!
+//! Recording happens only between Start and Finish, stays in memory until you
+//! save, and leaves out SeaDive's own window. Text typed into a password field is
+//! never kept: the step says "password" and the vault fills it in later.
+
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use anyhow::{bail, Result};
+use tokio::sync::mpsc::UnboundedSender;
+
+use crate::agent::Event;
+use crate::command::{Btn, Cmd, Target, WinAction};
+use crate::desk::Element;
+use crate::engine::{Engine, ObserveOpts, Status};
+use crate::skills::Step;
+
+/// What was under the pointer, and where.
+#[derive(Clone, Default)]
+pub struct Spot {
+    pub element: Option<Element>,
+    pub window: String,
+    pub x: f32,
+    pub y: f32,
+}
+
+/// Turns clicks and keys into steps.
+#[derive(Default)]
+pub struct Notes {
+    pub steps: Vec<Step>,
+    typed: String,
+    last_click_ms: u64,
+}
+
+impl Notes {
+    fn flush(&mut self) {
+        if !self.typed.is_empty() {
+            self.steps.push(Step::Type { text: std::mem::take(&mut self.typed) });
+        }
+    }
+
+    pub fn click(&mut self, s: Spot, right: bool, now: u64) {
+        self.flush();
+        let e = s.element.unwrap_or_default();
+        if let Some(Step::Click { name, x, y, double, right: r, .. }) = self.steps.last_mut() {
+            let same = *name == e.name && (*x - s.x).abs() < 0.01 && (*y - s.y).abs() < 0.01;
+            if same && !right && !*r && !*double && now.saturating_sub(self.last_click_ms) < 450 {
+                *double = true;
+                return;
+            }
+        }
+        self.last_click_ms = now;
+        let window = s.window;
+        self.steps.push(Step::Click { name: e.name, role: e.role, window, x: s.x, y: s.y, double: false, right });
+    }
+
+    /// `secret`: the key went into a password field.
+    pub fn key(&mut self, key: &str, shift: bool, mods: &[&str], secret: Option<&str>) {
+        let f_key = key.to_lowercase();
+        let named = match key {
+            "Enter" | "NumpadEnter" => "enter",
+            "Tab" => "tab",
+            "Escape" => "escape",
+            "Delete" => "delete",
+            "Up" => "up",
+            "Down" => "down",
+            "Left" => "left",
+            "Right" => "right",
+            "Home" => "home",
+            "End" => "end",
+            "PageUp" => "pageup",
+            "PageDown" => "pagedown",
+            k if k.len() >= 2 && k.starts_with('F') && k[1..].chars().all(|c| c.is_ascii_digit()) => &f_key,
+            _ => "",
+        }
+        .to_string();
+        if !mods.is_empty() {
+            let k = if named.is_empty() { char_of(key, false).map(String::from).unwrap_or_default() } else { named };
+            if !k.trim().is_empty() {
+                self.flush();
+                let mut all: Vec<&str> = mods.to_vec();
+                if shift {
+                    all.push("shift");
+                }
+                self.steps.push(Step::Press { keys: format!("{}+{k}", all.join("+")) });
+            }
+            return;
+        }
+        if let Some(name) = secret.filter(|_| named.is_empty()) {
+            // Only that something was typed, not what or how much.
+            self.typed.clear();
+            if !matches!(self.steps.last(), Some(Step::Secret { .. })) {
+                self.steps.push(Step::Secret { name: if name.is_empty() { "password".into() } else { name.into() } });
+            }
+            return;
+        }
+        if key == "Backspace" {
+            if self.typed.pop().is_none() {
+                self.steps.push(Step::Press { keys: "backspace".into() });
+            }
+            return;
+        }
+        if !named.is_empty() {
+            self.flush();
+            let keys = if shift { format!("shift+{named}") } else { named };
+            self.steps.push(Step::Press { keys });
+        } else if let Some(c) = char_of(key, shift) {
+            self.typed.push(c);
+        }
+    }
+
+    pub fn finish(mut self) -> Vec<Step> {
+        self.flush();
+        self.steps.truncate(200);
+        self.steps
+    }
+}
+
+/// The character of a key on a US keyboard. You can correct the text before saving.
+fn char_of(key: &str, shift: bool) -> Option<char> {
+    let pair = |a: char, b: char| Some(if shift { b } else { a });
+    if key.len() == 1 && key.chars().all(|c| c.is_ascii_alphabetic()) {
+        let c = key.chars().next().unwrap().to_ascii_lowercase();
+        return pair(c, c.to_ascii_uppercase());
+    }
+    if let Some(n) = key.strip_prefix("Numpad").filter(|n| n.len() == 1) {
+        return n.chars().next();
+    }
+    if let Some(n) = key.strip_prefix("Key").and_then(|n| n.parse::<usize>().ok()).filter(|n| *n < 10) {
+        return pair(char::from(b'0' + n as u8), b")!@#$%^&*("[n] as char);
+    }
+    match key {
+        "Space" => Some(' '),
+        "Minus" => pair('-', '_'),
+        "Equal" => pair('=', '+'),
+        "LeftBracket" => pair('[', '{'),
+        "RightBracket" => pair(']', '}'),
+        "BackSlash" => pair('\\', '|'),
+        "Semicolon" => pair(';', ':'),
+        "Apostrophe" => pair('\'', '"'),
+        "Comma" => pair(',', '<'),
+        "Dot" => pair('.', '>'),
+        "Slash" => pair('/', '?'),
+        "Grave" => pair('`', '~'),
+        _ => None,
+    }
+}
+
+/// What is on the screen, refreshed while recording, because the window under a
+/// click may be gone by the time it could be asked.
+#[derive(Default, Clone)]
+struct Look {
+    elements: Vec<Element>,
+    window: String,
+    /// `None` when this system does not tell.
+    secret_focus: Option<bool>,
+}
+
+#[derive(Default)]
+pub struct Teacher {
+    on: AtomicBool,
+    /// Recordings are numbered, so an old thread never writes into a new one.
+    run: AtomicU64,
+    notes: Mutex<Notes>,
+}
+
+/// SeaDive's own page: what happens there is not part of the job.
+fn ours(window: &str) -> bool {
+    window.starts_with("SeaDive")
+}
+
+fn at(look: &Look, x: i32, y: i32) -> Option<Element> {
+    let hit = look.elements.iter().filter(|e| x >= e.x && x < e.x + e.w && y >= e.y && y < e.y + e.h);
+    hit.min_by_key(|e| e.w as i64 * e.h as i64).cloned()
+}
+
+impl Teacher {
+    pub fn is_on(&self) -> bool {
+        self.on.load(Ordering::SeqCst)
+    }
+
+    pub fn count(&self) -> usize {
+        self.notes.lock().unwrap().steps.len()
+    }
+
+    /// Stops and hands over what was recorded.
+    pub fn finish(&self) -> Vec<Step> {
+        self.on.store(false, Ordering::SeqCst);
+        self.run.fetch_add(1, Ordering::SeqCst);
+        std::mem::take(&mut *self.notes.lock().unwrap()).finish()
+    }
+
+    pub fn start(self: &Arc<Self>, engine: &Arc<Engine>) -> Result<()> {
+        use device_query::{DeviceQuery, DeviceState, Keycode};
+        if self.is_on() {
+            bail!("it is already watching");
+        }
+        if engine.busy() {
+            bail!("a task is using the screen; wait for it to finish");
+        }
+        #[cfg(target_os = "linux")]
+        if crate::desk::native::wayland::is_session() {
+            bail!("Wayland does not let programs see your clicks; use an X11 session to teach");
+        }
+        if DeviceState::checked_new().is_none() {
+            bail!("this system does not let SeaDive see your mouse and keys (on a Mac: allow Accessibility)");
+        }
+        *self.notes.lock().unwrap() = Notes::default();
+        self.on.store(true, Ordering::SeqCst);
+        let my = self.run.fetch_add(1, Ordering::SeqCst) + 1;
+        let look = Arc::new(Mutex::new(Look::default()));
+        let live = {
+            let t = self.clone();
+            move || t.is_on() && t.run.load(Ordering::SeqCst) == my
+        };
+        let (l2, live2, desk) = (look.clone(), live.clone(), engine.desk.clone());
+        tokio::spawn(async move {
+            let t0 = std::time::Instant::now();
+            // Nobody shows a job for half an hour; do not keep watching by accident.
+            while live2() && t0.elapsed() < Duration::from_secs(1800) {
+                let l = desk
+                    .run(|d| {
+                        let window = d.window_title().unwrap_or_default();
+                        let elements = if ours(&window) { Vec::new() } else { d.elements(300).unwrap_or_default() };
+                        Ok(Look { elements, window, secret_focus: d.focus_is_password() })
+                    })
+                    .await;
+                if let Ok(l) = l {
+                    *l2.lock().unwrap() = l;
+                }
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+        });
+        let size = {
+            let o = engine.last_observation();
+            o.map(|o| (o.origin, o.phys_w as f32, o.phys_h as f32))
+        };
+        let t = self.clone();
+        std::thread::Builder::new().name("seadive-teach".into()).spawn(move || {
+            let Some(state) = DeviceState::checked_new() else { return };
+            let (origin, w, h) = size.unwrap_or(((0, 0), 1920.0, 1080.0));
+            let mut keys: Vec<Keycode> = state.get_keys();
+            let mut buttons = state.get_mouse().button_pressed;
+            // The field the typing goes to, for systems that do not name the focus.
+            let mut last: Option<Element> = None;
+            while live() {
+                std::thread::sleep(Duration::from_millis(7));
+                let m = state.get_mouse();
+                let now_keys = state.get_keys();
+                let l = look.lock().unwrap().clone();
+                let down = |i: usize| m.button_pressed.get(i) == Some(&true) && buttons.get(i) != Some(&true);
+                for (i, right) in [(1, false), (3, true), (2, true)] {
+                    // Which number the right button has differs between systems.
+                    if !down(i)
+                        || (i == 2 && !cfg!(target_os = "macos"))
+                        || ours(&l.window)
+                        || l.window.is_empty() && l.elements.is_empty()
+                    {
+                        continue;
+                    }
+                    let element = at(&l, m.coords.0, m.coords.1);
+                    last = element.clone();
+                    let (x, y) = ((m.coords.0 - origin.0) as f32 / w, (m.coords.1 - origin.1) as f32 / h);
+                    let s = Spot { element, window: l.window.clone(), x, y };
+                    t.notes.lock().unwrap().click(s, right, crate::now_ms());
+                }
+                if !ours(&l.window) {
+                    let held = |a: Keycode, b: Keycode| now_keys.contains(&a) || now_keys.contains(&b);
+                    let shift = held(Keycode::LShift, Keycode::RShift);
+                    let mut mods = Vec::new();
+                    if held(Keycode::LControl, Keycode::RControl) {
+                        mods.push("ctrl");
+                    }
+                    if held(Keycode::LAlt, Keycode::RAlt) {
+                        mods.push("alt");
+                    }
+                    if held(Keycode::LMeta, Keycode::RMeta) {
+                        mods.push("meta");
+                    }
+                    for k in now_keys.iter().filter(|k| !keys.contains(k)) {
+                        let name = format!("{k:?}");
+                        if name == "Tab" && l.secret_focus.is_none() {
+                            // Unknown where the focus went: if there is a password field, assume it.
+                            last = l.elements.iter().find(|e| e.role == "password").cloned();
+                        }
+                        let in_password = l.secret_focus.unwrap_or(false)
+                            || last.as_ref().is_some_and(|e| e.role == "password") && l.secret_focus != Some(false);
+                        let secret = in_password.then(|| {
+                            last.as_ref().filter(|e| e.role == "password").map(|e| e.name.clone()).unwrap_or_default()
+                        });
+                        t.notes.lock().unwrap().key(&name, shift, &mods, secret.as_deref());
+                    }
+                }
+                keys = now_keys;
+                buttons = m.button_pressed;
+            }
+        })?;
+        Ok(())
+    }
+}
+
+/// The part of a title that stays: "Report 3 - Word" is Word whatever is open.
+fn stable(title: &str) -> &str {
+    title
+        .rsplit([" - ", " — ", " – "].iter().find(|s| title.contains(**s)).unwrap_or(&" - "))
+        .next()
+        .unwrap_or(title)
+        .trim()
+}
+
+/// Repeats shown steps without any AI. Returns how many worked and, when it got
+/// stuck, why, so the AI can carry on from there.
+pub async fn replay(engine: &Arc<Engine>, steps: &[Step], tx: &UnboundedSender<Event>) -> (usize, Option<String>) {
+    for (i, s) in steps.iter().enumerate() {
+        if engine.guard.check().is_some() {
+            return (i, Some("paused or stopped by you".into()));
+        }
+        let cmd = match s {
+            Step::Type { text } => Cmd::Type { text: text.clone(), enter: false },
+            Step::Press { keys } => Cmd::Press { chord: keys.clone() },
+            Step::Secret { name } => Cmd::TypeSecret { label: name.clone(), enter: false },
+            Step::Click { .. } => match find(engine, s, tx).await {
+                Ok(c) => c,
+                Err(e) => return (i, Some(e.to_string())),
+            },
+        };
+        let _ = tx.send(Event::Line { text: cmd.to_string() });
+        let o = engine.execute(&cmd, None, false).await;
+        let _ = tx.send(Event::Action { outcome: o.clone() });
+        if o.status != Status::Done {
+            return (i, Some(o.message));
+        }
+    }
+    (steps.len(), None)
+}
+
+async fn find(engine: &Arc<Engine>, s: &Step, tx: &UnboundedSender<Event>) -> Result<Cmd> {
+    let Step::Click { name, role, window, x, y, double, right } = s else { bail!("not a click") };
+    let button = if *right { Btn::Right } else { Btn::Left };
+    let count = if *double { 2 } else { 1 };
+    let want = stable(window);
+    if !want.is_empty() {
+        let now = engine.desk.run(|d| Ok(d.window_title())).await.ok().flatten().unwrap_or_default();
+        if !now.to_lowercase().contains(&want.to_lowercase()) {
+            let c = Cmd::Window { action: WinAction::Focus, title: want.to_string() };
+            let o = engine.execute(&c, None, false).await;
+            let _ = tx.send(Event::Action { outcome: o.clone() });
+            if o.status != Status::Done {
+                bail!("the window \"{want}\" is not open");
+            }
+        }
+    }
+    let t = std::time::Instant::now();
+    loop {
+        let obs = engine.observe(ObserveOpts { elements: true, marks: false }).await?;
+        let (px, py) = (obs.origin.0 as f32 + x * obs.phys_w as f32, obs.origin.1 as f32 + y * obs.phys_h as f32);
+        if name.is_empty() {
+            // Nothing to recognise it by: the same place, in the same window.
+            let (mx, my) = (x * obs.model_w as f32, y * obs.model_h as f32);
+            return Ok(Cmd::Click { target: Target::Point { x: mx, y: my }, button, count, label: None });
+        }
+        let far = |e: &Element| {
+            let c = e.center();
+            ((c.0 as f32 - px).powi(2) + (c.1 as f32 - py).powi(2)) as i64
+        };
+        let same = |strict: bool| {
+            let l = obs.elements.iter().filter(move |e| e.enabled && e.name == *name && (!strict || e.role == *role));
+            l.min_by_key(|e| far(e)).map(|e| e.id)
+        };
+        if let Some(id) = same(true).or_else(|| same(false)) {
+            return Ok(Cmd::Click { target: Target::Element { id }, button, count, label: None });
+        }
+        if t.elapsed() > Duration::from_secs(5) {
+            bail!("could not find \"{name}\"");
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn spot(name: &str, x: f32) -> Spot {
+        let element = Some(Element { name: name.into(), role: "button".into(), ..Default::default() });
+        Spot { element, window: "App".into(), x, y: 0.5 }
+    }
+
+    #[test]
+    fn clicks_and_typing_become_steps() {
+        let mut n = Notes::default();
+        n.click(spot("Name", 0.1), false, 1000);
+        for (k, s) in [("H", true), ("I", false), ("X", false), ("Backspace", false), ("Key1", true)] {
+            n.key(k, s, &[], None);
+        }
+        n.key("Enter", false, &[], None);
+        n.key("S", false, &["ctrl"], None);
+        n.click(spot("File", 0.3), false, 5000);
+        n.click(spot("File", 0.3), false, 5200);
+        n.click(spot("File", 0.3), true, 9000);
+        let s = n.finish();
+        assert_eq!(s.len(), 6, "{s:?}");
+        assert_eq!(s[1], Step::Type { text: "Hi!".into() });
+        assert_eq!(s[2], Step::Press { keys: "enter".into() });
+        assert_eq!(s[3], Step::Press { keys: "ctrl+s".into() });
+        assert!(matches!(&s[4], Step::Click { double: true, right: false, .. }));
+        assert!(matches!(&s[5], Step::Click { double: false, right: true, .. }));
+    }
+
+    #[test]
+    fn a_password_leaves_no_trace() {
+        let mut n = Notes::default();
+        n.click(spot("Password", 0.1), false, 1000);
+        for k in ["S", "E", "C", "R", "E", "T", "Backspace"] {
+            n.key(k, false, &[], Some("Password"));
+        }
+        n.key("Enter", false, &[], Some("Password"));
+        let s = n.finish();
+        assert_eq!(s.len(), 3, "{s:?}");
+        assert_eq!(s[1], Step::Secret { name: "Password".into() });
+        assert!(!format!("{s:?}").to_lowercase().contains("secret t") && !format!("{s:?}").contains("Type"));
+    }
+
+    #[test]
+    fn titles_keep_the_program() {
+        assert_eq!(stable("Report 3 - Word"), "Word");
+        assert_eq!(stable("a - b - Notepad"), "Notepad");
+        assert_eq!(stable("Calculator"), "Calculator");
+    }
+}

@@ -1,0 +1,87 @@
+# Ready-made jobs. {name} is filled in from a field.
+[[skill]]
+id = "email-summary"
+name = "Summarise my email"
+icon = "📧"
+about = "Reads your newest emails and tells you what matters. Sends nothing."
+task = "Open my email at {site}, read the {count} newest messages in the inbox, and answer with a short summary: what needs a reply first, then the rest in one line each. Do not send, delete or change anything."
+fields = [{ key = "site", label = "Email website", default = "https://mail.google.com" }, { key = "count", label = "How many", default = "10" }]
+
+[[skill]]
+id = "email-draft"
+name = "Draft a reply"
+icon = "✍️"
+about = "Writes a reply and leaves it as a draft for you to check."
+task = "Open my email at {site}, find the newest message from {from}, and write a reply that says: {message}. Leave it as a draft. Do not send it."
+fields = [{ key = "site", label = "Email website", default = "https://mail.google.com" }, { key = "from", label = "Reply to", default = "" }, { key = "message", label = "What to say", default = "" }]
+
+[[skill]]
+id = "invoice"
+name = "Make an invoice"
+icon = "🧾"
+about = "Creates a clean invoice you can print or save as PDF."
+background = true
+task = "Create an invoice as a file named invoice-{number}.html in {folder}. From: {me}. To: {client}. Items: {items}. Currency: {currency}. Make a simple, clean, printable page with a table of the items, each line total and the grand total. Work out the totals carefully and check the sum. Then answer with the grand total and the file name."
+fields = [{ key = "number", label = "Invoice number", default = "001" }, { key = "me", label = "From (you)", default = "" }, { key = "client", label = "To (client)", default = "" }, { key = "items", label = "Items and prices", default = "Website design 50000, Logo 15000" }, { key = "currency", label = "Currency", default = "PKR" }, { key = "folder", label = "Folder", default = "~/Documents" }]
+
+[[skill]]
+id = "jobs"
+name = "Find jobs for me"
+icon = "💼"
+about = "Collects matching jobs into a table. Applies to nothing."
+background = true
+task = "Search {site} for {role} jobs in {place}. Open the best matches and write {count} of them into {folder}/jobs.csv with the columns title, company, place, pay, link. Leave a cell empty when the page does not say it; never guess. Then answer with the three best and why. Do not apply."
+fields = [{ key = "role", label = "Job", default = "AI engineer" }, { key = "place", label = "Place", default = "Remote" }, { key = "site", label = "Job website", default = "https://www.linkedin.com/jobs" }, { key = "count", label = "How many", default = "10" }, { key = "folder", label = "Folder", default = "~/Documents" }]
+
+[[skill]]
+id = "job-apply"
+name = "Fill in a job application"
+icon = "📝"
+about = "Fills in the form from your CV and stops before sending."
+task = "Open {link} and fill in the application form using only facts from my CV at {cv}. Upload the CV where the form asks for it. When something is not in the CV, ask me. Stop before the final submit button and tell me what to check."
+fields = [{ key = "link", label = "Link to the job", default = "" }, { key = "cv", label = "Your CV file", default = "~/Documents/cv.pdf" }]
+
+[[skill]]
+id = "sort-files"
+name = "Tidy a folder"
+icon = "🗂️"
+about = "Sorts files into folders by type. One click undoes it."
+background = true
+task = "Sort the files directly inside {folder} into folders named Pictures, Videos, Music, Documents, Programs, Archives and Other, by file type. Use mkdir and move_file only, so it can be undone. Do not open, rename or delete anything, and leave existing folders alone. Then answer with how many files went where."
+fields = [{ key = "folder", label = "Folder", default = "~/Downloads" }]
+
+[[skill]]
+id = "research"
+name = "Research a question"
+icon = "🔎"
+about = "Reads several websites and writes a short report with sources."
+background = true
+split = true
+task = "Research this question: {question}. Use at least {count} different websites. Write a short report to {folder}/research.md with the answer first, then the findings, each with the link it came from. Say where sources disagree. Then answer with the main finding in two sentences."
+fields = [{ key = "question", label = "Question", default = "" }, { key = "count", label = "How many websites", default = "4" }, { key = "folder", label = "Folder", default = "~/Documents" }]
+
+[[skill]]
+id = "compare-prices"
+name = "Compare prices"
+icon = "🏷️"
+about = "Looks up one product in several shops. Buys nothing."
+background = true
+split = true
+task = "Find the price of {product} in these shops: {shops}. For each shop answer with the exact product name, the price, delivery cost when shown, and the link. Then name the cheapest total. Do not buy or add anything to a basket."
+fields = [{ key = "product", label = "Product", default = "" }, { key = "shops", label = "Shops", default = "daraz.pk, telemart.pk, priceoye.pk" }]
+
+[[skill]]
+id = "form-from-file"
+name = "Copy a list into a website"
+icon = "📋"
+about = "Enters the rows of a table into a form, one by one."
+task = "Read {file}. For each row, open {link} and fill in the form with the matching columns. After each row, note its number so that no row is entered twice. If a row is rejected, note why and go on. At the end answer with how many worked and which did not."
+fields = [{ key = "file", label = "Table (CSV)", default = "" }, { key = "link", label = "Page with the form", default = "" }]
+
+[[skill]]
+id = "screen-help"
+name = "Explain my screen"
+icon = "🖥️"
+about = "Says what is on the screen and what to do next. Clicks nothing."
+task = "Look at my screen and explain in simple words what it shows. If there is an error or a question, say what it means and what I should click. Do not click or type anything."
+fields = []

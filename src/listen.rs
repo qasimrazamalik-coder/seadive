@@ -461,7 +461,7 @@ pub async fn run(engine: Arc<Engine>, file: Option<std::path::PathBuf>, on_text:
             planners,
             decider,
             task,
-            crate::agent::RunOpts { speak: true, max_steps: None, alongside, read_aloud: false },
+            crate::agent::RunOpts { speak: true, max_steps: None, alongside, ..Default::default() },
         );
     }
     engine.prompts.ui_disconnected();

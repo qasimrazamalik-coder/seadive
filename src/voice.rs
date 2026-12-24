@@ -206,6 +206,72 @@ pub fn split_tone(text: &str) -> (Option<String>, String) {
     (None, t.to_string())
 }
 
+/// English words in Urdu sentences, written the way an Urdu voice reads them right.
+const URDU_WORDS: &[(&str, &str)] = &[
+    ("seadive", "سی ڈائیو"),
+    ("ai", "اے آئی"),
+    ("file", "فائل"),
+    ("files", "فائلیں"),
+    ("folder", "فولڈر"),
+    ("email", "ای میل"),
+    ("gmail", "جی میل"),
+    ("google", "گوگل"),
+    ("whatsapp", "واٹس ایپ"),
+    ("facebook", "فیس بک"),
+    ("youtube", "یوٹیوب"),
+    ("chrome", "کروم"),
+    ("browser", "براؤزر"),
+    ("website", "ویب سائٹ"),
+    ("internet", "انٹرنیٹ"),
+    ("computer", "کمپیوٹر"),
+    ("laptop", "لیپ ٹاپ"),
+    ("screen", "سکرین"),
+    ("button", "بٹن"),
+    ("password", "پاس ورڈ"),
+    ("download", "ڈاؤن لوڈ"),
+    ("downloads", "ڈاؤن لوڈز"),
+    ("upload", "اپ لوڈ"),
+    ("desktop", "ڈیسک ٹاپ"),
+    ("excel", "ایکسل"),
+    ("word", "ورڈ"),
+    ("pdf", "پی ڈی ایف"),
+    ("github", "گٹ ہب"),
+    ("ok", "اوکے"),
+    ("okay", "اوکے"),
+    ("app", "ایپ"),
+    ("link", "لنک"),
+    ("message", "میسج"),
+    ("video", "ویڈیو"),
+    ("photo", "فوٹو"),
+    ("online", "آن لائن"),
+    ("error", "ایرر"),
+    ("task", "ٹاسک"),
+    ("click", "کلک"),
+    ("save", "سیو"),
+    ("search", "سرچ"),
+    ("tab", "ٹیب"),
+    ("windows", "ونڈوز"),
+];
+
+/// Makes a text sayable: web addresses, symbols and, in Urdu, English words.
+pub fn for_the_ear(text: &str) -> String {
+    use std::sync::LazyLock;
+    static LINK: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(r"(?i)\bhttps?://(www\.)?([^\s/]+)\S*").unwrap());
+    static WORD: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"[A-Za-z]+").unwrap());
+    let quiet = |c: &char| matches!(c, '*' | '`' | '#' | '_' | '\u{1F000}'..='\u{1FAFF}' | '\u{2600}'..='\u{27BF}' | '\u{FE0F}');
+    let t: String = LINK.replace_all(text, "$2").chars().filter(|c| !quiet(c)).collect();
+    if !urdu_script(text) {
+        return t.trim().to_string();
+    }
+    let t = t.replace('%', " فیصد").replace('&', " اور ").replace("Rs.", "روپے").replace("PKR", "روپے");
+    let t = WORD.replace_all(&t, |c: &regex::Captures| {
+        let w = c[0].to_lowercase();
+        URDU_WORDS.iter().find(|x| x.0 == w).map(|x| x.1.to_string()).unwrap_or_else(|| c[0].to_string())
+    });
+    t.trim().to_string()
+}
+
 /// Sentences, joined up to a comfortable length: the first one starts playing
 /// while the next one is still being made.
 fn pieces(text: &str) -> Vec<String> {
@@ -312,6 +378,7 @@ impl Speaker {
     /// for voices of the OS, which only play on this computer.
     pub async fn wav(&self, text: &str, style: Style) -> Result<Option<Vec<u8>>> {
         let (tag, text) = split_tone(text);
+        let text = for_the_ear(&text);
         let engine = style.engine_for(&text);
         if text.is_empty() || style.is_off() || engine == "system" || engine.starts_with("system:") {
             return Ok(None);
@@ -323,6 +390,7 @@ impl Speaker {
 
     async fn start(&self, text: &str, style: Style) -> Result<Option<tokio::task::JoinHandle<Result<()>>>> {
         let (tag, text) = split_tone(text);
+        let text = for_the_ear(&text);
         if text.is_empty() || style.is_off() {
             return Ok(None);
         }
@@ -1039,6 +1107,13 @@ mod tests {
         for t in ["The file is sent.", "Open the main menu", "Ho ho ho, merry Christmas everyone", "42"] {
             assert!(!is_urdu(t), "{t}");
         }
+    }
+
+    #[test]
+    fn urdu_is_made_sayable() {
+        assert_eq!(for_the_ear("آپ کی file ڈاؤن لوڈ ہو گئی ہے ✅"), "آپ کی فائل ڈاؤن لوڈ ہو گئی ہے");
+        assert_eq!(for_the_ear("بیٹری 50% ہے"), "بیٹری 50 فیصد ہے");
+        assert_eq!(for_the_ear("See https://www.example.com/a/b?c=1 for **more**"), "See example.com for more");
     }
 
     #[test]

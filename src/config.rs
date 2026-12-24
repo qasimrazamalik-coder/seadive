@@ -75,6 +75,18 @@ pub struct Config {
     pub verify: bool,
     /// A stronger model that takes over for a few steps when the usual one is stuck.
     pub strong: Option<String>,
+    /// A cheaper or faster model for easy steps: reading files, pages and command output.
+    pub cheap: Option<String>,
+    /// Leave the picture out of a step that only needs text just read. Faster.
+    pub skip_pictures: bool,
+    /// Where phone alerts go: an ntfy address such as https://ntfy.sh/seadive-<long random name>.
+    pub phone_alerts: Option<String>,
+    /// Lets you answer questions from the phone. Whoever knows the address can answer too.
+    pub phone_answers: bool,
+    /// Tasks shorter than this many seconds send no alert.
+    pub phone_after_s: u64,
+    /// Ask GitHub once a day whether there is a newer SeaDive. Nothing is installed by itself.
+    pub check_updates: bool,
     /// Tasks that may run in the background next to the one on your screen.
     pub parallel: usize,
     /// Draw numbered boxes on accessible elements so the model can say `click #7`.
@@ -172,6 +184,12 @@ impl Default for Config {
             zoom: true,
             verify: true,
             strong: None,
+            cheap: None,
+            skip_pictures: true,
+            phone_alerts: None,
+            phone_answers: false,
+            phone_after_s: 60,
+            check_updates: true,
             parallel: 2,
             marks: true,
             max_elements: 120,

@@ -93,6 +93,12 @@ pub struct TaskRecord {
     pub ended_ms: Option<u64>,
     /// Runs in its own hidden browser, next to the task on the screen.
     pub alongside: bool,
+    /// The split job this is a part of.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
+    /// A job split between workers; it uses no lane itself.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub job: bool,
 }
 
 tokio::task_local! {
@@ -109,6 +115,7 @@ struct Lanes {
 }
 
 pub const MAX_LANES: usize = 4;
+pub const HIDDEN_PROFILE: &str = "browser-profile-headless";
 
 /// A lane in use; it is free again when this is dropped.
 pub struct Lane {
@@ -142,7 +149,8 @@ pub struct Engine {
     /// Which engine runs which task, for stopping one and for its picture in the app.
     running: Arc<Mutex<HashMap<String, Arc<Engine>>>>,
     lanes: Arc<Lanes>,
-    lane: Option<usize>,
+    pub teacher: Arc<crate::teach::Teacher>,
+    pub new_version: Mutex<Option<String>>,
     seq: AtomicU64,
     /// One task at a time has the mouse; the others wait here in order.
     pub turn: tokio::sync::Mutex<()>,
@@ -187,7 +195,8 @@ impl Engine {
                 freed: tokio::sync::Notify::new(),
                 engines: Default::default(),
             }),
-            lane: None,
+            teacher: Default::default(),
+            new_version: Mutex::new(None),
             seq: AtomicU64::new(0),
             turn: tokio::sync::Mutex::new(()),
         })
@@ -217,7 +226,8 @@ impl Engine {
     /// Whether a task that starts now has to wait for a hidden browser.
     pub fn lanes_full(&self) -> bool {
         let t = self.tasks.lock().unwrap();
-        let n = t.values().filter(|r| r.alongside && matches!(r.state.as_str(), "running" | "queued")).count();
+        let n =
+            t.values().filter(|r| r.alongside && !r.job && matches!(r.state.as_str(), "running" | "queued")).count();
         n >= self.cfg().parallel.clamp(1, MAX_LANES)
     }
 
@@ -230,7 +240,6 @@ impl Engine {
         let mut cfg = self.cfg();
         cfg.background = true;
         cfg.record_tasks = false;
-        cfg.browser_port = cfg.browser_port.saturating_add(slot as u16 * 7);
         let mut all = self.lanes.engines.lock().unwrap();
         if let Some(e) = all.get(&slot) {
             *e.cfg.write().unwrap() = cfg;
@@ -252,7 +261,8 @@ impl Engine {
             tasks: self.tasks.clone(),
             running: self.running.clone(),
             lanes: self.lanes.clone(),
-            lane: Some(slot),
+            teacher: self.teacher.clone(),
+            new_version: Mutex::new(None),
             seq: AtomicU64::new(0),
             turn: tokio::sync::Mutex::new(()),
         });
@@ -260,11 +270,25 @@ impl Engine {
         e
     }
 
+    /// Opens a window for signing in to a site, for all background tasks at once.
+    pub async fn sign_in(&self, url: &str) -> Result<()> {
+        let cfg = self.cfg();
+        let url = url.trim();
+        let full = if url.contains("://") { url.to_string() } else { format!("https://{url}") };
+        if url.is_empty() || !(full.starts_with("https://") || full.starts_with("http://")) {
+            bail!("write the website's address, such as mail.google.com");
+        }
+        let profile = Config::data_dir().join(HIDDEN_PROFILE);
+        crate::browser::sign_in(cfg.browser_port.saturating_add(1), cfg.browser_path, profile, &full).await
+    }
+
     /// Closes the hidden browser, if this engine opened one. A visible one stays for the person.
     pub async fn close(&self) {
         let mut b = self.browser.lock().await;
         if b.as_ref().is_some_and(|b| b.is_headless()) {
-            *b = None;
+            if let Some(mut b) = b.take() {
+                b.leave().await;
+            }
         }
     }
 
@@ -292,6 +316,9 @@ impl Engine {
         self.update_task(id, |r| {
             if r.state == "queued" {
                 r.state = "stopped".into();
+                found = true;
+            } else if r.job && r.state == "running" {
+                r.state = "stopping".into();
                 found = true;
             }
         });
@@ -799,14 +826,13 @@ impl Engine {
         let mut guard = self.browser.lock().await;
         if guard.is_none() {
             // Headless runs get their own profile so they never lock the visible one.
-            let profile = Config::data_dir().join(match self.lane {
-                Some(n) => format!("browser-profile-bg{n}"),
-                None if cfg.browser_headless || cfg.background => "browser-profile-headless".into(),
-                None => "browser-profile".into(),
-            });
+            // All hidden work shares one browser, so signing in once is enough for every
+            // background task. Each engine keeps to its own tabs there.
+            let hidden = cfg.browser_headless || cfg.background;
+            let profile = Config::data_dir().join(if hidden { HIDDEN_PROFILE } else { "browser-profile" });
             *guard = Some(Browser::new(
-                cfg.browser_port,
-                cfg.browser_headless || cfg.background,
+                if hidden { cfg.browser_port.saturating_add(1) } else { cfg.browser_port },
+                hidden,
                 cfg.browser_path.clone(),
                 profile,
             ));
@@ -842,7 +868,8 @@ impl Engine {
             cmd,
             Cmd::ReadFile { .. }
                 | Cmd::ListDir { .. }
-                | Cmd::BrowserRead
+                | Cmd::BrowserRead { .. }
+                | Cmd::BrowserFind { .. }
                 | Cmd::BrowserTabs
                 | Cmd::BrowserWait { .. }
                 | Cmd::ReadText { .. }
@@ -916,6 +943,26 @@ impl Engine {
                 }
             }
         }
+        // Keep what is there now, so the change can be undone.
+        let task = crate::undo::TASK.try_with(|t| t.clone()).unwrap_or_else(|_| "direct".into());
+        let keep = match cmd {
+            Cmd::WriteFile { path: p, .. } => {
+                let p = path(p);
+                let mut v = p.parent().map(crate::undo::new_folders).unwrap_or_default();
+                v.push(crate::undo::before_write(&task, &p));
+                v
+            }
+            Cmd::Delete { path: p } if path(p).exists() => vec![crate::undo::before_delete(&task, &path(p))],
+            Cmd::MoveFile { from, to } => {
+                let to = path(to);
+                let mut v = to.parent().map(crate::undo::new_folders).unwrap_or_default();
+                v.push(crate::undo::Change::Move { from: path(from), to });
+                v
+            }
+            Cmd::MakeDir { path: p } => crate::undo::new_folders(&path(p)),
+            Cmd::Shell { .. } => vec![crate::undo::Change::Lost { what: "what the shell commands changed".into() }],
+            _ => Vec::new(),
+        };
         let res: Result<String> =
             match cmd.clone() {
                 Cmd::Shell { command } => tools::shell(&command, &base, cfg.shell_timeout_s).await,
@@ -926,7 +973,8 @@ impl Engine {
                 Cmd::Delete { path: p } => tools::trash(&path(&p)),
                 Cmd::MoveFile { from, to } => tools::move_path(&path(&from), &path(&to)),
                 Cmd::BrowserOpen { url } => self.with_browser(cfg, async move |b| b.open(&url).await).await,
-                Cmd::BrowserRead => self.with_browser(cfg, async move |b| b.read(5000).await).await,
+                Cmd::BrowserRead { part } => self.with_browser(cfg, async move |b| b.read(part, 5000).await).await,
+                Cmd::BrowserFind { text } => self.with_browser(cfg, async move |b| b.search(&text).await).await,
                 Cmd::BrowserBack => self.with_browser(cfg, async move |b| b.back().await).await,
                 Cmd::BrowserSelect { target, option } => {
                     self.with_browser(cfg, async move |b| b.select(&target, &option).await).await
@@ -1002,6 +1050,9 @@ impl Engine {
                 }
                 _ => Err(anyhow!("not a tool command")),
             };
+        if res.is_ok() {
+            keep.into_iter().for_each(|k| crate::undo::did(&task, k));
+        }
         // Pop-ups of the page were answered on the way; the model should know.
         let mut res = res;
         if let Some(b) = self.browser.try_lock().ok().as_mut().and_then(|g| g.as_mut()) {

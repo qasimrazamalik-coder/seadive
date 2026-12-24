@@ -1,0 +1,156 @@
+//! New versions. SeaDive can look at its own GitHub releases once a day and offer
+//! the new one; nothing is installed until you say so. The download is checked
+//! against the published SHA256SUMS before it replaces the program.
+
+use std::path::Path;
+use std::time::Duration;
+
+use anyhow::{bail, Context, Result};
+use serde_json::Value;
+
+fn releases() -> String {
+    std::env::var("SEADIVE_RELEASES")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| "https://api.github.com/repos/qasimrazamalik-coder/seadive/releases/latest".into())
+}
+
+fn target() -> Result<&'static str> {
+    Ok(match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("windows", _) => "x86_64-pc-windows-msvc.zip",
+        ("macos", "aarch64") => "aarch64-apple-darwin.tar.gz",
+        ("macos", _) => "x86_64-apple-darwin.tar.gz",
+        ("linux", "x86_64") => "x86_64-unknown-linux-gnu.tar.gz",
+        _ => bail!("there is no ready-made program for this system; build it from source"),
+    })
+}
+
+fn numbers(v: &str) -> Vec<u64> {
+    v.trim_start_matches('v').split(['.', '-']).map_while(|p| p.parse().ok()).collect()
+}
+
+pub fn newer(a: &str, than: &str) -> bool {
+    numbers(a) > numbers(than)
+}
+
+fn http() -> Result<reqwest::Client> {
+    Ok(reqwest::Client::builder()
+        .user_agent(concat!("seadive/", env!("CARGO_PKG_VERSION")))
+        .connect_timeout(Duration::from_secs(15))
+        .build()?)
+}
+
+async fn latest() -> Result<Value> {
+    let r = http()?.get(releases()).timeout(Duration::from_secs(20)).send().await?;
+    if r.status().as_u16() == 404 {
+        bail!("no release has been published yet");
+    }
+    Ok(r.error_for_status()?.json().await?)
+}
+
+/// The newer version, when there is one.
+pub async fn check() -> Result<Option<String>> {
+    let v = latest().await?;
+    let tag = v["tag_name"].as_str().unwrap_or("").trim_start_matches('v').to_string();
+    Ok(newer(&tag, env!("CARGO_PKG_VERSION")).then_some(tag))
+}
+
+async fn get(url: &str) -> Result<Vec<u8>> {
+    let r = http()?.get(url).timeout(Duration::from_secs(900)).send().await?.error_for_status()?;
+    Ok(r.bytes().await?.to_vec())
+}
+
+/// Downloads, checks and puts in place the newest version. Returns its number;
+/// it runs from the next start.
+pub async fn install(exe: &Path) -> Result<String> {
+    use sha2::Digest;
+    let v = latest().await?;
+    let tag = v["tag_name"].as_str().unwrap_or("").trim_start_matches('v').to_string();
+    if !newer(&tag, env!("CARGO_PKG_VERSION")) {
+        bail!("this is already the newest version");
+    }
+    let want = target()?;
+    let assets = v["assets"].as_array().cloned().unwrap_or_default();
+    let find = |end: &str| {
+        let a = assets.iter().find(|a| a["name"].as_str().is_some_and(|n| n.ends_with(end)))?;
+        Some((a["name"].as_str()?.to_string(), a["browser_download_url"].as_str()?.to_string()))
+    };
+    let (name, url) = find(want).context("the release has no program for this system")?;
+    let (_, sums) = find("SHA256SUMS").context("the release has no checksums, so it was not installed")?;
+    let sums = String::from_utf8_lossy(&get(&sums).await?).into_owned();
+    let line = sums.lines().find(|l| l.split_whitespace().last().is_some_and(|n| n.trim_start_matches('*') == name));
+    let sum = line.and_then(|l| l.split_whitespace().next()).context("the release has no checksum for this file")?;
+    let data = get(&url).await?;
+    let got: String = sha2::Sha256::digest(&data).iter().map(|b| format!("{b:02x}")).collect();
+    if !got.eq_ignore_ascii_case(sum) {
+        bail!("the download does not match its checksum, so it was not installed");
+    }
+    let exe = exe.to_path_buf();
+    tokio::task::spawn_blocking(move || put_in_place(&data, &name, &exe)).await??;
+    Ok(tag)
+}
+
+fn put_in_place(data: &[u8], name: &str, exe: &Path) -> Result<()> {
+    let dir = exe.parent().context("where is the program?")?;
+    let tmp = dir.join(format!(".seadive-update-{}", std::process::id()));
+    std::fs::create_dir_all(&tmp).context("SeaDive may not write in its own folder")?;
+    struct Tidy<'a>(&'a Path);
+    impl Drop for Tidy<'_> {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(self.0);
+        }
+    }
+    let _tidy = Tidy(&tmp);
+    if name.ends_with(".zip") {
+        zip::ZipArchive::new(std::io::Cursor::new(data))?.extract(&tmp)?;
+    } else {
+        let f = tmp.join("a.tar.gz");
+        std::fs::write(&f, data)?;
+        let st = std::process::Command::new("tar").arg("-xzf").arg(&f).arg("-C").arg(&tmp).status()?;
+        if !st.success() {
+            bail!("could not unpack the update");
+        }
+    }
+    let new = tmp.join(if name.ends_with(".zip") { "seadive.exe" } else { "seadive" });
+    if !new.is_file() {
+        bail!("the update has no program in it");
+    }
+    // A running program can be renamed but not overwritten on Windows.
+    let old = exe.with_extension("old");
+    let _ = std::fs::remove_file(&old);
+    std::fs::rename(exe, &old).context("moving the old version aside")?;
+    if let Err(e) = std::fs::rename(&new, exe) {
+        let _ = std::fs::rename(&old, exe);
+        return Err(e).context("putting the new version in place");
+    }
+    Ok(())
+}
+
+/// Offers a new version in the app, once a day at most.
+pub async fn run_forever(engine: std::sync::Arc<crate::engine::Engine>) {
+    tokio::time::sleep(Duration::from_secs(20)).await;
+    loop {
+        if engine.cfg().check_updates {
+            match check().await {
+                Ok(Some(version)) => {
+                    *engine.new_version.lock().unwrap() = Some(version.clone());
+                    engine.prompts.emit(crate::prompt::UiEvent::Update { version });
+                }
+                Ok(None) => {}
+                Err(e) => tracing::debug!("update check: {e}"),
+            }
+        }
+        tokio::time::sleep(Duration::from_secs(24 * 3600)).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::newer;
+
+    #[test]
+    fn versions_compare_as_numbers() {
+        assert!(newer("0.10.0", "0.9.1") && newer("v1.0", "0.99.9") && newer("0.9.1", "0.9.0"));
+        assert!(!newer("0.9.0", "0.9.0") && !newer("", "0.9.0") && !newer("nonsense", "0.9.0"));
+    }
+}

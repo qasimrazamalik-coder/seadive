@@ -274,7 +274,7 @@ pub async fn tick(engine: &Arc<Engine>) -> Result<usize> {
         planners,
         decider,
         s.task.clone(),
-        crate::agent::RunOpts { speak: s.speak, max_steps: None, alongside: false, read_aloud: false },
+        crate::agent::RunOpts { speak: s.speak, max_steps: None, alongside: false, ..Default::default() },
     );
     // Wait for it, then keep the result next to the schedule.
     loop {

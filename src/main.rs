@@ -78,6 +78,14 @@ enum Command {
     With { assistant: String, task: Vec<String> },
     /// Which AIs can run SeaDive on this computer right now.
     Brains,
+    /// Put back what the last task changed in your files (or the task with this id).
+    Undo { task: Option<String> },
+    /// Ready-made and your own jobs: `seadive skills`, or `seadive skills sort-files folder=~/Downloads`.
+    Skills { id: Option<String>, values: Vec<String> },
+    /// Sign in to a website once for all background tasks: `seadive signin mail.google.com`.
+    Signin { site: String },
+    /// Install the newest version, checked against its published checksum.
+    Update,
     /// Voices: list them, or download an offline one (`seadive voice get urdu`).
     Voice {
         #[command(subcommand)]
@@ -620,6 +628,13 @@ async fn print_events(mut rx: mpsc::UnboundedReceiver<Event>) {
     }
 }
 
+/// What runs beside the app: the timetable, phone alerts and the look for a new version.
+fn helpers(e: &Arc<Engine>) {
+    tokio::spawn(seadive::schedule::run_forever(e.clone()));
+    tokio::spawn(seadive::notify::run_forever(e.clone()));
+    tokio::spawn(seadive::update::run_forever(e.clone()));
+}
+
 async fn run_task(e: Arc<Engine>, p: Vec<Provider>, d: Option<Decider>, task: &str, opts: RunOpts) -> Result<State> {
     let (tx, rx) = mpsc::unbounded_channel();
     let printer = tokio::spawn(print_events(rx));
@@ -734,8 +749,9 @@ async fn main() -> Result<()> {
             }
             eprintln!("{}", paint("2", "Esc twice or Ctrl+C stops it. Touching the mouse pauses it until you let go."));
             let e = engine(cfg, Confirmer::Terminal, true)?;
-            let st = run_task(e, chain, dec, &task, RunOpts { speak, max_steps, alongside: false, read_aloud: false })
-                .await?;
+            let st =
+                run_task(e, chain, dec, &task, RunOpts { speak, max_steps, alongside: false, ..Default::default() })
+                    .await?;
             if !matches!(st, State::Done | State::NeedsInput) {
                 std::process::exit(2);
             }
@@ -815,6 +831,46 @@ async fn main() -> Result<()> {
                 println!("{k}: {}", if i["set"] == true { "set" } else { i["url"].as_str().unwrap_or("") });
             }
         }
+        Command::Undo { task } => {
+            let id = task.or_else(seadive::undo::latest).context("there is nothing to undo")?;
+            println!("{}", seadive::undo::undo(&id)?);
+        }
+        Command::Skills { id: None, .. } => {
+            for s in seadive::skills::all() {
+                let f: Vec<String> = s.fields.iter().map(|f| format!("{}={}", f.key, f.default)).collect();
+                println!("{} {:<20} {}\n   {}", s.icon, s.id, s.about, paint("2", &f.join("  ")));
+            }
+        }
+        Command::Skills { id: Some(id), values } => {
+            let k = seadive::skills::get(&id)?;
+            let values = values
+                .iter()
+                .map(|v| {
+                    v.split_once('=').map(|(a, b)| (a.to_string(), b.to_string())).context("write fields as name=value")
+                })
+                .collect::<Result<_>>()?;
+            let task = k.as_task(&values)?;
+            let taught = !k.steps.is_empty();
+            cfg.background |= k.background && !taught;
+            let replay = taught.then(|| k.filled(&values)).transpose()?;
+            let chain = seadive::provider::chain(&cfg, None)?;
+            let e = engine(cfg, Confirmer::Terminal, true)?;
+            let st = run_task(e, chain, None, &task, RunOpts { replay, ..Default::default() }).await?;
+            if st != State::Done {
+                std::process::exit(2);
+            }
+        }
+        Command::Signin { site } => {
+            let e = engine(cfg, Confirmer::Terminal, true)?;
+            e.sign_in(&site).await?;
+            println!("Sign in in the window that opened, then close it. Background tasks stay signed in.");
+        }
+        Command::Update => {
+            println!(
+                "installed SeaDive {}; it runs from the next start",
+                seadive::update::install(&std::env::current_exe()?).await?
+            );
+        }
         Command::Voice { cmd } => match cmd {
             VoiceCmd::List => {
                 for v in seadive::voice::catalog().as_array().into_iter().flatten() {
@@ -853,7 +909,7 @@ async fn main() -> Result<()> {
             let bind = bind.unwrap_or_else(|| if phone { "0.0.0.0:8770".into() } else { cfg.api_bind.clone() });
             let token = saved_token()?;
             let e = engine(cfg, Confirmer::Dialog, true)?;
-            tokio::spawn(seadive::schedule::run_forever(e.clone()));
+            helpers(&e);
             tokio::spawn(seadive::suggest::run_forever(e.clone()));
             seadive::api::serve(e, &bind, token, phone, true).await?;
         }
@@ -864,7 +920,7 @@ async fn main() -> Result<()> {
                 None => saved_token()?,
             };
             let e = engine(cfg, Confirmer::Dialog, true)?;
-            tokio::spawn(seadive::schedule::run_forever(e.clone()));
+            helpers(&e);
             seadive::api::serve(e, &bind, token, allow_remote, false).await?;
         }
         Command::Daemon { bind } => {
@@ -872,7 +928,7 @@ async fn main() -> Result<()> {
             let token = saved_token()?;
             let e = engine(cfg, Confirmer::Dialog, true)?;
             eprintln!("SeaDive daemon: {} scheduled task(s).", seadive::schedule::load().len());
-            tokio::spawn(seadive::schedule::run_forever(e.clone()));
+            helpers(&e);
             tokio::spawn(seadive::suggest::run_forever(e.clone()));
             seadive::api::serve(e, &bind, token, false, false).await?;
         }

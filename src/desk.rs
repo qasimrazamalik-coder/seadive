@@ -13,7 +13,7 @@ use serde::Serialize;
 use crate::command::{Btn, WinAction};
 
 /// One accessible control, in physical screen pixels.
-#[derive(Debug, Clone, Serialize, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, PartialEq)]
 pub struct Element {
     pub id: usize,
     pub role: String,
@@ -66,6 +66,10 @@ pub trait Desktop {
     }
     /// Program behind the focused window (`chrome`, `notepad`...), when the OS tells.
     fn window_app(&mut self) -> Option<String> {
+        None
+    }
+    /// Whether the keyboard focus is in a password field. `None` when the OS does not tell.
+    fn focus_is_password(&mut self) -> Option<bool> {
         None
     }
     /// Titles of the open windows, front one first where known.
@@ -368,8 +372,21 @@ pub mod native {
                 let (origin, wayland) = self.cap.control_origin();
                 return t.foreground(limit, title.as_deref(), origin, wayland);
             }
-            let _ = limit;
-            Ok(Vec::new())
+            #[cfg(target_os = "macos")]
+            return ax::foreground(limit);
+            #[allow(unreachable_code)]
+            {
+                let _ = limit;
+                Ok(Vec::new())
+            }
+        }
+        fn focus_is_password(&mut self) -> Option<bool> {
+            #[cfg(target_os = "windows")]
+            return self.uia.as_ref()?.focus_is_password();
+            #[cfg(target_os = "macos")]
+            return ax::focus_is_password();
+            #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+            None
         }
         fn window_title(&mut self) -> Option<String> {
             self.cap.active_title().filter(|t| !t.trim().is_empty())
@@ -1082,7 +1099,8 @@ pub mod native {
                 Role::Button | Role::PushButtonMenu | Role::ToggleButton => "button",
                 Role::CheckBox | Role::CheckMenuItem => "checkbox",
                 Role::RadioButton | Role::RadioMenuItem => "radio",
-                Role::Entry | Role::PasswordText | Role::Text | Role::Terminal | Role::Autocomplete => "edit",
+                Role::PasswordText => "password",
+                Role::Entry | Role::Text | Role::Terminal | Role::Autocomplete => "edit",
                 Role::ComboBox => "combobox",
                 Role::Link => "link",
                 Role::MenuItem => "menuitem",
@@ -1212,6 +1230,182 @@ pub mod native {
         }
     }
 
+    // ------------------------------------------------------- macOS accessibility ---
+
+    /// The controls of the front window through Apple's Accessibility API. Needs the
+    /// same "Accessibility" permission that clicking needs.
+    #[cfg(target_os = "macos")]
+    pub mod ax {
+        use super::super::Element;
+        use anyhow::{bail, Result};
+        use std::ffi::{c_char, c_void, CString};
+
+        type Ref = *const c_void;
+        type Index = isize;
+
+        #[link(name = "ApplicationServices", kind = "framework")]
+        extern "C" {
+            fn AXIsProcessTrusted() -> u8;
+            fn AXUIElementCreateSystemWide() -> Ref;
+            fn AXUIElementCopyAttributeValue(el: Ref, name: Ref, out: *mut Ref) -> i32;
+            fn AXUIElementSetMessagingTimeout(el: Ref, seconds: f32) -> i32;
+            fn AXValueGetValue(v: Ref, kind: u32, out: *mut c_void) -> u8;
+        }
+        #[link(name = "CoreFoundation", kind = "framework")]
+        extern "C" {
+            fn CFRelease(r: Ref);
+            fn CFRetain(r: Ref) -> Ref;
+            fn CFGetTypeID(r: Ref) -> usize;
+            fn CFStringGetTypeID() -> usize;
+            fn CFArrayGetTypeID() -> usize;
+            fn CFBooleanGetTypeID() -> usize;
+            fn CFBooleanGetValue(r: Ref) -> u8;
+            fn CFArrayGetCount(a: Ref) -> Index;
+            fn CFArrayGetValueAtIndex(a: Ref, i: Index) -> Ref;
+            fn CFStringCreateWithCString(alloc: Ref, s: *const c_char, enc: u32) -> Ref;
+            fn CFStringGetLength(s: Ref) -> Index;
+            fn CFStringGetCString(s: Ref, buf: *mut c_char, size: Index, enc: u32) -> u8;
+        }
+        const UTF8: u32 = 0x0800_0100;
+        const POINT: u32 = 1;
+        const SIZE: u32 = 2;
+
+        /// An object that is released when it goes out of use.
+        struct Own(Ref);
+        impl Drop for Own {
+            fn drop(&mut self) {
+                if !self.0.is_null() {
+                    unsafe { CFRelease(self.0) }
+                }
+            }
+        }
+
+        fn attr(el: &Own, name: &str) -> Option<Own> {
+            let c = CString::new(name).ok()?;
+            let key = Own(unsafe { CFStringCreateWithCString(std::ptr::null(), c.as_ptr(), UTF8) });
+            let mut out: Ref = std::ptr::null();
+            let e = unsafe { AXUIElementCopyAttributeValue(el.0, key.0, &mut out) };
+            (e == 0 && !out.is_null()).then_some(Own(out))
+        }
+
+        fn text(v: &Own) -> Option<String> {
+            unsafe {
+                if CFGetTypeID(v.0) != CFStringGetTypeID() {
+                    return None;
+                }
+                let mut buf = vec![0u8; (CFStringGetLength(v.0) as usize).min(4000) * 4 + 1];
+                if CFStringGetCString(v.0, buf.as_mut_ptr() as *mut c_char, buf.len() as Index, UTF8) == 0 {
+                    return None;
+                }
+                let n = buf.iter().position(|b| *b == 0).unwrap_or(0);
+                Some(String::from_utf8_lossy(&buf[..n]).split_whitespace().collect::<Vec<_>>().join(" "))
+            }
+        }
+
+        fn string(el: &Own, name: &str) -> Option<String> {
+            attr(el, name).and_then(|v| text(&v)).filter(|s| !s.is_empty())
+        }
+
+        /// A point or a size: two numbers.
+        fn pair(el: &Own, name: &str, kind: u32) -> Option<(f64, f64)> {
+            let v = attr(el, name)?;
+            let mut p = [0f64; 2];
+            (unsafe { AXValueGetValue(v.0, kind, p.as_mut_ptr() as *mut c_void) } != 0).then_some((p[0], p[1]))
+        }
+
+        fn children(el: &Own) -> Vec<Own> {
+            let Some(a) = attr(el, "AXVisibleChildren").or_else(|| attr(el, "AXChildren")) else { return Vec::new() };
+            unsafe {
+                if CFGetTypeID(a.0) != CFArrayGetTypeID() {
+                    return Vec::new();
+                }
+                (0..CFArrayGetCount(a.0).min(400)).map(|i| Own(CFRetain(CFArrayGetValueAtIndex(a.0, i)))).collect()
+            }
+        }
+
+        fn front() -> Option<Own> {
+            let all = Own(unsafe { AXUIElementCreateSystemWide() });
+            unsafe { AXUIElementSetMessagingTimeout(all.0, 1.0) };
+            attr(&all, "AXFocusedApplication")
+        }
+
+        pub fn focus_is_password() -> Option<bool> {
+            let e = attr(&front()?, "AXFocusedUIElement")?;
+            Some(string(&e, "AXSubrole").as_deref() == Some("AXSecureTextField"))
+        }
+
+        fn role_of(role: &str, sub: &str) -> Option<&'static str> {
+            Some(match (role, sub) {
+                (_, "AXSecureTextField") => "password",
+                ("AXButton" | "AXMenuButton" | "AXToolbarButton", _) => "button",
+                ("AXPopUpButton" | "AXComboBox", _) => "combobox",
+                ("AXCheckBox", _) => "checkbox",
+                ("AXRadioButton", _) => "radio",
+                ("AXTextField" | "AXTextArea" | "AXSearchField", _) => "edit",
+                ("AXLink", _) => "link",
+                ("AXMenuItem" | "AXMenuBarItem", _) => "menuitem",
+                ("AXTab" | "AXTabButton", _) => "tab",
+                ("AXSlider" | "AXIncrementor", _) => "slider",
+                ("AXRow" | "AXCell", _) => "item",
+                ("AXStaticText", _) => "text",
+                _ => return None,
+            })
+        }
+
+        pub fn foreground(limit: usize) -> Result<Vec<Element>> {
+            if unsafe { AXIsProcessTrusted() } == 0 {
+                bail!("allow Accessibility for this program in System Settings > Privacy & Security");
+            }
+            let Some(app) = front() else { return Ok(Vec::new()) };
+            let Some(win) = attr(&app, "AXFocusedWindow").or_else(|| attr(&app, "AXMainWindow")) else {
+                return Ok(Vec::new());
+            };
+            // Points to pixels: the screenshot and the mouse here both use the picture's pixels.
+            let k = xcap::Monitor::all()
+                .ok()
+                .and_then(|m| m.into_iter().find(|m| m.is_primary().unwrap_or(false))?.scale_factor().ok())
+                .map(|s| s as f64)
+                .unwrap_or(1.0);
+            let start = std::time::Instant::now();
+            let mut queue = std::collections::VecDeque::from([(win, 0)]);
+            let mut out: Vec<Element> = Vec::new();
+            let mut seen = 0;
+            while let Some((el, depth)) = queue.pop_front() {
+                seen += 1;
+                if out.len() >= limit || seen > limit * 12 || start.elapsed().as_millis() > 900 {
+                    break;
+                }
+                let (role, sub) =
+                    (string(&el, "AXRole").unwrap_or_default(), string(&el, "AXSubrole").unwrap_or_default());
+                if let Some(kind) = role_of(&role, &sub) {
+                    let name = string(&el, "AXTitle")
+                        .or_else(|| string(&el, "AXDescription"))
+                        .or_else(|| string(&el, "AXPlaceholderValue"))
+                        .or_else(|| (kind == "text").then(|| string(&el, "AXValue")).flatten())
+                        .unwrap_or_default();
+                    let on = attr(&el, "AXEnabled").is_none_or(|v| unsafe {
+                        CFGetTypeID(v.0) != CFBooleanGetTypeID() || CFBooleanGetValue(v.0) != 0
+                    });
+                    let name: String = name.chars().take(60).collect();
+                    let empty = name.is_empty() && matches!(kind, "text" | "item");
+                    if let (Some(p), Some(s), false) =
+                        (pair(&el, "AXPosition", POINT), pair(&el, "AXSize", SIZE), empty)
+                    {
+                        if s.0 >= 3.0 && s.1 >= 3.0 {
+                            let n = |v: f64| (v * k).round() as i32;
+                            let (x, y, w, h) = (n(p.0), n(p.1), n(s.0), n(s.1));
+                            out.push(Element { id: out.len() + 1, role: kind.into(), name, x, y, w, h, enabled: on });
+                        }
+                    }
+                }
+                if depth < 24 {
+                    queue.extend(children(&el).into_iter().map(|c| (c, depth + 1)));
+                }
+            }
+            Ok(out)
+        }
+    }
+
     // --------------------------------------------------- Windows UI Automation ---
 
     #[cfg(target_os = "windows")]
@@ -1249,6 +1443,10 @@ pub mod native {
                 let auto = UIAutomation::new().map_err(|e| anyhow!("UI Automation: {e}"))?;
                 let walker = auto.get_control_view_walker().map_err(|e| anyhow!("{e}"))?;
                 Ok(Self { auto, walker })
+            }
+
+            pub fn focus_is_password(&self) -> Option<bool> {
+                self.auto.get_focused_element().ok()?.is_password().ok()
             }
 
             /// Breadth-first walk of the foreground window's control view.
@@ -1302,7 +1500,10 @@ pub mod native {
                 if w < 3 || h < 3 {
                     return None;
                 }
-                let role = format!("{ct:?}").to_lowercase();
+                let role = match ct {
+                    ControlType::Edit if el.is_password().unwrap_or(false) => "password".to_string(),
+                    _ => format!("{ct:?}").to_lowercase(),
+                };
                 let mut name: String = name.split_whitespace().collect::<Vec<_>>().join(" ");
                 if name.chars().count() > 60 {
                     name = name.chars().take(57).collect::<String>() + "...";

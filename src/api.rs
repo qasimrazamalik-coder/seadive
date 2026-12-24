@@ -194,6 +194,9 @@ struct NewTask {
     /// The app reads the replies out loud.
     #[serde(default)]
     read_aloud: bool,
+    /// Several workers share the job.
+    #[serde(default)]
+    split: bool,
 }
 
 async fn start_task(
@@ -215,14 +218,14 @@ async fn start_task(
         Err(err) => return (StatusCode::BAD_REQUEST, Json(json!({"error": err.to_string()}))).into_response(),
     };
     let decider = cfg.decider.as_deref().and_then(|d| Provider::parse(d, 30).ok()).map(|provider| Decider { provider });
-    let id = crate::mcp::spawn_task(
-        e,
-        planners,
-        decider,
-        task,
-        RunOpts { speak: b.speak, max_steps: b.max_steps, alongside, read_aloud: b.read_aloud },
-    );
-    Json(json!({"task_id": id, "alongside": alongside})).into_response()
+    let o =
+        RunOpts { speak: b.speak, max_steps: b.max_steps, alongside, read_aloud: b.read_aloud, ..Default::default() };
+    let id = if b.split {
+        crate::team::spawn(e, planners, task, o)
+    } else {
+        crate::mcp::spawn_task(e, planners, decider, task, o)
+    };
+    Json(json!({"task_id": id, "alongside": alongside || b.split})).into_response()
 }
 
 #[derive(Deserialize, Default)]
@@ -278,7 +281,7 @@ fn settings_json(e: &Engine) -> Value {
         v.sort_by_key(|r| std::cmp::Reverse(r.started_ms));
         v.into_iter()
             .take(20)
-            .map(|r| json!({"id": r.id, "task": r.task, "state": r.state, "result": r.result, "steps": r.steps, "alongside": r.alongside}))
+            .map(|r| json!({"id": r.id, "task": r.task, "state": r.state, "result": r.result, "steps": r.steps, "alongside": r.alongside, "job": r.job, "parent": r.parent, "undo": crate::undo::count(&r.id)}))
             .collect()
     };
     json!({
@@ -300,6 +303,12 @@ fn settings_json(e: &Engine) -> Value {
         "stt": crate::voice::stt_spec(&c).is_some(),
         "strong": c.strong,
         "parallel": c.parallel,
+        "cheap": c.cheap,
+        "phone_alerts": c.phone_alerts,
+        "phone_answers": c.phone_answers,
+        "check_updates": c.check_updates,
+        "new_version": *e.new_version.lock().unwrap(),
+        "teaching": e.teacher.is_on(),
         "saved": c.path.is_some(),
         "max_steps": c.max_steps,
         "guard": e.guard.available.load(std::sync::atomic::Ordering::SeqCst),
@@ -328,6 +337,9 @@ struct SettingsBody {
     voice_speed: Option<f32>,
     hearing: Option<String>,
     strong: Option<String>,
+    cheap: Option<String>,
+    phone_answers: Option<bool>,
+    check_updates: Option<bool>,
     parallel: Option<usize>,
 }
 
@@ -338,7 +350,8 @@ async fn set_settings(
     Json(b): Json<SettingsBody>,
 ) -> Response {
     auth!(s, h, q);
-    for p in b.planner.iter().chain(b.strong.iter().filter(|s| !s.is_empty())).filter(|p| *p != "free") {
+    for p in b.planner.iter().chain(b.strong.iter().chain(&b.cheap).filter(|s| !s.is_empty())).filter(|p| *p != "free")
+    {
         if let Err(err) = Provider::parse(p, 5) {
             return (StatusCode::BAD_REQUEST, Json(json!({"error": err.to_string()}))).into_response();
         }
@@ -372,6 +385,9 @@ async fn set_settings(
         ("stt", b.hearing.is_some()),
         ("strong", b.strong.is_some()),
         ("parallel", b.parallel.is_some()),
+        ("cheap", b.cheap.is_some()),
+        ("phone_answers", b.phone_answers.is_some()),
+        ("check_updates", b.check_updates.is_some()),
     ];
     let changed: Vec<&str> = sent.iter().filter(|(_, on)| *on).map(|(k, _)| *k).collect();
     s.engine().update_cfg(|c| {
@@ -414,6 +430,15 @@ async fn set_settings(
         }
         if let Some(v) = b.strong {
             c.strong = some(v);
+        }
+        if let Some(v) = b.cheap {
+            c.cheap = some(v);
+        }
+        if let Some(v) = b.phone_answers {
+            c.phone_answers = v;
+        }
+        if let Some(v) = b.check_updates {
+            c.check_updates = v;
         }
         if let Some(v) = b.parallel {
             c.parallel = v.clamp(1, crate::engine::MAX_LANES);
@@ -501,6 +526,234 @@ async fn download(
         e.prompts.emit(crate::prompt::UiEvent::Download { name: b.name, done: 1.0, error });
     });
     Json(json!({"ok": true})).into_response()
+}
+
+/// One tiny question with a picture: does this AI answer, does it see, how fast?
+#[derive(Deserialize, Default)]
+struct TestBody {
+    planner: Option<String>,
+}
+
+fn answer_json<T: serde::Serialize>(r: Result<T>) -> Response {
+    match r {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({"error": format!("{e:#}")}))).into_response(),
+    }
+}
+
+async fn test_brain(
+    State(s): State<AppState>,
+    h: HeaderMap,
+    Query(q): Query<TokenQuery>,
+    Json(b): Json<TestBody>,
+) -> Response {
+    auth!(s, h, q);
+    answer_json(crate::brains::try_it(&s.engine().cfg(), b.planner.as_deref()).await)
+}
+
+async fn list_skills(State(s): State<AppState>, h: HeaderMap, Query(q): Query<TokenQuery>) -> Response {
+    auth!(s, h, q);
+    Json(json!({"skills": crate::skills::all()})).into_response()
+}
+
+async fn save_skill(
+    State(s): State<AppState>,
+    h: HeaderMap,
+    Query(q): Query<TokenQuery>,
+    Json(b): Json<crate::skills::Skill>,
+) -> Response {
+    auth!(s, h, q);
+    answer_json(crate::skills::save(b))
+}
+
+async fn delete_skill(
+    State(s): State<AppState>,
+    h: HeaderMap,
+    Query(q): Query<TokenQuery>,
+    Path(id): Path<String>,
+) -> Response {
+    auth!(s, h, q);
+    reply(crate::skills::remove(&id))
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct RunSkill {
+    values: std::collections::BTreeMap<String, String>,
+    /// Let the AI do a taught skill from the start, instead of repeating the steps exactly.
+    ai: bool,
+    read_aloud: bool,
+}
+
+async fn run_skill(
+    State(s): State<AppState>,
+    h: HeaderMap,
+    Query(q): Query<TokenQuery>,
+    Path(id): Path<String>,
+    Json(b): Json<RunSkill>,
+) -> Response {
+    auth!(s, h, q);
+    let e = s.engine().clone();
+    let r = (|| -> Result<Value> {
+        let k = crate::skills::get(&id)?;
+        let task = k.as_task(&b.values)?;
+        let taught = !k.steps.is_empty();
+        let replay = (taught && !b.ai).then(|| k.filled(&b.values)).transpose()?;
+        // Repeating shown steps needs no AI, so a missing one is no error here.
+        let planners = match crate::provider::chain(&e.cfg(), None) {
+            Ok(p) => p,
+            Err(_) if replay.is_some() => Vec::new(),
+            Err(e) => return Err(e),
+        };
+        let alongside = k.background && !taught;
+        let o = RunOpts { alongside, replay, read_aloud: b.read_aloud, ..Default::default() };
+        let id = if k.split && !taught {
+            crate::team::spawn(e.clone(), planners, task.clone(), o)
+        } else {
+            crate::mcp::spawn_task(e.clone(), planners, None, task.clone(), o)
+        };
+        Ok(json!({"task_id": id, "task": if taught { k.name } else { task }, "alongside": alongside}))
+    })();
+    answer_json(r)
+}
+
+#[derive(Deserialize)]
+struct Do {
+    #[serde(rename = "do")]
+    what: String,
+}
+
+async fn teach(State(s): State<AppState>, h: HeaderMap, Query(q): Query<TokenQuery>, Json(b): Json<Do>) -> Response {
+    auth!(s, h, q);
+    let e = s.engine();
+    answer_json(match b.what.as_str() {
+        "start" => {
+            // The size of the screen is needed for clicks on things without a name.
+            let _ = e.observe(ObserveOpts { elements: false, marks: false }).await;
+            e.teacher.start(e).map(|_| json!({"on": true}))
+        }
+        "finish" => Ok(json!({"on": false, "steps": e.teacher.finish()})),
+        _ => Ok(json!({"on": e.teacher.is_on(), "count": e.teacher.count()})),
+    })
+}
+
+#[derive(Deserialize, Default)]
+struct UndoBody {
+    task_id: Option<String>,
+}
+
+async fn undo(
+    State(s): State<AppState>,
+    h: HeaderMap,
+    Query(q): Query<TokenQuery>,
+    Json(b): Json<UndoBody>,
+) -> Response {
+    auth!(s, h, q);
+    let e = s.engine();
+    let r = async {
+        let id = b.task_id.or_else(crate::undo::latest).ok_or_else(|| anyhow::anyhow!("there is nothing to undo"))?;
+        if e.runs(&id).is_some() {
+            bail!("stop the task first");
+        }
+        let id2 = id.clone();
+        let said = tokio::task::spawn_blocking(move || crate::undo::undo(&id2)).await??;
+        e.audit.record("undo", json!({"task": id, "result": said}));
+        Ok(json!({"said": said}))
+    };
+    answer_json(r.await)
+}
+
+#[derive(Deserialize)]
+struct TalkBody {
+    text: String,
+    #[serde(default)]
+    history: Vec<crate::talk::Turn>,
+}
+
+/// One turn of the live conversation. Starts the work the person asked for.
+async fn talk(
+    State(s): State<AppState>,
+    h: HeaderMap,
+    Query(q): Query<TokenQuery>,
+    Json(b): Json<TalkBody>,
+) -> Response {
+    auth!(s, h, q);
+    let e = s.engine().clone();
+    let r = async {
+        let r = crate::talk::answer(&e, &b.history, &b.text)
+            .await
+            .map_err(|x| anyhow::anyhow!("{}", crate::brains::advise(&format!("{x:#}"))))?;
+        if r.stop {
+            e.guard.request_stop();
+        }
+        let mut started = Value::Null;
+        if let Some((task, alongside)) = r.task.clone() {
+            let planners = crate::provider::chain(&e.cfg(), None)?;
+            let o = RunOpts { alongside, read_aloud: true, ..Default::default() };
+            let id = crate::mcp::spawn_task(e.clone(), planners, None, task.clone(), o);
+            started = json!({"task_id": id, "task": task, "alongside": alongside});
+        }
+        let (tone, say) = crate::voice::split_tone(&r.say);
+        Ok(json!({"say": say, "tone": tone, "stop": r.stop, "started": started}))
+    };
+    answer_json(r.await)
+}
+
+/// Phone alerts: `new` makes an address and sends a first alert, `test` sends one, `off` ends them.
+async fn phone(State(s): State<AppState>, h: HeaderMap, Query(q): Query<TokenQuery>, Json(b): Json<Do>) -> Response {
+    auth!(s, h, q);
+    let e = s.engine();
+    let r = async {
+        match b.what.as_str() {
+            "new" => e.update_cfg(|c| c.phone_alerts = Some(crate::notify::new_address())),
+            "off" => e.update_cfg(|c| {
+                c.phone_alerts = None;
+                c.phone_answers = false;
+            }),
+            _ => {}
+        }
+        if b.what != "test" {
+            e.cfg().save(&["phone_alerts", "phone_answers"])?;
+        }
+        let to = e.cfg().phone_alerts;
+        if let (Some(a), "test") = (&to, b.what.as_str()) {
+            crate::notify::test(a).await?;
+        }
+        Ok(json!({"phone_alerts": to}))
+    };
+    answer_json(r.await)
+}
+
+async fn update(State(s): State<AppState>, h: HeaderMap, Query(q): Query<TokenQuery>, Json(b): Json<Do>) -> Response {
+    auth!(s, h, q);
+    let e = s.engine();
+    let r = async {
+        if b.what == "install" {
+            let v = crate::update::install(&std::env::current_exe()?).await?;
+            *e.new_version.lock().unwrap() = None;
+            return Ok(json!({"installed": v}));
+        }
+        let v = crate::update::check().await?;
+        *e.new_version.lock().unwrap() = v.clone();
+        Ok(json!({"new_version": v}))
+    };
+    answer_json(r.await)
+}
+
+#[derive(Deserialize)]
+struct SignInBody {
+    url: String,
+}
+
+/// Opens the hidden browser's profile in a window, for signing in once for all background tasks.
+async fn sign_in(
+    State(s): State<AppState>,
+    h: HeaderMap,
+    Query(q): Query<TokenQuery>,
+    Json(b): Json<SignInBody>,
+) -> Response {
+    auth!(s, h, q);
+    reply(s.engine().sign_in(&b.url).await)
 }
 
 async fn voices(State(s): State<AppState>, h: HeaderMap, Query(q): Query<TokenQuery>) -> Response {
@@ -635,6 +888,16 @@ pub fn router(engine: Arc<Engine>, token: String) -> Router {
         .route("/v1/answer", post(answer))
         .route("/v1/settings", get(get_settings).post(set_settings))
         .route("/v1/brains", get(brains))
+        .route("/v1/brains/test", post(test_brain))
+        .route("/v1/skills", get(list_skills).post(save_skill))
+        .route("/v1/skills/{id}", axum::routing::delete(delete_skill))
+        .route("/v1/skills/{id}/run", post(run_skill))
+        .route("/v1/teach", post(teach))
+        .route("/v1/undo", post(undo))
+        .route("/v1/talk", post(talk))
+        .route("/v1/phone", post(phone))
+        .route("/v1/update", post(update))
+        .route("/v1/signin", post(sign_in))
         .route("/v1/keys", post(set_key))
         .route("/v1/open", post(open_window))
         .route("/v1/download", post(download))

@@ -1,6 +1,6 @@
 [package]
 name = "seadive"
-version = "0.8.0"
+version = "0.9.0"
 edition = "2021"
 rust-version = "1.85"
 description = "Open-source computer-use agent: local or cloud models, browser control, voice, password vault and an MCP server"
@@ -59,7 +59,7 @@ xcap = "0.10"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 uiautomation = "0.26"
-windows-sys = { version = "0.59", features = ["Win32_UI_HiDpi", "Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader", "Win32_Security_Cryptography", "Win32_UI_Shell", "Win32_System_Threading", "Win32_System_Console"] }
+windows-sys = { version = "0.59", features = ["Win32_UI_HiDpi", "Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader", "Win32_Security_Cryptography", "Win32_UI_Shell", "Win32_System_Threading", "Win32_System_Console", "Win32_System_SystemInformation"] }
 
 [lints.clippy]
 # One branch per operating system often ends in `return`.

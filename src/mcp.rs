@@ -33,7 +33,7 @@ pub fn tools() -> Value {
         },
         {
             "name": "screen_act",
-            "description": "Run commands on the user's computer, one per line, through the local safety gate. Screen: click X Y [\"label\"] | click #ID | double_click X Y | right_click X Y | move X Y | drag X1 Y1 X2 Y2 | type \"text\" [enter] | press ctrl+t | scroll up|down N [at X Y] | open \"url or app\" | wait MS. Browser (works on the DOM, exact): browser_open \"url\" | browser_read | browser_click \"[N] or text\" | browser_type \"[N]\" \"text\" [enter] | browser_back | browser_select \"[N]\" \"option\" | browser_upload \"[N]\" \"path\" | browser_scroll down 2 | browser_press escape | browser_wait \"text\" | browser_tabs | browser_tab 2. Windows: windows | focus_window \"title\" | maximize_window / minimize_window / close_window \"title\". See and edit: read_text [X Y W H] (OCR of the screen or a region) | clipboard_get | clipboard_set \"text\". Files and shell: run \"command\" | write_file \"path\" \"content\" | read_file \"path\" | list \"path\" | mkdir \"path\" | move_file \"a\" \"b\" | delete \"path\" (to the trash). X Y are pixels of the latest screen_observe image. Sign-in: type_secret \"name\" [enter] | type_otp \"name\" [enter] | type_otp \"sms\" | new_password \"name\" | save_totp \"name\" \"key\". Values come from the user's encrypted vault, only for the site or app they belong to, or the person is asked; you never see them. Risky and critical actions ask the person at the computer, not you.",
+            "description": "Run commands on the user's computer, one per line, through the local safety gate. Screen: click X Y [\"label\"] | click #ID | double_click X Y | right_click X Y | move X Y | drag X1 Y1 X2 Y2 | type \"text\" [enter] | press ctrl+t | scroll up|down N [at X Y] | open \"url or app\" | wait MS. Browser (works on the DOM, exact): browser_open \"url\" | browser_read [part] | browser_find \"words\" | browser_click \"[N] or text\" | browser_type \"[N]\" \"text\" [enter] | browser_back | browser_select \"[N]\" \"option\" | browser_upload \"[N]\" \"path\" | browser_scroll down 2 | browser_press escape | browser_wait \"text\" | browser_tabs | browser_tab 2. Windows: windows | focus_window \"title\" | maximize_window / minimize_window / close_window \"title\". See and edit: read_text [X Y W H] (OCR of the screen or a region) | clipboard_get | clipboard_set \"text\". Files and shell: run \"command\" | write_file \"path\" \"content\" | read_file \"path\" | list \"path\" | mkdir \"path\" | move_file \"a\" \"b\" | delete \"path\" (to the trash). X Y are pixels of the latest screen_observe image. Sign-in: type_secret \"name\" [enter] | type_otp \"name\" [enter] | type_otp \"sms\" | new_password \"name\" | save_totp \"name\" \"key\". Values come from the user's encrypted vault, only for the site or app they belong to, or the person is asked; you never see them. Risky and critical actions ask the person at the computer, not you.",
             "inputSchema": {"type": "object", "required": ["commands"], "properties": {
                 "commands": {"type": "string", "description": "Command lines separated by newlines."},
                 "screenshot_after": {"type": "boolean", "description": "Return a fresh screenshot after the last command (default true)."}
@@ -52,7 +52,8 @@ pub fn tools() -> Value {
                 "planner": {"type": "string", "description": "Override the model, as vendor:model, e.g. ollama:qwen3-vl:8b"},
                 "max_steps": {"type": "integer"},
                 "speak": {"type": "boolean", "description": "Speak answers and status out loud."},
-                "alongside": {"type": "boolean", "description": "Run at the same time as other tasks, in a hidden browser of its own. For web, file and shell work; it cannot use the screen."}
+                "alongside": {"type": "boolean", "description": "Run at the same time as other tasks, in a hidden browser of its own. For web, file and shell work; it cannot use the screen."},
+                "split": {"type": "boolean", "description": "Let several workers do parts of a big web or file job at the same time and put the results together."}
             }}
         },
         {
@@ -202,9 +203,13 @@ impl Server {
                     speak: args["speak"].as_bool().unwrap_or(false),
                     max_steps: args["max_steps"].as_u64().map(|n| n as u32),
                     alongside: args["alongside"].as_bool().unwrap_or(false),
-                    read_aloud: false,
+                    ..Default::default()
                 };
-                let id = spawn_task(e.clone(), planners, decider, task, opts);
+                let id = if args["split"].as_bool().unwrap_or(false) {
+                    crate::team::spawn(e.clone(), planners, task, opts)
+                } else {
+                    spawn_task(e.clone(), planners, decider, task, opts)
+                };
                 Ok(vec![text(format!(
                     "{} task {id}; poll task_status with this id",
                     if e.task(&id).is_some_and(|r| r.state == "queued") {
@@ -300,13 +305,15 @@ pub fn spawn_task(
         started_ms: crate::now_ms(),
         ended_ms: None,
         alongside,
+        parent: opts.parent.clone(),
+        job: false,
     });
     let tid = id.clone();
     let told = {
-        let (hub, id, task) = (engine.prompts.clone(), id.clone(), task.clone());
+        let (hub, id, task, parent) = (engine.prompts.clone(), id.clone(), task.clone(), opts.parent.clone());
         move |state: &str, result: String| {
             let (task_id, task, state) = (id.clone(), task.clone(), state.to_string());
-            hub.emit(UiEvent::TaskState { task_id, task, state, result, alongside })
+            hub.emit(UiEvent::TaskState { task_id, task, state, result, alongside, parent: parent.clone() })
         }
     };
     told(first, String::new());

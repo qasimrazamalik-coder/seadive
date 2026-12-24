@@ -143,7 +143,14 @@ pub enum Cmd {
     BrowserOpen {
         url: String,
     },
-    BrowserRead,
+    /// Long pages come in parts, starting with what is in view.
+    BrowserRead {
+        part: u32,
+    },
+    /// Looks for words on the page: the controls and the text around them.
+    BrowserFind {
+        text: String,
+    },
     BrowserClick {
         target: String,
     },
@@ -252,7 +259,8 @@ impl Cmd {
                 | Cmd::ReadText { .. }
                 | Cmd::ClipboardGet
                 | Cmd::ClipboardSet { .. }
-                | Cmd::BrowserRead
+                | Cmd::BrowserRead { .. }
+                | Cmd::BrowserFind { .. }
                 | Cmd::BrowserClick { .. }
                 | Cmd::BrowserType { .. }
                 | Cmd::BrowserBack
@@ -278,7 +286,8 @@ impl Cmd {
                 | Cmd::ReadText { .. }
                 | Cmd::ClipboardGet
                 | Cmd::Windows
-                | Cmd::BrowserRead
+                | Cmd::BrowserRead { .. }
+                | Cmd::BrowserFind { .. }
                 | Cmd::BrowserOpen { .. }
                 | Cmd::BrowserClick { .. }
                 | Cmd::BrowserBack
@@ -413,7 +422,9 @@ impl fmt::Display for Cmd {
             Cmd::Delete { path } => write!(f, "delete {}", quote(path)),
             Cmd::MoveFile { from, to } => write!(f, "move_file {} {}", quote(from), quote(to)),
             Cmd::BrowserOpen { url } => write!(f, "browser_open {}", quote(url)),
-            Cmd::BrowserRead => write!(f, "browser_read"),
+            Cmd::BrowserRead { part: 1 } => write!(f, "browser_read"),
+            Cmd::BrowserRead { part } => write!(f, "browser_read {part}"),
+            Cmd::BrowserFind { text } => write!(f, "browser_find {}", quote(text)),
             Cmd::BrowserClick { target } => write!(f, "browser_click {}", quote(target)),
             Cmd::BrowserType { target, text, enter } => {
                 write!(f, "browser_type {} {}", quote(target), quote(text))?;
@@ -732,7 +743,8 @@ pub fn parse_line(raw: &str) -> Result<Option<Cmd>> {
             Cmd::MoveFile { from, to }
         }
         "browser_open" | "browser_goto" | "browse" => Cmd::BrowserOpen { url: a.path()? },
-        "browser_read" | "read_page" => Cmd::BrowserRead,
+        "browser_read" | "read_page" => Cmd::BrowserRead { part: a.number().map(|n| n.max(1.0) as u32).unwrap_or(1) },
+        "browser_find" | "find_on_page" => Cmd::BrowserFind { text: a.text_esc()? },
         "browser_click" => Cmd::BrowserClick { target: a.text_esc()? },
         "browser_type" | "browser_fill" => {
             let target = unescape(&a.need_str("target")?);
@@ -1001,7 +1013,9 @@ mod tests {
             Cmd::TypeSecret { label: "GitHub password".into(), enter: true }
         );
         assert_eq!(p("browser_open \"https://x.com\""), Cmd::BrowserOpen { url: "https://x.com".into() });
-        assert_eq!(p("browser_read"), Cmd::BrowserRead);
+        assert_eq!(p("browser_read"), Cmd::BrowserRead { part: 1 });
+        assert_eq!(p("browser_read 3"), Cmd::BrowserRead { part: 3 });
+        assert_eq!(p("browser_find \"opening hours\"").to_string(), "browser_find \"opening hours\"");
         assert_eq!(p("browser_click \"[4]\""), Cmd::BrowserClick { target: "[4]".into() });
         assert_eq!(
             p("browser_type \"Search\" \"rust\" enter"),

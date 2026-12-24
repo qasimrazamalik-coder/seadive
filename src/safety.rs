@@ -202,7 +202,8 @@ pub fn needs_confirm(cmd: &Cmd, risk: &Risk, autonomy: Autonomy) -> bool {
                     | Cmd::Scroll { .. }
                     | Cmd::ReadFile { .. }
                     | Cmd::ListDir { .. }
-                    | Cmd::BrowserRead
+                    | Cmd::BrowserRead { .. }
+                    | Cmd::BrowserFind { .. }
                     | Cmd::BrowserScroll { .. }
             );
             (cmd.is_input() || cmd.is_tool()) && !reads

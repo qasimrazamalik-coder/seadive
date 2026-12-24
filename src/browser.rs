@@ -31,6 +31,9 @@ pub struct Browser {
     child: Option<std::process::Child>,
     /// The tab in use.
     tab: Option<String>,
+    /// Hidden browsers are shared by all background tasks, so each keeps to the
+    /// tabs it opened itself.
+    mine: Vec<String>,
     dialog_rule: DialogRule,
     /// Pop-ups the page showed since the last command, for the model.
     dialogs: Vec<String>,
@@ -98,8 +101,16 @@ const sel = 'a[href],button,input:not([type=hidden]),textarea,select,summary,[ro
 const found = all(sel).filter(e => vis(e) || e.type === 'file');
 const inView = e => { const p = abs(e); return p.y > -50 && p.y < innerHeight + 50; };
 // What is in view comes first, so a long page never pushes it off the list.
-const els = found.filter(inView).concat(found.filter(e => !inView(e))).slice(0, 160);
-const controls = els.map((e, i) => { e.setAttribute('data-seadive', String(i + 1)); return `[${i + 1}] ${kind(e)} "${name(e).slice(0, 80)}"${state(e)}`; });
+const els = found.filter(inView).concat(found.filter(e => !inView(e))).slice(0, 1200);
+// The part of the page a control belongs to: its menu, form, dialog or last heading.
+const heads = all('h1,h2,h3,legend,caption').filter(vis).map(e => ({ y: abs(e).y, t: norm(e.innerText).slice(0, 60) })).filter(h => h.t).sort((a, b) => a.y - b.y);
+const place = e => { const p = e.closest('[role=dialog],dialog,nav,[role=navigation],header,footer,aside,form[aria-label],form[name]');
+  const n = p ? norm(p.getAttribute('aria-label') || p.getAttribute('name') || '') : '';
+  if (p) { const t = p.tagName.toLowerCase(); const k = /dialog/.test(t + p.getAttribute('role')) ? 'pop-up' : (t === 'nav' || p.getAttribute('role') === 'navigation') ? 'menu' : t === 'header' ? 'top of page' : t === 'footer' ? 'bottom of page' : t === 'aside' ? 'side' : 'form'; return k + (n ? ' ' + n.slice(0, 40) : ''); }
+  const y = abs(e).y; let h = null; for (const x of heads) { if (x.y <= y + 4) h = x; else break; } return h ? h.t : ''; };
+// Forty links that all say the same thing help nobody: say how many there are.
+const seen = new Map();
+const controls = els.map((e, i) => { e.setAttribute('data-seadive', String(i + 1)); const t = `${kind(e)} "${name(e).slice(0, 80)}"${state(e)}`; seen.set(t, (seen.get(t) || 0) + 1); return [seen.get(t) > 3 && e.tagName === 'A' ? '' : place(e), `[${i + 1}] ${t}`, seen.get(t) > 3 && e.tagName === 'A']; }).filter(c => !c[2]).map(c => [c[0], c[1]]);
 const text = roots.map(r => r.body ? r.body.innerText : (r.host ? Array.from(r.children).map(c => c.innerText || '').join('\n') : '')).join('\n').replace(/\n{3,}/g, '\n\n').trim();
 const foreign = all('iframe').filter(f => { try { return !f.contentDocument; } catch (_) { return true; } }).filter(vis).map(f => f.src).filter(Boolean).slice(0, 6);
 const h = document.documentElement;
@@ -123,6 +134,13 @@ fn page_js_for(target: &str, body: &str) -> Result<String> {
     Ok(page_js(&format!("const T = {}; {body}", serde_json::to_string(target)?)))
 }
 
+/// Two tasks that start together must not start two browsers, and one that ends
+/// must not close the browser under one that is just starting.
+static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// The empty page of a tab in use; the one a browser starts with has no name.
+const BLANK: &str = "about:blank%23seadive";
+
 /// Decides whether a pop-up question of the page ("Leave site?", "Delete?") is accepted.
 pub type DialogRule = std::sync::Arc<dyn Fn(&str) -> bool + Send + Sync>;
 
@@ -138,6 +156,7 @@ impl Browser {
             next_id: 0,
             child: None,
             tab: None,
+            mine: Vec::new(),
             dialog_rule: std::sync::Arc::new(|_| false),
             dialogs: Vec::new(),
         }
@@ -230,6 +249,7 @@ impl Browser {
             .flatten()
             .filter(|t| t["type"] == "page" && !g(t, "url").starts_with("devtools://"))
             .map(|t| (g(t, "id"), g(t, "title"), g(t, "url"), g(t, "webSocketDebuggerUrl")))
+            .filter(|p| !self.headless || self.mine.contains(&p.0))
             .collect())
     }
 
@@ -237,15 +257,16 @@ impl Browser {
         if self.ws.is_some() {
             return Ok(());
         }
+        let _one = ONE.lock().await;
         self.ensure_running().await?;
         let pages = self.pages().await?;
         let page = pages.iter().find(|p| Some(&p.0) == self.tab.as_ref()).or(pages.first()).cloned();
         let page = match page {
             Some(p) => p,
             None => {
-                let t: Value =
-                    self.http.put(format!("{}/json/new?about:blank", self.base())).send().await?.json().await?;
+                let t: Value = self.http.put(format!("{}/json/new?{BLANK}", self.base())).send().await?.json().await?;
                 let g = |k: &str| t[k].as_str().unwrap_or("").to_string();
+                self.mine.push(g("id"));
                 (g("id"), g("title"), g("url"), g("webSocketDebuggerUrl"))
             }
         };
@@ -255,6 +276,11 @@ impl Browser {
         let (mut ws, _) = tokio_tungstenite::connect_async(&page.3).await.context("attaching to the browser tab")?;
         // Page events tell us about pop-ups, which would otherwise freeze every call.
         ws.send(Message::Text(json!({"id": 0, "method": "Page.enable"}).to_string().into())).await?;
+        if self.headless {
+            // Pages behave as if they were in front, whichever tab is.
+            let m = json!({"id": 0, "method": "Emulation.setFocusEmulationEnabled", "params": {"enabled": true}});
+            ws.send(Message::Text(m.to_string().into())).await?;
+        }
         self.ws = Some(ws);
         self.tab = Some(page.0);
         Ok(())
@@ -356,23 +382,36 @@ impl Browser {
         Ok(format!("opened {url}: {}", title.as_str().unwrap_or("")))
     }
 
-    /// Title, address, numbered controls and the visible text.
-    pub async fn read(&mut self, max_text: usize) -> Result<String> {
+    /// Title, address, numbered controls and the visible text. A long page comes in
+    /// parts of `PART` controls, each group under the name of its section.
+    pub async fn read(&mut self, part: u32, max_text: usize) -> Result<String> {
+        const PART: usize = 60;
         let v = self.eval(&page_js(READ_JS)).await?;
         let v: Value = serde_json::from_str(v.as_str().unwrap_or("{}"))?;
+        let controls = v["controls"].as_array().cloned().unwrap_or_default();
+        let text: Vec<char> = v["text"].as_str().unwrap_or("").chars().collect();
+        let parts = controls.len().div_ceil(PART).max(text.len().div_ceil(max_text)).max(1);
+        let part = (part.max(1) as usize).min(parts);
         let mut s = format!("page: {}\nurl: {}\n", v["title"].as_str().unwrap_or(""), v["url"].as_str().unwrap_or(""));
-        let controls: Vec<&str> =
-            v["controls"].as_array().map(|a| a.iter().filter_map(|c| c.as_str()).collect()).unwrap_or_default();
+        if parts > 1 {
+            s.push_str(&format!(
+                "part {part} of {parts}; browser_read {} shows another part, browser_find \"words\" searches all of it\n",
+                if part < parts { part + 1 } else { 1 }
+            ));
+        }
         s.push_str(&format!(
-            "controls ({}; use browser_click \"[N]\" or browser_type \"[N]\" \"text\"):\n",
+            "controls ({} on the page; use browser_click \"[N]\" or browser_type \"[N]\" \"text\"):\n",
             controls.len()
         ));
-        for c in controls {
-            s.push_str(c);
+        let mut place = "";
+        for c in controls.iter().skip((part - 1) * PART).take(PART) {
+            let here = c[0].as_str().unwrap_or("");
+            if here != place && !here.is_empty() {
+                s.push_str(&format!("-- {here}\n"));
+            }
+            place = here;
+            s.push_str(c[1].as_str().unwrap_or(""));
             s.push('\n');
-        }
-        if let Some(n) = v["more"].as_u64().filter(|n| *n > 0) {
-            s.push_str(&format!("({n} more controls further down are not listed)\n"));
         }
         for f in v["foreign"].as_array().into_iter().flatten().filter_map(|f| f.as_str()) {
             s.push_str(&format!(
@@ -381,11 +420,34 @@ impl Browser {
             ));
         }
         if let Some(p) = v["scroll"].as_u64().filter(|p| *p < 100) {
-            s.push_str(&format!("(scrolled to {p}% of the page; browser_scroll down shows more)\n"));
+            s.push_str(&format!("(scrolled to {p}% of the page; browser_scroll down loads more on some sites)\n"));
         }
         s.push_str("text:\n");
-        s.push_str(&crate::tools::clip(v["text"].as_str().unwrap_or(""), max_text));
+        s.extend(text.iter().skip((part - 1) * max_text).take(max_text));
         Ok(s)
+    }
+
+    /// Controls and sentences that contain the words, from the whole page.
+    pub async fn search(&mut self, words: &str) -> Result<String> {
+        self.read(1, 200).await?; // numbers everything
+        let js = page_js_for(
+            words,
+            r#"const w = norm(T).toLowerCase(), ws = w.split(' ').filter(x => x.length > 2);
+            const hit = s => { s = s.toLowerCase(); return s.includes(w) || (ws.length > 1 && ws.every(x => s.includes(x))); };
+            const c = all('[data-seadive]').filter(e => hit(name(e))).slice(0, 25).map(e => `[${e.getAttribute('data-seadive')}] ${kind(e)} "${name(e).slice(0, 100)}"${state(e)}`);
+            const t = roots.map(r => r.body ? r.body.innerText : '').join('\n').split(/\n+/).map(norm).filter(l => l && hit(l)).slice(0, 25).map(l => l.slice(0, 300));
+            return JSON.stringify({ c, t });"#,
+        )?;
+        let v = self.eval(&js).await?;
+        let v: Value = serde_json::from_str(v.as_str().unwrap_or("{}"))?;
+        let l = |k: &str| -> Vec<String> {
+            v[k].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from)).collect()
+        };
+        let (c, t) = (l("c"), l("t"));
+        if c.is_empty() && t.is_empty() {
+            return Ok(format!("{words:?} is not on this page"));
+        }
+        Ok(format!("found {words:?}\ncontrols:\n{}\ntext:\n{}", c.join("\n"), t.join("\n")))
     }
 
     /// Finds a target without acting: `[N]` from browser_read, a CSS selector, or visible text.
@@ -419,6 +481,16 @@ impl Browser {
         self.mouse_click(at.x, at.y).await?;
         tokio::time::sleep(Duration::from_millis(120)).await;
         // A link may open a new tab: follow it, as a person's eyes would.
+        if self.headless {
+            // In the shared browser only a tab that this one opened is ours.
+            let t = self.call("Target.getTargets", json!({})).await.unwrap_or(Value::Null);
+            for t in t["targetInfos"].as_array().into_iter().flatten().filter(|t| t["type"] == "page") {
+                let (id, from) = (t["targetId"].as_str().unwrap_or(""), t["openerId"].as_str().unwrap_or(""));
+                if self.mine.iter().any(|m| m == from) && !self.mine.iter().any(|m| m == id) {
+                    self.mine.push(id.to_string());
+                }
+            }
+        }
         let new = self.pages().await.unwrap_or_default().into_iter().find(|p| !before.contains(&p.0));
         if let Some(p) = new.filter(|_| !before.is_empty()) {
             self.attach(&p.0).await?;
@@ -453,9 +525,10 @@ impl Browser {
         self.connect().await?;
         match which {
             "new" => {
-                let t: Value =
-                    self.http.put(format!("{}/json/new?about:blank", self.base())).send().await?.json().await?;
-                self.attach(t["id"].as_str().unwrap_or("")).await?;
+                let t: Value = self.http.put(format!("{}/json/new?{BLANK}", self.base())).send().await?.json().await?;
+                let id = t["id"].as_str().unwrap_or("").to_string();
+                self.mine.push(id.clone());
+                self.attach(&id).await?;
             }
             "close" => {
                 let gone = self.tab.clone().unwrap_or_default();
@@ -661,6 +734,55 @@ impl Browser {
         Ok(base64::engine::general_purpose::STANDARD.decode(data)?)
     }
 
+    /// Closes the tabs this task opened, and the hidden browser itself when no
+    /// other task uses it.
+    pub async fn leave(&mut self) {
+        self.ws = None;
+        let _one = ONE.lock().await;
+        if !self.alive().await {
+            return;
+        }
+        let list = |v: Value| -> Vec<(String, String, String)> {
+            let g = |t: &Value, k: &str| t[k].as_str().unwrap_or("").to_string();
+            let l = v.as_array().into_iter().flatten().filter(|t| t["type"] == "page");
+            l.map(|t| (g(t, "id"), g(t, "url"), g(t, "webSocketDebuggerUrl"))).collect()
+        };
+        let all = async || -> Result<Value> {
+            Ok(self.http.get(format!("{}/json/list", self.base())).send().await?.json().await?)
+        };
+        let pages = list(all().await.unwrap_or(Value::Null));
+        let others = pages.iter().any(|p| !self.mine.contains(&p.0) && p.1 != "about:blank");
+        if others || !self.was_hidden().await {
+            for id in &self.mine {
+                self.http.get(format!("{}/json/close/{id}", self.base())).send().await.ok();
+            }
+        } else if let Some(p) = pages.first() {
+            if let Ok((mut ws, _)) = tokio_tungstenite::connect_async(&p.2).await {
+                let m = json!({"id": 1, "method": "Browser.close"}).to_string();
+                let _ = ws.send(Message::Text(m.into())).await;
+                // Wait for it, so sign-ins are written to disk.
+                let gone = async {
+                    while let Some(Ok(_)) = ws.next().await {}
+                    while self.alive().await {
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                    }
+                };
+                let _ = tokio::time::timeout(Duration::from_secs(5), gone).await;
+            }
+        }
+        self.mine.clear();
+        self.tab = None;
+    }
+
+    /// The window for signing in uses the same profile; that one stays open.
+    async fn was_hidden(&self) -> bool {
+        let v = self.http.get(format!("{}/json/version", self.base())).send().await;
+        let Ok(v) = v else { return false };
+        let v: Value = v.json().await.unwrap_or(Value::Null);
+        v["User-Agent"].as_str().unwrap_or("").contains("Headless")
+            || v["Browser"].as_str().unwrap_or("").contains("Headless")
+    }
+
     pub fn is_headless(&self) -> bool {
         self.headless
     }
@@ -674,16 +796,14 @@ impl Browser {
     }
 }
 
-impl Drop for Browser {
-    fn drop(&mut self) {
-        // The browser window we started stays open for the person; only the
-        // handle is dropped. Headless ones are closed.
-        if self.headless {
-            if let Some(c) = self.child.as_mut() {
-                let _ = c.kill();
-            }
-        }
+/// Opens the hidden browser's profile in a normal window, so you can sign in to
+/// sites for background tasks. Close the window when you are done.
+pub async fn sign_in(port: u16, exe: Option<String>, profile: PathBuf, url: &str) -> Result<()> {
+    let mut b = Browser::new(port, false, exe, profile);
+    if b.alive().await && b.was_hidden().await {
+        bail!("a background task is using that browser; try again when it has finished");
     }
+    b.open(url).await.map(|_| ())
 }
 
 /// Finds Chrome, Edge, Brave or Chromium.

@@ -105,6 +105,139 @@ pub async fn ollama_pull(model: &str, progress: impl Fn(f32)) -> Result<()> {
     bail!("the download stopped early")
 }
 
+/// Memory a program can still get, in bytes. On Windows that is the "commit" limit,
+/// which also covers what the graphics driver asks for; it can run out while the
+/// graphics card is empty.
+pub fn free_memory() -> Option<u64> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+        let mut m: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
+        m.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
+        return (unsafe { GlobalMemoryStatusEx(&mut m) } != 0).then_some(m.ullAvailPageFile);
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let t = std::fs::read_to_string("/proc/meminfo").ok()?;
+        let kb = |k: &str| t.lines().find(|l| l.starts_with(k))?.split_whitespace().nth(1)?.parse::<u64>().ok();
+        return Some((kb("MemAvailable:")? + kb("SwapFree:").unwrap_or(0)) * 1024);
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    None
+}
+
+/// Local models that see well enough, best first, with their download size.
+pub const LOCAL: &[(&str, u64)] =
+    &[("qwen3-vl:8b", 6_190_000_000), ("qwen3-vl:4b", 3_300_000_000), ("qwen3-vl:2b", 1_900_000_000)];
+
+/// Loading needs the model itself, and some room to work in.
+fn needs(size: u64) -> u64 {
+    size + size / 8 + 500_000_000
+}
+
+fn gb(b: u64) -> String {
+    format!("{:.1} GB", b as f64 / 1e9)
+}
+
+/// The best local model for the memory that is free right now.
+pub fn best_local() -> &'static str {
+    let free = free_memory().unwrap_or(u64::MAX);
+    LOCAL.iter().find(|m| needs(m.1) <= free).unwrap_or(&LOCAL[LOCAL.len() - 1]).0
+}
+
+/// Why this model cannot start now, when that is certain: it is not running yet
+/// and the free memory is smaller than the model alone. Trying would only make
+/// the computer slow or close other programs.
+pub async fn no_room(p: &crate::provider::Provider) -> Option<String> {
+    if p.vendor != "ollama" {
+        return None;
+    }
+    let free = free_memory()?;
+    let get = async |path: &str| -> Option<Value> {
+        let r = http().get(format!("{}/api/{path}", ollama_url())).timeout(Duration::from_secs(4)).send().await.ok()?;
+        r.json().await.ok()
+    };
+    let named = |v: &Value| {
+        let l = v["models"].as_array()?;
+        l.iter().find(|m| m["name"] == p.model.as_str() || m["name"] == format!("{}:latest", p.model)).cloned()
+    };
+    if named(&get("ps").await?).is_some() {
+        return None;
+    }
+    let size = named(&get("tags").await?)?["size"].as_u64()?;
+    (free < size).then(|| {
+        format!(
+            "{} needs about {} of memory and only {} is free. Close some programs or browser tabs{}, or press ✨ and choose {} or the free online AI",
+            p.model,
+            gb(needs(size)),
+            gb(free),
+            if cfg!(windows) { " and keep space free on drive C" } else { "" },
+            best_local()
+        )
+    })
+}
+
+/// Turns an error into what to do about it. The error itself stays, for reports.
+pub fn advise(error: &str) -> String {
+    let low = error.to_lowercase();
+    let has = |w: &[&str]| w.iter().any(|w| low.contains(w));
+    let tip = if low.contains("what to do:") || low.contains("press ✨") {
+        return error.into();
+    } else if has(&["11434", "error sending request", "connection refused", "tcp connect", "dns error"])
+        && low.contains("11434")
+    {
+        "start Ollama, or press ✨ and choose another AI"
+    } else if has(&["no key for", "401", "invalid api key", "api key not valid", "unauthorized"]) {
+        "press ✨ and paste a key, or choose another AI"
+    } else if has(&[crate::provider::LIMIT, "429", "quota"]) {
+        "the free limit is used up for now; press ✨ and add a second free key or use a model on your computer"
+    } else if has(&["not signed in", "not logged in"]) {
+        "press ✨ and sign in"
+    } else if has(&["not found", "404"]) && low.contains("model") {
+        "press ✨ and download the model or pick another one"
+    } else if has(&["out of memory", "free memory"]) {
+        "close some programs, or press ✨ and choose a smaller model"
+    } else if has(&["error sending request", "dns error", "timed out", "connecting to"]) {
+        "check your internet connection and try again"
+    } else if has(&["no chrome, edge"]) {
+        "install Chrome or Edge and try again"
+    } else if has(&["did not write valid commands"]) {
+        "this AI is too small for the task; press ✨ and choose a stronger one"
+    } else {
+        return error.into();
+    };
+    format!("{error}\nWhat to do: {tip}.")
+}
+
+/// Shows the AI a simple picture and checks the answer: does it work, does it see,
+/// and how fast is it?
+pub async fn try_it(cfg: &Config, planner: Option<&str>) -> Result<Value> {
+    let mut img = image::RgbImage::from_pixel(320, 200, image::Rgb([250, 250, 250]));
+    for (x, y, p) in img.enumerate_pixels_mut() {
+        if (x as i32 - 160).pow(2) + (y as i32 - 100).pow(2) < 70 * 70 {
+            *p = image::Rgb([225, 30, 30]);
+        }
+    }
+    let mut jpeg = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new(&mut jpeg).encode_image(&img)?;
+    let p = crate::provider::chain(cfg, planner)?.remove(0);
+    if let Some(why) = no_room(&p).await {
+        bail!("{why}");
+    }
+    let t = std::time::Instant::now();
+    let req = crate::provider::Request {
+        system: "Answer with one word.",
+        text: "What colour is the circle in the picture?",
+        jpeg: Some(&jpeg),
+    };
+    let r = p.complete(&req).await.map_err(|e| anyhow::anyhow!("{}", advise(&format!("{e:#}"))))?;
+    let low = r.to_lowercase();
+    let sees = ["red", "surkh", "laal", "lal", "سرخ", "لال"].iter().any(|w| low.contains(w));
+    Ok(
+        json!({"ai": p.id(), "ms": t.elapsed().as_millis() as u64, "sees": sees, "said": crate::tools::clip(r.trim(), 80)}),
+    )
+}
+
 /// Everything the "Choose your AI" panel shows.
 pub async fn status(cfg: &Config) -> Value {
     let (ollama, codex) = tokio::join!(ollama_models(), codex_status());
@@ -140,6 +273,9 @@ pub async fn status(cfg: &Config) -> Value {
         "free": crate::provider::FREE,
         "keys": keys,
         "resting": resting,
+        "free_memory": free_memory(),
+        "best_local": best_local(),
+        "local_sizes": LOCAL.iter().map(|(m, s)| json!({"name": m, "size": s, "fits": free_memory().is_none_or(|f| f >= needs(*s))})).collect::<Vec<_>>(),
     })
 }
 
@@ -247,6 +383,27 @@ fn terminal(prog: &Path, args: &[String]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn errors_say_what_to_do() {
+        for (e, w) in [
+            ("no key for gemini", "paste a key"),
+            ("gemini:x limit reached: slow down", "second free key"),
+            ("error sending request for url (http://127.0.0.1:11434/v1)", "start Ollama"),
+            ("Codex is not signed in", "sign in"),
+        ] {
+            let a = advise(e);
+            assert!(a.starts_with(e) && a.contains(w), "{a}");
+            assert_eq!(advise(&a), a, "said once");
+        }
+        assert_eq!(advise("stopped by you"), "stopped by you");
+    }
+
+    #[test]
+    fn picks_a_local_model() {
+        assert!(LOCAL.iter().any(|m| m.0 == best_local()));
+        assert!(needs(6_190_000_000) > 7_000_000_000);
+    }
 
     #[test]
     fn only_known_windows_open() {

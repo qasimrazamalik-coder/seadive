@@ -83,6 +83,10 @@ main { flex: 1; display: grid; grid-template-columns: minmax(0, 1fr) minmax(320p
 .pill.done { color: var(--abyss); background: #7ee8a8; }
 .pill.failed, .pill.stopped, .pill.out_of_steps { color: #fff; background: var(--coral); }
 .pill.needs_input, .pill.paused { color: var(--abyss); background: var(--sand); }
+.part { margin-top: 10px; border-top: 1px solid var(--line); padding-top: 8px; }
+.part summary { cursor: pointer; color: var(--muted); font-size: 13px; }
+.part.ok summary::after { content: ' ✓'; color: var(--aqua); }
+.part .run { background: none; border: 0; padding: 6px 0 0; backdrop-filter: none; }
 .steps { list-style: none; margin: 10px 0 0; padding: 0; }
 .steps li { padding: 4px 0; border-left: 2px solid rgba(95, 242, 223, .18); padding-left: 12px; margin-left: 4px; }
 .status { color: var(--muted); font-size: 13px; }
@@ -215,11 +219,41 @@ pre { margin: 6px 0 0; padding: 10px; max-height: 260px; overflow: auto; border-
 .knobs select, .knobs input { width: 100%; margin: 4px 0 0; padding: 9px 12px; font-size: 14px; }
 .knobs input[type=range] { padding: 0; accent-color: var(--teal); }
 
+/* skills and showing */
+.skills { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 10px; margin: 12px 0; }
+.skill { display: grid; grid-template-columns: 34px 1fr; gap: 10px; padding: 12px; border-radius: 14px; border: 1px solid var(--line); background: rgba(2, 12, 25, .4); text-align: left; align-items: start; transition: border-color .2s, transform .15s; }
+.skill:hover { border-color: rgba(95, 242, 223, .5); transform: translateY(-2px); }
+.skill i { font-style: normal; font-size: 22px; line-height: 1.2; }
+.skill b { display: block; font-size: 14px; color: var(--foam); }
+.skill small { color: var(--muted); font-size: 12px; }
+.form label { display: block; font-size: 12px; font-weight: 600; color: var(--muted); }
+.form input { margin-top: 4px; }
+.shown { list-style: none; margin: 8px 0 14px; padding: 0; max-height: 40vh; overflow-y: auto; }
+.shown li { display: flex; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--line); font-size: 13px; }
+.shown li > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.shown input[type=text] { flex: 1; min-width: 0; margin: 0; padding: 7px 10px; font-size: 14px; }
+.shown label { font-size: 12px; color: var(--muted); white-space: nowrap; }
+.shown button { width: 30px; height: 30px; border-radius: 8px; color: #ffb4b4; background: rgba(255, 107, 107, .12); flex: none; }
+.teachbar { position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%); z-index: 25; display: flex; align-items: center; gap: 12px; padding: 10px 14px; border-radius: 14px; background: #0a3354; border: 1px solid var(--coral); box-shadow: 0 14px 40px rgba(0, 0, 0, .5); font-size: 14px; max-width: 94vw; }
+.teachbar::before { content: ""; width: 10px; height: 10px; border-radius: 50%; background: var(--coral); animation: pulse 1s infinite; flex: none; }
+.final .btn { margin: 8px 8px 0 0; }
+
+/* live conversation */
+#live { position: fixed; inset: 0; z-index: 18; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; padding: 24px; background: radial-gradient(80% 70% at 50% 40%, rgba(6, 39, 67, .92), rgba(2, 12, 25, .97)); text-align: center; }
+#live canvas { width: min(52vw, 280px); height: min(52vw, 280px); }
+#live-state { color: var(--aqua); font-size: 14px; font-weight: 600; min-height: 22px; }
+#live-you { color: var(--muted); max-width: 640px; min-height: 24px; }
+#live-it { color: var(--foam); font-size: 20px; max-width: 640px; min-height: 60px; }
+#live-tasks { color: var(--muted); font-size: 13px; min-height: 20px; max-width: 640px; }
+
 /* phones */
 .only-mobile { display: none; }
 @media (max-width: 900px) {
   header { padding: 10px 12px; gap: 8px; }
   .stop { padding: 0 12px; }
+  .icon-btn { width: 38px; }
+  .brand b { display: none; }
+  .now { flex-wrap: wrap; }
   .hero canvas { width: 140px; height: 140px; }
   .brand b { font-size: 18px; }
   .chips { display: none; }
@@ -229,7 +263,10 @@ pre { margin: 6px 0 0; padding: 10px; max-height: 260px; overflow: auto; border-
   body.show-screen .screen { display: flex; order: -1; }
   .only-mobile { display: grid; }
   .hero { padding-top: 4vh; }
-  .composer { padding-bottom: max(10px, env(safe-area-inset-bottom)); }
+  .composer { padding-bottom: max(10px, env(safe-area-inset-bottom)); flex-wrap: wrap; }
+  .composer textarea { order: -1; flex: 1 0 100%; }
+  #btn-voice { margin-right: auto; }
+  .hint { display: none; }
 }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
 </style>
@@ -247,6 +284,9 @@ pre { margin: 6px 0 0; padding: 10px; max-height: 260px; overflow: auto; border-
   <div class="spacer"></div>
   <button class="icon-btn only-mobile" id="btn-screen" title="Show the screen" aria-label="Show the screen">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>
+  </button>
+  <button class="icon-btn" id="btn-skills" title="Skills: ready-made jobs, and teach your own" aria-label="Skills">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><rect x="4" y="4" width="7" height="7" rx="1.6"/><rect x="13" y="4" width="7" height="7" rx="1.6"/><rect x="4" y="13" width="7" height="7" rx="1.6"/><path d="M16.5 13.5v6M13.5 16.5h6" stroke-linecap="round"/></svg>
   </button>
   <button class="icon-btn" id="btn-ai" title="Choose your AI" aria-label="Choose your AI">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/><path d="M19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8z"/></svg>
@@ -278,10 +318,14 @@ pre { margin: 6px 0 0; padding: 10px; max-height: 260px; overflow: auto; border-
     <div class="lanes" id="lanes" hidden></div>
     <div class="card">
       <div class="now"><canvas id="orb" aria-hidden="true"></canvas><span id="now" role="status">Ready</span>
-        <label class="beside" title="Runs in its own hidden browser at the same time as other tasks. For web, file and shell work."><input type="checkbox" id="beside"> Run in background</label></div>
+        <label class="beside" title="Runs in its own hidden browser at the same time as other tasks. For web, file and shell work."><input type="checkbox" id="beside"> Run in background</label>
+        <label class="beside" title="Several workers do parts of a big web or file job at the same time."><input type="checkbox" id="split"> Split between workers</label></div>
       <div class="composer">
         <button class="round" id="btn-mic" title="Speak your task" aria-label="Speak your task">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
+        </button>
+        <button class="round" id="btn-live" title="Live conversation: just talk" aria-label="Live conversation">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M4 10v4M8 7v10M12 4v16M16 7v10M20 10v4"/></svg>
         </button>
         <textarea id="input" rows="1" placeholder="Tell me what to do…" aria-label="Task"></textarea>
         <button class="round" id="btn-voice" title="Read replies out loud" aria-label="Read replies out loud">
@@ -346,8 +390,29 @@ pre { margin: 6px 0 0; padding: 10px; max-height: 260px; overflow: auto; border-
       <p>Claude Pro and Max work the other way round: Claude Code opens in its own window, signed in with your plan, and uses SeaDive as its hands and eyes. You type the task there.</p>
       <div class="row"><button class="btn small primary" id="claude-open">Open Claude Code</button></div></div>
   </div>
+  <div class="row" style="justify-content:flex-start;align-items:center"><button class="btn small" id="ai-test">Test the chosen AI</button><span class="note" id="ai-said" role="status"></span></div>
   <p class="note" id="ai-note">For paid API keys and exact model names, see Settings.</p>
 </div></div>
+
+<div id="live" role="dialog" aria-modal="true" aria-label="Live conversation" hidden>
+  <canvas id="orb-live" aria-hidden="true"></canvas>
+  <div id="live-state" role="status"></div><div id="live-you"></div><div id="live-it" aria-live="polite"></div><div id="live-tasks"></div>
+  <button class="btn danger" id="live-end">End conversation</button>
+</div>
+
+<div class="scrim" id="skillbox"><div class="modal wide" role="dialog" aria-modal="true" aria-labelledby="sk-title">
+  <h2 id="sk-title">Skills<div class="spacer"></div><button class="icon-btn" id="sk-close" aria-label="Close">✕</button></h2>
+  <div id="sk-home"><p>Pick a job, or show SeaDive one of your own.</p>
+    <div class="row" style="justify-content:flex-start"><button class="btn primary" id="sk-teach">Show it a new job</button></div>
+    <div class="skills" id="sk-list"></div></div>
+  <div id="sk-form" class="form" hidden><p id="sk-about"></p><div id="sk-fields"></div>
+    <div class="row" style="flex-wrap:wrap"><button class="btn" id="sk-back">Back</button><button class="btn" id="sk-delete">Delete</button><button class="btn" id="sk-ai">Let the AI do it</button><button class="btn primary" id="sk-run">Start</button></div></div>
+  <div id="sk-review" class="form" hidden><p>This is what you did. Remove what should not be repeated. Tick <b>ask me</b> for text that changes each time.</p>
+    <ul class="shown" id="sk-steps"></ul>
+    <label for="sk-name">Name</label><input id="sk-name" maxlength="80" placeholder="Weekly report">
+    <div class="row"><button class="btn" id="sk-drop">Throw away</button><button class="btn primary" id="sk-save">Save</button></div></div>
+</div></div>
+<div class="teachbar" id="teachbar" role="status" hidden><span>Watching. Do the job once in your other windows, then come back here.</span><button class="btn small" id="teach-cancel">Cancel</button><button class="btn small primary" id="teach-done">Finish</button></div>
 
 <div class="scrim" id="voicebox"><div class="modal wide" role="dialog" aria-modal="true" aria-labelledby="v-title">
   <h2 id="v-title">Voice<div class="spacer"></div><button class="icon-btn" id="v-close" aria-label="Close">✕</button></h2>
@@ -357,6 +422,7 @@ pre { margin: 6px 0 0; padding: 10px; max-height: 260px; overflow: auto; border-
     <label>Speed <span id="v-speed-text"></span><input type="range" id="v-speed" min="0.6" max="1.6" step="0.1"></label>
     <label>Hearing<select id="v-hear"><option value="">Automatic</option><option value="gemini:gemini-3.5-flash-lite">Gemini (free key)</option><option value="groq:whisper-large-v3-turbo">Whisper at Groq (free key)</option><option value="browser">This browser</option></select></label>
   </div>
+  <div class="row" style="justify-content:flex-start;align-items:center;margin-bottom:10px"><button class="btn small" id="v-mic">Test my microphone</button><span class="note" id="v-mic-said" role="status"></span></div>
   <p class="note">Mood and accent work with the Gemini and OpenAI voices. Tap a voice to hear it and use it.</p>
   <div id="v-list"></div>
 </div></div>
@@ -380,6 +446,7 @@ pre { margin: 6px 0 0; padding: 10px; max-height: 260px; overflow: auto; border-
     <small>vendor:model. Local models run on your GPU through Ollama, llama.cpp or vLLM.</small></div>
   <div class="field"><label for="f-fallbacks">Fallbacks</label><input id="f-fallbacks" placeholder="anthropic:claude-haiku-5-5, openai:gpt-5-mini"><small>Tried in order when the model fails.</small></div>
   <div class="field"><label for="f-strong">Helper for hard moments</label><input id="f-strong" list="models" placeholder="none"><small>A stronger model that takes over for a few steps when the usual one is stuck.</small></div>
+  <div class="field"><label for="f-cheap">Quick AI for easy steps</label><input id="f-cheap" list="models" placeholder="none"><small>Used when a step only reads files, pages or command output.</small></div>
   <div class="field"><label for="f-parallel">Tasks in the background at once</label><select id="f-parallel"><option>1</option><option>2</option><option>3</option><option>4</option></select></div>
   <div class="field"><label>Autonomy</label><div class="seg" id="seg-autonomy">
     <button data-v="careful">Careful</button><button data-v="balanced">Balanced</button><button data-v="full">Full</button><button data-v="unrestricted">Unrestricted</button></div>
@@ -392,6 +459,13 @@ pre { margin: 6px 0 0; padding: 10px; max-height: 260px; overflow: auto; border-
   <div class="field"><label>Voice</label><button class="btn" id="open-voice">Choose voice, mood and accent</button></div>
   <div class="row" style="margin: 6px 0 24px"><button class="btn primary" id="save">Save</button></div>
   <div class="field"><label><input type="checkbox" id="f-wake" style="width:auto;margin-right:8px">Always listening: "Hey SeaDive…"</label><small>While this page is open, say "Hey SeaDive" and then your task. Talking while it speaks cuts it off.</small></div>
+  <div class="field"><label for="si-url">Sign in for background tasks</label>
+    <input id="si-url" placeholder="mail.google.com"><div class="row" style="margin:6px 0"><button class="btn" id="si-go">Open the sign-in window</button></div>
+    <small>Sign in there once and close the window. All background tasks then stay signed in.</small></div>
+  <div class="field"><label>Alerts on your phone</label><div id="ph-on" hidden><small>1. Install the free <b>ntfy</b> app. 2. Tap + and enter this topic. Keep it secret: whoever knows it can read your alerts.</small><input id="ph-topic" readonly aria-label="Your secret topic">
+      <label style="text-transform:none;margin-top:8px"><input type="checkbox" id="ph-answers" style="width:auto;margin-right:8px">Let me answer questions from the phone</label><small>Also "Are you sure?" Whoever knows the topic could answer too. Passwords are never asked for there.</small>
+      <div class="row" style="margin:6px 0"><button class="btn" id="ph-off">Turn off</button><button class="btn" id="ph-test">Send a test</button></div></div>
+    <div id="ph-none"><div class="row" style="margin:0 0 6px;justify-content:flex-start"><button class="btn" id="ph-new">Turn on</button></div><small>Get a message when a long task ends or needs you. Alerts go through ntfy.sh.</small></div></div>
   <div class="field"><label>Scheduled tasks</label>
     <input id="sch-when" placeholder="When: daily 09:00, weekdays 08:30, every 2h, once 2026-12-21 10:00">
     <input id="sch-task" placeholder="Task: check my email and summarise it">
@@ -402,6 +476,9 @@ pre { margin: 6px 0 0; padding: 10px; max-height: 260px; overflow: auto; border-
     <input id="mem-q" placeholder="Search memory">
     <small id="mem-stats"></small><ul class="recent" id="mem-list"></ul></div>
   <div class="field"><label>Recent tasks</label><ul class="recent" id="recent"></ul></div>
+  <div class="field"><label>Updates</label><div class="row" style="justify-content:flex-start;margin-bottom:6px"><button class="btn" id="up-check">Look for a new version</button></div>
+    <label style="text-transform:none"><input type="checkbox" id="up-auto" style="width:auto;margin-right:8px">Look once a day</label><small>It asks GitHub. Nothing is installed until you press the button.</small></div>
+  <div class="field"><label>Undo</label><button class="btn" id="undo-last">Undo the last task's file changes</button></div>
   <div class="field"><label>This device</label><small id="about"></small></div>
 </aside>
 
@@ -477,7 +554,7 @@ const Sea = (() => {
     for (const o of orbs) if (o.isConnected) drawOrb(o, t);
   };
   addEventListener('resize', () => { size(); if (still.matches) drawOcean(0); });
-  addEventListener('DOMContentLoaded', () => { for (const id of ['orb', 'orb-big']) { const c = document.getElementById(id); if (c) orbs.push(c); } });
+  addEventListener('DOMContentLoaded', () => { for (const id of ['orb', 'orb-big', 'orb-live']) { const c = document.getElementById(id); if (c) orbs.push(c); } });
   size(); setTimeout(() => requestAnimationFrame(frame), 0);
   return {
     voice: (on, m) => { want.talk = on ? 1 : 0; meter = on ? m || null : null; },
@@ -728,22 +805,25 @@ const Sea = (() => {
     try {
       const wantsVoice = /bol ke|bol kar|sunao|out loud|aloud|speak/i.test(text);
       if (wantsVoice && !speakOn) setSpeak(true);
-      const r = await api('/v1/tasks', { method: 'POST', body: JSON.stringify({ task: text, speak: false, alongside: $('beside').checked, read_aloud: speakOn }) });
-      $('beside').checked = false; group(r.task_id, text, r.alongside);
+      const r = await api('/v1/tasks', { method: 'POST', body: JSON.stringify({ task: text, speak: false, alongside: $('beside').checked, split: $('split').checked, read_aloud: speakOn }) });
+      $('beside').checked = $('split').checked = false; group(r.task_id, text, r.alongside);
     } catch (err) { toast('Could not start: ' + err.message); input.value = text; }
   }
 
-  function group(id, text, alongside) {
+  function group(id, text, alongside, parent) {
     if (tasks.has(id)) { const g = tasks.get(id); g.alongside = g.alongside || alongside; return g; }
     $('hero')?.remove();
-    const box = el('div', 'task');
+    const box = el('div', 'task'), up = parent && tasks.get(parent);
     const you = el('div', 'you'); you.appendChild(el('div', null, text)); box.appendChild(you);
     const run = el('div', 'card run');
     const head = el('div', 'run-head'); const pill = el('span', 'pill running', 'running'); const meta = el('span', null, '');
     head.append(pill, meta); run.appendChild(head);
     const list = el('ul', 'steps'); run.appendChild(list); box.appendChild(run);
-    timeline.appendChild(box); scroll();
-    const g = { box, run, pill, meta, list, last: null, status: null, t0: Date.now(), text, alongside: !!alongside, note: '' };
+    if (up) { // a worker's steps fold away inside its job
+      const d = el('details', 'part'); d.append(el('summary', null, text), run); up.run.appendChild(d);
+    } else timeline.appendChild(box);
+    scroll();
+    const g = { parent: !!up, box, run, pill, meta, list, last: null, status: null, t0: Date.now(), text, alongside: !!alongside, note: '' };
     tasks.set(id, g);
     return g;
   }
@@ -783,6 +863,14 @@ const Sea = (() => {
     const d = el('div', 'ripple'); d.style.left = (b.left - f.left + (b.width - w) / 2 + at[0] * w) + 'px'; d.style.top = (b.top - f.top + (b.height - h) / 2 + at[1] * h) + 'px';
     img.parentElement.appendChild(d); setTimeout(() => d.remove(), 950);
   };
+  async function offerUndo(id, g) {
+    try {
+      const t = (await api('/v1/settings')).tasks.find(t => t.id === id); if (!t?.undo) return;
+      const b = el('button', 'btn small', `Undo ${t.undo} file change${t.undo > 1 ? 's' : ''}`); b.style.marginTop = '8px';
+      b.onclick = async () => { b.disabled = true; try { const { said } = await post('/v1/undo', { task_id: id }); b.remove(); const f = el('div', 'final', said); f.style.whiteSpace = 'pre-wrap'; g.run.appendChild(f); scroll(); } catch (e) { b.disabled = false; toast(e.message); } };
+      g.run.appendChild(b); scroll();
+    } catch {}
+  }
   const nowText = (t) => { $('now').textContent = t; };
 
   function onAgent(id, ev) {
@@ -809,13 +897,14 @@ const Sea = (() => {
       g.last = null;
       $('stat-last').textContent = `${o.exec_ms} ms + settle ${o.settle_ms} ms`;
     } else if (ev.type === 'answer') {
-      g.run.appendChild(el('div', 'answer', ev.text)); say(ev.text, false, ev.tone);
+      g.run.appendChild(el('div', 'answer', ev.text)); if (g.parent) { /* the job speaks for its workers */ } else if (!Live.on) say(ev.text, false, ev.tone); else Live.queue(ev.text, ev.tone);
     }
     scroll();
   }
 
   function onState(e) {
-    const g = group(e.task_id, e.task, e.alongside);
+    const g = group(e.task_id, e.task, e.alongside, e.parent);
+    if (g.parent) g.run.parentElement.classList.toggle('ok', e.state === 'done');
     g.pill.className = 'pill ' + e.state; g.pill.textContent = e.state.replace(/_/g, ' ');
     const was = g.state; g.state = e.state;
     drawLanes();
@@ -825,11 +914,12 @@ const Sea = (() => {
       if (was !== 'queued') running = Math.max(0, running - 1);
       if (g.status && g.status.classList.contains('thinking')) g.status.remove();
       if (e.result) {
-        const answered = !!g.run.querySelector('.answer');
-        const summary = e.result.split('\n').pop();
-        if (summary) g.run.appendChild(el('div', 'final', answered ? '✓ ' + summary : summary));
-        if (!answered) say(summary);
+        const answered = !!g.run.querySelector(':scope > .answer');
+        const job = !!g.run.querySelector('.part'), summary = job ? e.result : e.result.split('\n').pop();
+        if (summary) { const f = el('div', 'final', e.state === 'done' ? (answered ? '✓ ' + summary : summary) : e.result); f.style.whiteSpace = 'pre-wrap'; g.run.appendChild(f); if (/✨/.test(e.result)) { const b = el('button', 'btn small', '✨ Choose your AI'); b.onclick = openAi; f.appendChild(el('br')); f.appendChild(b); } }
+        if (!g.parent) { if (!answered && !Live.on) say(summary); Live.finished(g.text, e.state, summary); }
       }
+      offerUndo(e.task_id, g);
       g.meta.textContent = ((Date.now() - g.t0) / 1000).toFixed(1) + ' s';
       $('stat-step').textContent = 'idle'; $('stat-time').textContent = '';
       if (!running) { Sea.think(false); Sea.mood(e.state === 'done' ? 'good' : 'bad'); nowText(e.state === 'done' ? 'Done' : e.state.replace(/_/g, ' ')); }
@@ -922,6 +1012,7 @@ const Sea = (() => {
       else if (e.type === 'suggestion') suggest(e.text);
       else if (e.type === 'voice') Sea.levels(e.on, e.levels);
       else if (e.type === 'download') onDownload(e);
+      else if (e.type === 'update') offerUpdate(e.version);
     };
   }
 
@@ -943,7 +1034,9 @@ const Sea = (() => {
   const current = (id) => document.querySelector(`#${id} button.on`)?.dataset.v;
   function applySettings(s) {
     $('chip-device').textContent = s.device === 'desktop' ? 'this computer' : s.device;
-    serverHears = s.stt; conf = s; $('f-strong').value = s.strong || ''; $('f-parallel').value = s.parallel;
+    serverHears = s.stt; conf = s; $('f-strong').value = s.strong || ''; $('f-parallel').value = s.parallel; $('f-cheap').value = s.cheap || '';
+    $('ph-on').hidden = !s.phone_alerts; $('ph-none').hidden = !!s.phone_alerts; $('ph-topic').value = (s.phone_alerts || '').split('/').pop(); $('ph-answers').checked = s.phone_answers; $('up-auto').checked = s.check_updates;
+    if (s.new_version) offerUpdate(s.new_version); $('teachbar').hidden = !s.teaching;
     const nice = { free: 'free AI', 'codex:default': 'ChatGPT plan' };
     $('chip-model').textContent = (nice[s.planner] || s.planner.split('@')[0]) + (s.fallbacks && s.fallbacks.length ? ` +${s.fallbacks.length} fallback` : '');
     $('chip-autonomy').textContent = s.autonomy + ' autonomy';
@@ -997,7 +1090,7 @@ const Sea = (() => {
       const s = await api('/v1/settings', { method: 'POST', body: JSON.stringify({
         planner: $('f-planner').value.trim() || undefined,
         fallbacks: $('f-fallbacks').value.split(',').map(x => x.trim()).filter(Boolean),
-        autonomy: current('seg-autonomy'), mode: current('seg-mode'), reply_language: $('f-lang').value.trim() || 'auto', strong: $('f-strong').value.trim(), parallel: +$('f-parallel').value,
+        autonomy: current('seg-autonomy'), mode: current('seg-mode'), reply_language: $('f-lang').value.trim() || 'auto', strong: $('f-strong').value.trim(), cheap: $('f-cheap').value.trim(), parallel: +$('f-parallel').value,
       }) });
       applySettings(s); toast('Saved'); closeDrawer();
     } catch (err) { toast('Not saved: ' + err.message); }
@@ -1005,7 +1098,7 @@ const Sea = (() => {
 
   // ---------- choose your AI ----------
   let conf = {}, ai = null;
-  const LOCAL = [['qwen3-vl:8b', '6 GB, best'], ['qwen3-vl:4b', '3 GB, lighter']];
+  const LOCAL = [['qwen3-vl:8b', '6 GB, best'], ['qwen3-vl:4b', '3 GB, lighter'], ['qwen3-vl:2b', '2 GB, lightest']];
   const post = (path, body) => api(path, { method: 'POST', body: JSON.stringify(body) });
   const badge = (id, text, ok) => { const e = $(id).querySelector('em'); e.textContent = text; e.classList.toggle('ok', !!ok); };
   async function loadAi() {
@@ -1016,8 +1109,9 @@ const Sea = (() => {
     badge('ai-free', set ? 'key saved' : 'needs a key', set);
     const l = ai.local; badge('ai-local', { ready: 'ready', empty: 'no model yet', stopped: 'Ollama is not running', missing: 'Ollama not installed' }[l.state], l.state === 'ready');
     const sel = $('local-model'), keep = sel.value || p.replace(/^ollama:/, ''); sel.innerHTML = '';
-    for (const [m, about] of [...LOCAL, ...l.models.filter(m => !LOCAL.some(x => x[0] === m)).map(m => [m, 'installed'])]) { const o = el('option', null, `${m} (${l.models.includes(m) ? 'installed' : about})`); o.value = m; o.selected = m === keep; sel.appendChild(o); }
+    for (const [m, about] of [...LOCAL, ...l.models.filter(m => !LOCAL.some(x => x[0] === m)).map(m => [m, 'installed'])]) { const o = el('option', null, `${m} (${l.models.includes(m) ? 'installed' : about}${fits(m) ? '' : ', too big right now'})`); o.value = m; o.selected = m === keep; sel.appendChild(o); }
     drawLocal();
+    if (ai.free_memory) $('ai-note').textContent = `Free memory right now: ${(ai.free_memory / 1e9).toFixed(1)} GB. Best local model for that: ${ai.best_local}. For paid API keys and exact model names, see Settings.`;
     badge('ai-codex', { ready: 'signed in', signed_out: 'not signed in', missing: 'Codex not installed' }[ai.codex], ai.codex === 'ready');
     $('codex-do').textContent = ai.codex === 'missing' ? 'Install Codex' : 'Sign in with ChatGPT'; $('codex-do').hidden = ai.codex === 'ready';
     badge('ai-claude', ai.claude === 'ready' ? 'installed' : 'Claude Code not installed', ai.claude === 'ready');
@@ -1025,6 +1119,13 @@ const Sea = (() => {
     if (ai.resting.length) $('ai-note').textContent = 'At its limit for now: ' + ai.resting.join(', ') + '. SeaDive uses the next one meanwhile.';
     return ai;
   }
+  const fits = (m) => (ai.local_sizes.find(x => x.name === m) || { fits: true }).fits;
+  $('ai-test').onclick = async () => {
+    const b = $('ai-test'); b.disabled = true; $('ai-said').textContent = 'Showing it a picture… a local model may take a minute to start.';
+    try { const t = await post('/v1/brains/test', {}); $('ai-said').textContent = t.sees ? `✓ ${t.ai} works and can see. It took ${(t.ms / 1000).toFixed(1)} s.` : `${t.ai} answered "${t.said}", but it did not see the picture right. Choose another AI.`; }
+    catch (e) { $('ai-said').textContent = '✕ ' + e.message; }
+    b.disabled = false;
+  };
   const drawLocal = () => { const st = ai.local.state, have = ai.local.models.includes($('local-model').value); $('local-get').hidden = have; $('local-get').textContent = st === 'missing' ? 'Get Ollama' : 'Download the model'; $('local-use').disabled = !have; $('local-use').style.opacity = have ? 1 : .45; };
   $('local-model').onchange = drawLocal;
   const openAi = () => { closeDrawer(); $('brains').classList.add('show'); loadAi().catch(e => toast(e.message)); };
@@ -1094,12 +1195,159 @@ const Sea = (() => {
     pick('v-tone', conf.voice_tone || 'auto'); pick('v-accent', conf.voice_accent || ''); $('v-speed').value = conf.voice_speed || 1; $('v-speed-text').textContent = (+$('v-speed').value).toFixed(1) + '×';
     pick('v-hear', store.get('seadive.hear', '') === 'browser' ? 'browser' : conf.hearing || ''); loadVoices();
   };
+  $('v-mic').onclick = async () => {
+    const b = $('v-mic'), out = $('v-mic-said'); b.disabled = true; out.textContent = 'Say something in Urdu or English…';
+    const t = Date.now(); const heard = await listenOnce(8000);
+    out.textContent = heard ? `I heard: "${heard}" (${((Date.now() - t) / 1000).toFixed(1)} s)` : 'I heard nothing. Check that the right microphone is chosen and not muted.'; b.disabled = false;
+  };
   $('open-voice').onclick = openVoice; $('v-close').onclick = () => $('voicebox').classList.remove('show');
   const knob = async (body) => { try { applySettings(await post('/v1/settings', body)); } catch (e) { toast(e.message); } };
   $('v-tone').onchange = () => knob({ voice_tone: $('v-tone').value }); $('v-accent').onchange = () => knob({ voice_accent: $('v-accent').value });
   $('v-speed').oninput = () => { $('v-speed-text').textContent = (+$('v-speed').value).toFixed(1) + '×'; };
   $('v-speed').onchange = () => { store.set('seadive.speed', $('v-speed').value); knob({ voice_speed: +$('v-speed').value }); };
   $('v-hear').onchange = () => { const v = $('v-hear').value; store.set('seadive.hear', v === 'browser' ? v : ''); if (v !== 'browser') knob({ hearing: v }); };
+
+  // ---------- skills ----------
+  let skill = null, shown = [];
+  const page = (id) => { for (const x of ['sk-home', 'sk-form', 'sk-review']) $(x).hidden = x !== id; };
+  async function openSkills() { closeDrawer(); $('skillbox').classList.add('show'); page('sk-home'); await drawSkills(); }
+  async function drawSkills() {
+    try {
+      const { skills } = await api('/v1/skills'); const box = $('sk-list'); box.innerHTML = '';
+      for (const s of skills) {
+        const b = el('button', 'skill'); const t = el('span'); t.append(el('b', null, s.name), el('small', null, s.about || (s.steps.length ? `${s.steps.length} steps you showed` : 'yours')));
+        b.append(el('i', null, s.icon), t); b.onclick = () => openSkill(s); box.appendChild(b);
+      }
+    } catch (e) { toast(e.message); }
+  }
+  function openSkill(s) {
+    skill = s; page('sk-form'); $('sk-about').textContent = `${s.icon} ${s.name}. ${s.about}`; const f = $('sk-fields'); f.innerHTML = '';
+    for (const x of s.fields) { const l = el('label', null, x.label), i = el('input'); i.value = store.get('seadive.skill.' + s.id + '.' + x.key, x.default); i.dataset.key = x.key; l.appendChild(i); f.appendChild(l); i.addEventListener('keydown', (e) => { if (e.key === 'Enter') runSkill(false); }); }
+    $('sk-delete').hidden = !s.own; $('sk-ai').hidden = !s.steps.length; $('sk-run').textContent = s.steps.length ? 'Repeat it exactly' : 'Start'; (f.querySelector('input') || $('sk-run')).focus();
+  }
+  async function runSkill(ai) {
+    const values = {}; for (const i of $('sk-fields').querySelectorAll('input')) { values[i.dataset.key] = i.value; store.set('seadive.skill.' + skill.id + '.' + i.dataset.key, i.value); }
+    try { const r = await post(`/v1/skills/${encodeURIComponent(skill.id)}/run`, { values, ai, read_aloud: speakOn }); $('skillbox').classList.remove('show'); group(r.task_id, r.task, r.alongside); } catch (e) { toast(e.message); }
+  }
+  $('btn-skills').onclick = openSkills; $('sk-close').onclick = () => $('skillbox').classList.remove('show'); $('sk-back').onclick = () => page('sk-home');
+  $('sk-run').onclick = () => runSkill(false); $('sk-ai').onclick = () => runSkill(true);
+  $('sk-delete').onclick = async () => { try { await api('/v1/skills/' + encodeURIComponent(skill.id), { method: 'DELETE' }); toast('Deleted'); page('sk-home'); drawSkills(); } catch (e) { toast(e.message); } };
+  const watching = (on) => { $('teachbar').hidden = !on; };
+  $('sk-teach').onclick = async () => { try { await post('/v1/teach', { do: 'start' }); $('skillbox').classList.remove('show'); watching(true); } catch (e) { toast(e.message); } };
+  $('teach-cancel').onclick = async () => { watching(false); try { await post('/v1/teach', { do: 'finish' }); toast('Nothing was kept'); } catch (e) { toast(e.message); } };
+  $('teach-done').onclick = async () => {
+    watching(false);
+    try { shown = (await post('/v1/teach', { do: 'finish' })).steps; } catch (e) { toast(e.message); return; }
+    if (!shown.length) { toast('I saw no steps. Do the job in another window while I watch.'); return; }
+    $('skillbox').classList.add('show'); page('sk-review'); $('sk-name').value = ''; drawShown();
+  };
+  function drawShown() {
+    const ul = $('sk-steps'); ul.innerHTML = '';
+    shown.forEach((s, i) => {
+      const li = el('li'); li.appendChild(el('b', null, (i + 1) + '.'));
+      if (s.do === 'type') {
+        const t = el('input'); t.type = 'text'; t.value = s.text; t.setAttribute('aria-label', 'Text typed in step ' + (i + 1)); t.oninput = () => { s.text = t.value; };
+        const l = el('label'), c = el('input'); c.type = 'checkbox'; c.checked = !!s.ask; c.onchange = () => { s.ask = c.checked; }; l.append(c, ' ask me'); li.append(t, l);
+      } else li.appendChild(el('span', null, s.do === 'click' ? `${s.double ? 'Double-click' : s.right ? 'Right-click' : 'Click'} ${s.name ? '"' + s.name + '"' : 'a spot without a name'}${s.window ? ' in ' + s.window : ''}` : s.do === 'press' ? 'Press ' + s.keys : 'Type the saved password "' + s.name + '" (not recorded)'));
+      const x = el('button', null, '✕'); x.setAttribute('aria-label', 'Remove step ' + (i + 1)); x.onclick = () => { shown.splice(i, 1); drawShown(); }; li.appendChild(x); ul.appendChild(li);
+    });
+  }
+  $('sk-drop').onclick = () => { shown = []; page('sk-home'); drawSkills(); };
+  $('sk-save').onclick = async () => {
+    const fields = []; const steps = shown.map((s, i) => { const { ask, ...rest } = s; if (s.do === 'type' && ask) { const key = 'text' + (i + 1); fields.push({ key, label: 'Text for step ' + (i + 1), default: s.text }); return { ...rest, text: '{' + key + '}' }; } return rest; });
+    try { await post('/v1/skills', { name: $('sk-name').value, about: `${steps.length} steps you showed`, steps, fields }); toast('Saved. It is in your skills now'); shown = []; page('sk-home'); drawSkills(); } catch (e) { toast(e.message); }
+  };
+
+  // ---------- phone, updates, sign-in, undo ----------
+  $('ph-new').onclick = async () => { try { await post('/v1/phone', { do: 'new' }); await loadSettings(); toast('On. Add the topic in the ntfy app, then send a test'); } catch (e) { toast(e.message); } };
+  $('ph-off').onclick = async () => { try { await post('/v1/phone', { do: 'off' }); await loadSettings(); toast('Phone alerts are off'); } catch (e) { toast(e.message); } };
+  $('ph-test').onclick = async () => { try { await post('/v1/phone', { do: 'test' }); toast('Sent. Look at your phone'); } catch (e) { toast(e.message); } };
+  $('ph-topic').onclick = () => { $('ph-topic').select(); navigator.clipboard?.writeText($('ph-topic').value).then(() => toast('Copied'), () => {}); };
+  $('ph-answers').onchange = async () => { try { await post('/v1/settings', { phone_answers: $('ph-answers').checked }); } catch (e) { toast(e.message); } };
+  $('up-auto').onchange = async () => { try { await post('/v1/settings', { check_updates: $('up-auto').checked }); } catch (e) { toast(e.message); } };
+  let offered = '';
+  function offerUpdate(v) {
+    if (offered === v) return; offered = v;
+    const t = $('toast'); t.innerHTML = ''; t.appendChild(el('span', null, `SeaDive ${v} is out. `));
+    const go = el('button', 'btn small primary', 'Update'); go.onclick = async () => { t.classList.remove('show'); nowText('Downloading the update…'); try { const r = await post('/v1/update', { do: 'install' }); toast(`SeaDive ${r.installed} is installed. Close and reopen SeaDive to use it`); nowText('Update installed; reopen SeaDive'); } catch (e) { toast(e.message); nowText('Ready'); } };
+    const no = el('button', 'btn small', 'Later'); no.style.marginLeft = '6px'; no.onclick = () => t.classList.remove('show'); t.append(go, no); t.classList.add('show'); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('show'), 20000);
+  }
+  $('up-check').onclick = async () => { try { const r = await post('/v1/update', { do: 'check' }); offered = ''; r.new_version ? offerUpdate(r.new_version) : toast('You have the newest version'); } catch (e) { toast(e.message); } };
+  $('si-go').onclick = async () => { try { await post('/v1/signin', { url: $('si-url').value }); toast('Sign in in the window on your computer, then close it'); } catch (e) { toast(e.message); } };
+  $('undo-last').onclick = async () => { try { const { said } = await post('/v1/undo', {}); closeDrawer(); toast(said.split('\n')[0].replace(/:$/, '')); } catch (e) { toast(e.message); } };
+
+  // ---------- live conversation ----------
+  // One open microphone: it hears you while SeaDive talks, so you can cut in.
+  const Live = {
+    on: false, stream: null, an: null, history: [], waiting: [], busy: false, speaking: false,
+    show(state) { $('live-state').textContent = state; },
+    async start() {
+      if (!useServer() && !Rec) { toast('Live needs a free Gemini or Groq key, or Chrome or Edge'); return; }
+      try { this.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } }); }
+      catch (e) { toast('Allow the microphone: ' + e.message); return; }
+      this.on = true; pauseWake(); hush(); this.history = []; this.waiting = []; $('live').hidden = false; $('live-you').textContent = ''; $('live-it').textContent = 'I am listening.'; $('live-end').focus();
+      const c = audio(); this.an = c.createAnalyser(); this.an.fftSize = 512; this.node = c.createMediaStreamSource(this.stream); this.node.connect(this.an);
+      this.loop();
+    },
+    end() { this.on = false; hush(); try { this.rec?.stop(); } catch {} this.stream?.getTracks().forEach(t => t.stop()); try { this.node?.disconnect(); } catch {} Sea.listen(false); Sea.think(false); $('live').hidden = true; resumeWake(); $('btn-live').focus(); },
+    level() { const b = new Uint8Array(this.an.fftSize); this.an.getByteTimeDomainData(b); let s = 0; for (const x of b) s += ((x - 128) / 128) ** 2; return Math.sqrt(s / b.length); },
+    // Waits for you to speak and returns what you said; '' when something else needs saying first.
+    async hear() {
+      if (!useServer()) return this.hearBrowser();
+      let floor = .012, spoke = 0, quiet = 0; const chunks = []; let mr = null; this.show('Listening'); Sea.listen(true, this.an);
+      return new Promise((done) => {
+        const fresh = () => { chunks.length = 0; mr = new MediaRecorder(this.stream); mr.ondataavailable = (e) => chunks.push(e.data); mr.start(); };
+        fresh(); let t0 = Date.now();
+        const timer = setInterval(async () => {
+          if (!this.on) { clearInterval(timer); if (mr.state !== 'inactive') mr.stop(); return done(''); }
+          const l = this.level(), loud = l > Math.max(.02, floor * 2.6);
+          if (loud) { spoke += 60; quiet = 0; } else { quiet += 60; if (spoke < 180) { floor = floor * .96 + l * .04; if (quiet > 400) spoke = 0; } }
+          if (spoke < 180 && this.waiting.length && quiet > 300) { clearInterval(timer); mr.stop(); return done(''); }
+          // Start the recording anew now and then, so silence is not sent along.
+          if (spoke === 0 && Date.now() - t0 > 6000) { t0 = Date.now(); mr.onstop = null; mr.stop(); fresh(); }
+          if ((spoke >= 180 && quiet > 900) || spoke > 60000) {
+            clearInterval(timer); mr.onstop = async () => {
+              Sea.listen(false); this.show('Thinking'); Sea.think(true);
+              try { const r = await fetch('/v1/stt', { method: 'POST', body: await wav16(new Blob(chunks)), headers: { authorization: 'Bearer ' + token } }); const j = await r.json(); if (!r.ok) throw new Error(j.error); done((j.text || '').trim()); }
+              catch (e) { this.show('I could not hear that: ' + e.message); Sea.think(false); setTimeout(() => done(''), 2500); }
+            }; mr.stop();
+          }
+        }, 60);
+      });
+    },
+    hearBrowser() {
+      this.show('Listening'); Sea.listen(true, this.an);
+      return new Promise((done) => {
+        const r = this.rec = new Rec(); r.lang = store.get('seadive.mic', 'en-US'); r.interimResults = true; let said = '';
+        r.onresult = (e) => { said = Array.from(e.results).map(x => x[0].transcript).join(' '); $('live-you').textContent = said; };
+        r.onerror = (e) => { if (e.error === 'not-allowed') this.end(); }; r.onend = () => { Sea.listen(false); done(said.trim()); };
+        const w = setInterval(() => { if (!this.on || (this.waiting.length && !said)) { clearInterval(w); try { r.stop(); } catch {} } }, 200);
+        try { r.start(); } catch { clearInterval(w); setTimeout(() => done(''), 500); }
+      });
+    },
+    // Says it, and stops at once when you start to talk.
+    async speak(text, tone) {
+      $('live-it').textContent = text; this.show('Speaking'); this.history.push({ who: 'seadive', text }); let loud = 0, over = false;
+      const watch = setInterval(() => { if (this.level() > .09) loud += 60; else loud = Math.max(0, loud - 30); if (loud > 240 && !over) { over = true; hush(); } }, 60);
+      await say(text, true, tone); clearInterval(watch);
+    },
+    queue(text, tone) { if (this.on) this.waiting.push([text, tone]); },
+    finished(task, state, summary) { if (this.on && state !== 'stopped' && summary) this.waiting.push([state === 'done' ? summary : 'That did not work: ' + summary, state === 'done' ? null : 'apologetic']); },
+    async loop() {
+      while (this.on) {
+        while (this.on && this.waiting.length) { const [t, tone] = this.waiting.shift(); await this.speak(t, tone); }
+        const said = await this.hear(); if (!this.on) break; if (!said) { Sea.think(false); continue; }
+        $('live-you').textContent = 'You: ' + said; this.show('Thinking'); Sea.think(true);
+        if (/^(bye|goodbye|khuda hafiz|allah hafiz|خدا حافظ|اللہ حافظ|end conversation)[.! ]*$/i.test(said)) { await this.speak('Bye!', 'warm'); this.end(); break; }
+        try {
+          const r = await post('/v1/talk', { text: said, history: this.history.slice(-12) }); Sea.think(false); this.history.push({ who: 'you', text: said });
+          if (r.started) { group(r.started.task_id, r.started.task, r.started.alongside); $('live-tasks').textContent = 'Working on: ' + r.started.task; }
+          if (r.say && this.on) await this.speak(r.say, r.tone);
+        } catch (e) { Sea.think(false); $('live-it').textContent = e.message; this.show('Something went wrong'); await new Promise(r => setTimeout(r, 3000)); }
+      }
+    },
+  };
+  $('btn-live').onclick = () => Live.start(); $('live-end').onclick = () => Live.end();
 
   // ---------- stop ----------
   const stop = async () => { hush(); try { await api('/v1/stop', { method: 'POST' }); toast('Stopping'); } catch (err) { toast(err.message); } };
@@ -1108,7 +1356,8 @@ const Sea = (() => {
     if (e.key !== 'Escape') return;
     if ($('prompt').classList.contains('show')) { answer(false); return; }
     if ($('feedback').classList.contains('show')) { closeFeedback(); return; }
-    for (const id of ['voicebox', 'brains']) if ($(id).classList.contains('show')) { $(id).classList.remove('show'); return; }
+    if (Live.on) { Live.end(); return; }
+    for (const id of ['voicebox', 'brains', 'skillbox']) if ($(id).classList.contains('show')) { $(id).classList.remove('show'); return; }
     if ($('drawer').classList.contains('show')) { closeDrawer(); return; }
     const now = Date.now(); if (now - lastEsc < 1000 && running) stop(); lastEsc = now;
   });

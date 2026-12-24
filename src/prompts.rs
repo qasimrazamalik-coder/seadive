@@ -72,7 +72,8 @@ wait MS
 
 BROWSER (exact and fast: works on the page itself, not on pixels)
 browser_open "url"        opens the page in SeaDive's browser window
-browser_read              title, address, numbered controls [N] and the page text
+browser_read [PART]       title, address, numbered controls [N] and the page text; long pages come in parts
+browser_find "words"      finds controls and text on the whole page; use it on long pages instead of reading every part
 browser_click "[N]"       or a CSS selector, or the visible text of a link or button
 browser_type "[N]" "text" [enter]
 browser_select "[N]" "option"   choose from a drop-down
@@ -131,6 +132,26 @@ RULES
     )
 }
 
+/// Where things are on the picture, for the list of controls.
+pub struct Place {
+    pub space: CoordSpace,
+    pub scale: f32,
+    pub origin: (i32, i32),
+    pub size: (u32, u32),
+}
+
+impl Place {
+    fn of(&self, e: &Element) -> (i32, i32) {
+        let (cx, cy) = e.center();
+        let (x, y) = ((cx - self.origin.0) as f32 / self.scale, (cy - self.origin.1) as f32 / self.scale);
+        let (x, y) = match self.space {
+            CoordSpace::Norm1000 => (x / self.size.0 as f32 * 1000.0, y / self.size.1 as f32 * 1000.0),
+            _ => (x, y),
+        };
+        (x.round() as i32, y.round() as i32)
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn step(
     task: &str,
@@ -139,8 +160,8 @@ pub fn step(
     elements: &[Element],
     step: u32,
     max_steps: u32,
-    scale: f32,
-    origin: (i32, i32),
+    place: &Place,
+    picture: bool,
 ) -> String {
     let mut s = if max_steps == 0 {
         format!("TASK: {task}\nSTEP {}\n", step + 1)
@@ -166,14 +187,15 @@ pub fn step(
         }
     }
     if !elements.is_empty() {
-        s.push_str("\nCONTROLS (id role \"name\" at x,y in screenshot pixels):\n");
+        s.push_str("\nCONTROLS (id role \"name\" at x,y):\n");
         for e in elements {
-            let (cx, cy) = e.center();
-            let x = ((cx - origin.0) as f32 / scale).round();
-            let y = ((cy - origin.1) as f32 / scale).round();
+            let (x, y) = place.of(e);
             let dis = if e.enabled { "" } else { " disabled" };
             s.push_str(&format!("#{} {} \"{}\" at {x},{y}{dis}\n", e.id, e.role, e.name));
         }
+    }
+    if !picture {
+        s.push_str("\n(No picture this time, because you are working with text. If you need to see the screen, write: wait 1)\n");
     }
     s.push_str("\nWrite the next commands.");
     s
@@ -192,7 +214,10 @@ mod tests {
     #[test]
     fn old_outputs_shrink_to_one_line() {
         let h: Vec<String> = (0..8).map(|i| format!("run \"x{i}\" -> Done: exit 0\nline a{i}\nline b{i}")).collect();
-        let s = step("t", &["order number 4821".into()], &h, &[], 3, 0, 1.0, (0, 0));
+        let p = Place { space: CoordSpace::Norm1000, scale: 2.0, origin: (0, 0), size: (640, 360) };
+        let e = Element { x: 1180, y: 700, w: 200, h: 40, ..Default::default() };
+        assert_eq!(p.of(&e), (1000, 1000), "in the model's own scale");
+        let s = step("t", &["order number 4821".into()], &h, &[], 3, 0, &p, true);
         assert!(s.contains("STEP 4\n") && s.contains("- order number 4821"));
         assert!(!s.contains("line a0") && !s.contains("line a3"));
         assert!(s.contains("line a4") && s.contains("line b7"));

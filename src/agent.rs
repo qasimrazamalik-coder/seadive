@@ -69,6 +69,10 @@ pub struct RunOpts {
     pub alongside: bool,
     /// The app reads the replies out loud itself, so they are written for the ear.
     pub read_aloud: bool,
+    /// The split job this is a part of.
+    pub parent: Option<String>,
+    /// Steps the person showed, repeated without any AI as far as they go.
+    pub replay: Option<Vec<crate::skills::Step>>,
 }
 
 struct TaskScope<'a>(&'a Engine);
@@ -139,8 +143,11 @@ pub async fn run(
     if engine.cfg().record_tasks {
         *engine.filming.lock().unwrap() = Some(Vec::new());
     }
+    // The parts of a split job are undone together.
+    let job = opts.parent.clone().unwrap_or_else(|| task_id.to_string());
     let inner = run_inner(engine, planners, decider, task, opts, task_id, tx, &mut done_lines);
-    let out = crate::guard::CURRENT.scope(engine.guard.clone(), Box::pin(inner)).await;
+    let inner = crate::undo::TASK.scope(job, Box::pin(inner));
+    let out = crate::guard::CURRENT.scope(engine.guard.clone(), inner).await;
     engine.audit.record(
         "task",
         serde_json::json!({"id": task_id, "task": task, "state": format!("{:?}", out.state).to_lowercase(), "summary": out.summary, "steps": out.steps, "ms": out.ms}),
@@ -209,12 +216,40 @@ async fn run_inner(
             answers,
         );
     }
+    let mut history: Vec<String> = Vec::new();
+    if let Some(steps) = &opts.replay {
+        emit(tx, Event::Status { text: format!("repeating the {} steps you showed, no AI needed", steps.len()) });
+        let (n, why) = crate::teach::replay(engine, steps, tx).await;
+        let Some(why) = why else {
+            return finish(State::Done, format!("did all {n} steps the way you showed"), 0, answers);
+        };
+        if engine.guard.is_stopped() {
+            return finish(State::Stopped, "stopped by you".into(), 0, answers);
+        }
+        if !planners.iter().any(|p| p.ready()) {
+            return finish(State::Failed, format!("did {n} of {} steps, then: {why}", steps.len()), 0, answers);
+        }
+        emit(tx, Event::Status { text: format!("step {} did not work ({why}); the AI takes over", n + 1) });
+        history.push(format!("steps 1 to {n} of the list are done; step {} failed: {why}. Go on from there", n + 1));
+    }
+    // A local model that cannot fit would only slow the computer down.
+    let mut fitting = Vec::new();
+    let mut why = String::from("no AI is set up. Press ✨ and choose one");
+    for p in planners {
+        match crate::brains::no_room(p).await {
+            Some(w) => {
+                emit(tx, Event::Status { text: w.clone() });
+                why = w;
+            }
+            None => fitting.push(p.clone()),
+        }
+    }
+    let planners = &fitting[..];
     if planners.is_empty() {
-        return finish(State::Failed, "no model configured".into(), 0, answers);
+        return finish(State::Failed, why, 0, answers);
     }
 
     let memory_ctx = engine.memory_context(task).await;
-    let mut history: Vec<String> = Vec::new();
     let mut recent: Vec<(String, f32)> = Vec::new();
     let mut empty_turns = 0;
     let mut verify_refusals = 0;
@@ -226,6 +261,10 @@ async fn run_inner(
     // The stronger model for hard moments, and for how many steps it stays.
     let mut strong = cfg.strong.as_deref().and_then(|s| crate::provider::tuned(&cfg, s).ok()).filter(|p| p.ready());
     let mut strong_left = 0u32;
+    // A cheaper model for steps that only work with text.
+    let mut cheap = cfg.cheap.as_deref().and_then(|s| crate::provider::tuned(&cfg, s).ok()).filter(|p| p.ready());
+    let mut text_only = false;
+    let mut screen_used = false;
     let mut stuck = 0u32;
     let mut limited = false;
 
@@ -264,7 +303,9 @@ async fn run_inner(
         if limited {
             current = planners.iter().position(|p| !p.resting()).unwrap_or(current);
         }
-        let user = prompts::step(task, &notes, &history, &obs.elements, step, limit, obs.scale, obs.origin);
+        // The last command read a file, a page or some output: the next step needs that
+        // text, not another picture of the same screen.
+        let picture = !(cfg.skip_pictures && text_only && !screen_used && stuck == 0);
         emit(
             tx,
             Event::Status {
@@ -280,8 +321,13 @@ async fn run_inner(
 
         // Try the current model, retry it, then fall back down the list.
         let mut attempt = 0u32;
+        // Each model gets one go per step, so two broken ones cannot pass it back and forth.
+        let mut tried = vec![current];
         let turn = loop {
-            let helper = strong.clone().filter(|_| strong_left > 0);
+            let helper = match strong.clone().filter(|_| strong_left > 0) {
+                Some(s) => Some(s),
+                None => cheap.clone().filter(|c| !picture && !c.resting()),
+            };
             let p = helper.as_ref().unwrap_or(&planners[current]);
             // Each model gets the rules in the way it gives positions.
             let coords = if cfg.coords == CoordSpace::Auto { p.coords() } else { cfg.coords };
@@ -294,6 +340,13 @@ async fn run_inner(
                 speak || opts.read_aloud,
             );
             system.push_str(&extra);
+            let place = prompts::Place {
+                space: coords,
+                scale: obs.scale,
+                origin: obs.origin,
+                size: (obs.model_w, obs.model_h),
+            };
+            let user = prompts::step(task, &notes, &history, &obs.elements, step, limit, &place, picture);
             let mut st = TurnState {
                 history: &mut history,
                 recent: &mut recent,
@@ -305,8 +358,10 @@ async fn run_inner(
                 tx,
                 done_lines: &mut *done_lines,
                 stuck: &mut stuck,
+                text_only: &mut text_only,
+                screen_used: &mut screen_used,
             };
-            let turn = one_turn(engine, p, decider, task, &system, &user, &obs, step, speak, &mut st);
+            let turn = one_turn(engine, p, decider, task, &system, &user, &obs, picture, step, speak, &mut st);
             let r = crate::engine::COORDS.scope(coords, turn).await;
             match r {
                 Ok((turn, ran)) => {
@@ -326,7 +381,11 @@ async fn run_inner(
                             tx,
                             Event::Status { text: format!("{} is not answering ({e}); going on without it", p.id()) },
                         );
-                        (strong, strong_left) = (None, 0);
+                        if strong_left > 0 {
+                            (strong, strong_left) = (None, 0);
+                        } else {
+                            cheap = None;
+                        }
                         continue;
                     }
                     attempt += 1;
@@ -343,8 +402,9 @@ async fn run_inner(
                     }
                     let next = (current + 1..planners.len())
                         .chain(0..if limited { current } else { 0 })
-                        .find(|i| !planners[*i].resting());
+                        .find(|i| !planners[*i].resting() && !tried.contains(i));
                     if let Some(n) = next {
+                        tried.push(n);
                         current = n;
                         attempt = 0;
                         emit(
@@ -379,7 +439,7 @@ async fn run_inner(
                     }
                     break Turn::End(finish(
                         State::Failed,
-                        format!("every model failed; last error: {e}"),
+                        crate::brains::advise(&format!("no AI answered: {e}")),
                         step + 1,
                         answers.clone(),
                     ));
@@ -397,7 +457,7 @@ async fn run_inner(
             return o;
         }
         if empty_turns >= 3 {
-            return finish(State::Failed, "the model did not write valid commands".into(), step, answers);
+            return finish(State::Failed, crate::brains::advise("the AI did not write valid commands"), step, answers);
         }
     }
     finish(State::OutOfSteps, format!("stopped after {limit} steps without finishing"), step, answers)
@@ -488,6 +548,10 @@ struct TurnState<'a> {
     done_lines: &'a mut Vec<String>,
     /// Actions in a row that failed or changed nothing.
     stuck: &'a mut u32,
+    /// The last command only read text.
+    text_only: &'a mut bool,
+    /// The task has clicked or typed on the screen.
+    screen_used: &'a mut bool,
 }
 
 /// One model reply, its lines run as they stream in. `Err` only when the
@@ -501,6 +565,7 @@ async fn one_turn(
     system: &str,
     user: &str,
     obs: &crate::engine::Observation,
+    picture: bool,
     step: u32,
     speak: bool,
     st: &mut TurnState<'_>,
@@ -509,11 +574,13 @@ async fn one_turn(
     let tx = st.tx;
     let (ctx, mut crx) = mpsc::channel::<String>(512);
     let p = planner.clone();
-    let jpeg = obs.jpeg.clone();
+    let jpeg = picture.then(|| obs.jpeg.clone());
     let (system, user) = (system.to_string(), user.to_string());
     let t_model = Instant::now();
     let stream =
-        tokio::spawn(async move { p.stream(&Request { system: &system, text: &user, jpeg: Some(&jpeg) }, ctx).await });
+        tokio::spawn(
+            async move { p.stream(&Request { system: &system, text: &user, jpeg: jpeg.as_deref() }, ctx).await },
+        );
 
     let mut buf = String::new();
     let mut in_think = false;
@@ -671,6 +738,8 @@ async fn one_turn(
                 outcome: format!("{:?}", o.status),
             });
             emit(tx, Event::Action { outcome: o.clone() });
+            *st.text_only = cmd.needs_reading() && o.status == Status::Done;
+            *st.screen_used |= cmd.is_input();
             if o.status == Status::Done {
                 st.done_lines.push(o.line.clone());
             }

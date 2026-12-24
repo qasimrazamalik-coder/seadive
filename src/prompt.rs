@@ -57,6 +57,9 @@ pub enum UiEvent {
         state: String,
         result: String,
         alongside: bool,
+        /// The split job this task is a part of.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        parent: Option<String>,
     },
     Prompt {
         id: String,
@@ -73,6 +76,10 @@ pub enum UiEvent {
     Voice {
         on: bool,
         levels: Vec<u8>,
+    },
+    /// A newer SeaDive is out.
+    Update {
+        version: String,
     },
     /// A download started in the app: a local model or a voice.
     Download {
@@ -91,7 +98,7 @@ pub enum Answer {
 pub struct PromptHub {
     pub fallback: Confirmer,
     pub events: broadcast::Sender<UiEvent>,
-    pending: Mutex<HashMap<String, oneshot::Sender<Answer>>>,
+    pending: Mutex<HashMap<String, (&'static str, oneshot::Sender<Answer>)>>,
     ui_clients: AtomicUsize,
     /// A stop closes the open question, as if it was answered with no.
     guard: Option<Arc<Guard>>,
@@ -159,11 +166,16 @@ impl PromptHub {
         self.ui_clients.load(Ordering::SeqCst) > 0
     }
 
+    /// The questions waiting for an answer: id and kind.
+    pub fn open_questions(&self) -> Vec<(String, &'static str)> {
+        self.pending.lock().unwrap().iter().map(|(id, p)| (id.clone(), p.0)).collect()
+    }
+
     /// Delivers an answer from the web app. `false` when no such question is open.
     pub fn answer(&self, id: &str, a: Answer) -> bool {
         let tx = self.pending.lock().unwrap().remove(id);
         match tx {
-            Some(tx) => {
+            Some((_, tx)) => {
                 self.emit(UiEvent::PromptClosed { id: id.to_string() });
                 tx.send(a).is_ok()
             }
@@ -177,7 +189,7 @@ impl PromptHub {
         }
         let id = uuid::Uuid::new_v4().simple().to_string()[..10].to_string();
         let (tx, rx) = oneshot::channel();
-        self.pending.lock().unwrap().insert(id.clone(), tx);
+        self.pending.lock().unwrap().insert(id.clone(), (kind, tx));
         self.emit(UiEvent::Prompt { id: id.clone(), kind, text: text.to_string() });
         let r = self.unless_stopped(tokio::time::timeout(Duration::from_secs(180), rx)).await;
         self.pending.lock().unwrap().remove(&id);
