@@ -28,7 +28,7 @@ jobs:
       - run: cargo fmt --check
         if: runner.os == 'Linux'
       - run: cargo clippy --all-targets -- -D warnings
-      - run: cargo test
+      - run: cargo test --no-fail-fast
       - run: cargo build --release
       # A real desktop of each system: does the program start, see and act?
       - run: cargo run --release -- demo

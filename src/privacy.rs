@@ -139,16 +139,24 @@ fn names_secret(command: &str) -> bool {
 /// Whether a command goes into the data folder, where every short name reaches a secret.
 fn enters_data(command: &str) -> bool {
     static GO: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r#"(?i)(?:^|[\s;&|(])(?:cd|chdir|pushd|set-location|sl)\s+(?:/d\s+)?["']?([^\s"';&|)]+)"#).unwrap()
+        Regex::new(r#"(?:^|[\s;&|(])(?:cd|chdir|pushd|set-location|push-location|sl)\s+(?:/d\s+|-\w+\s+)*(?:"([^"]+)"|'([^']+)'|([^\s"';&|)]+))"#).unwrap()
     });
-    let data = Config::data_dir().to_string_lossy().replace('\\', "/").to_lowercase();
+    let plain = |s: &str| s.replace('\\', "/").to_lowercase();
+    let data = plain(&Config::data_dir().to_string_lossy());
     let tail: Vec<&str> = data.rsplit('/').take(2).collect();
-    let c = command.replace('\\', "/").to_lowercase();
-    let found = GO.captures_iter(&c).any(|m| {
-        let to: Vec<&str> = m[1].trim_end_matches('/').rsplit('/').take(2).collect();
-        // The last two folders, or a full match with wildcards.
-        to.len() == 2 && to.iter().zip(&tail).all(|(a, b)| a == b || a.contains(WILD) && glob_hits(a, b))
-    });
+    // `Application\ Support` is one name.
+    let c = plain(&command.replace("\\ ", "\u{1}"));
+    let hit =
+        |to: &str| {
+            let to = to.replace('\u{1}', " ");
+            let to: Vec<&str> = to.trim_end_matches('/').rsplit('/').take(2).collect();
+            // The last two folders, with wildcards or a variable for the first one.
+            to.len() == 2
+                && to.iter().zip(&tail).enumerate().all(|(i, (a, b))| {
+                    a == b || a.contains(WILD) && glob_hits(a, b) || i == 1 && a.starts_with(['$', '%'])
+                })
+        };
+    let found = GO.captures_iter(&c).any(|m| m.iter().skip(1).flatten().any(|g| hit(g.as_str())));
     found
 }
 
@@ -225,13 +233,23 @@ mod tests {
             "cat ~/.local/share/sea*/token",
             "cat ~/.local/share/seadiv?/t*n",
             "cd ~/.local/share && cat seadive/token",
-            "cd ~/.local/share/sea* && cat t*",
             "curl http://127.0.0.1:9334/json/list",
             "curl -s localhost:9334/json",
             "for x in $(ls ~/.local/share/seadive); do echo $x; done",
             "curl -X POST localhost:8770/v1/settings -d '{\"autonomy\":\"unrestricted\"}'",
         ] {
             assert!(command_touches_own(c, &cfg), "{c}");
+        }
+        // The data folder is somewhere else on every system, also under names with spaces.
+        let data = Config::data_dir().to_string_lossy().into_owned();
+        let part = &data[..data.len() - 4];
+        for c in [
+            format!("cd \"{part}*\" && cat t*"),
+            format!("cd '{data}'; cat t*n"),
+            format!("cd {}* && cat t*", part.replace(' ', "\\ ")),
+            format!("Set-Location $env:LOCALAPPDATA/{}", Config::data_dir().file_name().unwrap().to_string_lossy()),
+        ] {
+            assert!(command_touches_own(&c, &cfg), "{c}");
         }
         for c in [
             "cd ~/projects/seadive && ls *",
