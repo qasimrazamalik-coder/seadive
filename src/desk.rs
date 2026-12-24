@@ -732,16 +732,13 @@ pub mod native {
                 if self.monitors.len() == 1 {
                     let m = &self.monitors[0];
                     let img = m.capture_image().map_err(|e| anyhow!("capture: {e}"))?;
-                    return Ok(Capture {
-                        img,
-                        origin: super::super::super::pixels((m.x().unwrap_or(0), m.y().unwrap_or(0))),
-                    });
+                    return Ok(Capture { img, origin: crate::desk::pixels((m.x().unwrap_or(0), m.y().unwrap_or(0))) });
                 }
                 // Several monitors: place each picture where it sits on the desktop.
                 let mut shots = Vec::with_capacity(self.monitors.len());
                 for m in &self.monitors {
                     let img = m.capture_image().map_err(|e| anyhow!("capture: {e}"))?;
-                    let (x, y) = super::super::super::pixels((m.x().unwrap_or(0), m.y().unwrap_or(0)));
+                    let (x, y) = crate::desk::pixels((m.x().unwrap_or(0), m.y().unwrap_or(0)));
                     shots.push((x, y, img));
                 }
                 let min_x = shots.iter().map(|s| s.0).min().unwrap_or(0);
