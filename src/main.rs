@@ -636,6 +636,7 @@ async fn run_task(e: Arc<Engine>, p: Vec<Provider>, d: Option<Decider>, task: &s
     drop(tx);
     let _ = printer.await;
     e3.speaker.finish().await;
+    e3.close().await;
     let colour = if out.state == State::Done { "1;32" } else { "1;33" };
     eprintln!(
         "{} {} {}",
@@ -652,8 +653,22 @@ async fn run_task(e: Arc<Engine>, p: Vec<Provider>, d: Option<Decider>, task: &s
     Ok(out.state)
 }
 
+/// Windows hands our output to every program we start, so a browser that stays open
+/// would keep a script waiting that reads what SeaDive printed.
+#[cfg(windows)]
+fn keep_handles_private() {
+    use windows_sys::Win32::Foundation::{SetHandleInformation, HANDLE_FLAG_INHERIT};
+    use windows_sys::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE};
+    for h in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+        // Failing only means the old behaviour.
+        unsafe { SetHandleInformation(GetStdHandle(h), HANDLE_FLAG_INHERIT, 0) };
+    }
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
+    #[cfg(windows)]
+    keep_handles_private();
     let cli = Cli::parse();
     let quiet = matches!(cli.cmd, Command::Mcp);
     tracing_subscriber::fmt()

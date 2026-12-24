@@ -288,6 +288,9 @@ impl Provider {
                     if status.as_u16() == 429 {
                         return Err(self.limited(after, &text));
                     }
+                    if self.is_local() && text.to_lowercase().contains("out of memory") {
+                        bail!("{} does not fit in this computer's free memory: close some programs or tabs, or use a smaller model such as qwen3-vl:4b", self.model);
+                    }
                     bail!("{} returned {status}: {}", self.vendor, truncate(&text, 400));
                 }
                 let mut sse = Sse::default();

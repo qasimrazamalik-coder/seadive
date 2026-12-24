@@ -260,6 +260,14 @@ impl Engine {
         e
     }
 
+    /// Closes the hidden browser, if this engine opened one. A visible one stays for the person.
+    pub async fn close(&self) {
+        let mut b = self.browser.lock().await;
+        if b.as_ref().is_some_and(|b| b.is_headless()) {
+            *b = None;
+        }
+    }
+
     pub fn set_running(self: &Arc<Self>, id: &str, on: bool) {
         let mut r = self.running.lock().unwrap();
         if on {

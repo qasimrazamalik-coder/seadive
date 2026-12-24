@@ -13,6 +13,7 @@ Run `seadive doctor` first. It checks capture, input, your model and voice, and 
 | Windows says it protected your PC | The program is not signed yet. Check it against `SHA256SUMS`, then choose **More info > Run anyway**. |
 | No model found | Start Ollama, or set your API key and open a new terminal. |
 | It clicks the wrong place | Try a larger model. If clicks are off by a steady amount, set `coords = "norm-1000"` for models that use a 0-1000 grid. |
+| "does not fit in this computer's free memory" | Close programs and browser tabs. On Windows, also keep some gigabytes free on drive C: its memory file lives there. Or use `ollama:qwen3-vl:4b`. |
 | Buttons have no numbers | Numbers need the app's accessibility support. They are not available on macOS yet. |
 | Black or empty screenshot on Mac | Allow **Screen Recording** for your terminal, then restart it. |
 | It cannot click on Mac | Allow **Accessibility** for your terminal. |

@@ -367,6 +367,10 @@ pub fn spawn_task(
         drop(tx);
         let _ = logger.await;
         engine.set_running(&tid, false);
+        if alongside {
+            // A waiting task starts a fresh one in a second; an idle one would hold memory.
+            engine.close().await;
+        }
         let state = format!("{:?}", out.state).to_lowercase();
         let result = match out.answers.is_empty() {
             true => out.summary.clone(),
