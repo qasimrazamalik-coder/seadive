@@ -44,9 +44,51 @@ jobs:
           path: seadive-${{ matrix.target }}.*
           if-no-files-found: error
 
+  # One file to double-click on Windows, made from the program built above.
+  setup:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: seadive-x86_64-pc-windows-msvc
+          path: win
+      - run: |
+          sudo apt-get update && sudo apt-get install -y nsis
+          unzip -q win/*.zip seadive.exe -d win
+          version=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          makensis -V2 -WX -DVERSION="$version" -DEXE="$PWD/win/seadive.exe" -DOUT="$PWD/SeaDive-Setup.exe" packaging/windows.nsi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: seadive-setup
+          path: SeaDive-Setup.exe
+          if-no-files-found: error
+
+  # The installer on a real Windows: install, start, remove.
+  try-setup:
+    needs: setup
+    runs-on: windows-latest
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: seadive-setup
+      - shell: pwsh
+        run: |
+          Start-Process ./SeaDive-Setup.exe /S -Wait
+          $root = "$env:LOCALAPPDATA\SeaDive"
+          & "$root\bin\seadive.exe" --version
+          if ($LASTEXITCODE) { throw 'the installed program does not start' }
+          if (-not (Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\SeaDive.lnk")) { throw 'no Start menu entry' }
+          if (([Environment]::GetEnvironmentVariable('Path', 'User') -split ';') -notcontains "$root\bin") { throw 'not in PATH' }
+          Start-Process "$root\uninstall.exe" /S -Wait
+          Start-Sleep 5
+          if (Test-Path "$root\bin") { throw 'the program is still there after removing it' }
+          if (-not (Test-Path "$root\data")) { throw 'the settings were deleted without asking' }
+
   # Only when every system built: people never see half a release.
   publish:
-    needs: build
+    needs: [build, try-setup]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:

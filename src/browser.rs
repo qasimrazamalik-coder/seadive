@@ -685,10 +685,30 @@ impl Browser {
     /// Clicks the field, replaces its text and optionally presses Enter.
     pub async fn type_into(&mut self, at: &Located, text: &str, enter: bool) -> Result<String> {
         self.mouse_click(at.x, at.y).await?;
-        self.eval(&page_js("const e = deepActive(); if (e && e.select) e.select(); else if (e && e.isContentEditable) e.ownerDocument.execCommand('selectAll');"))
-            .await
-            .ok();
-        self.call("Input.insertText", json!({"text": text})).await?;
+        // Dates, times, colors and sliders take no typed text: they get their value set.
+        let js = page_js_for(
+            text,
+            r#"const e = deepActive(); if (!e) return '';
+            if (e.tagName === 'INPUT' && /^(date|time|datetime-local|month|week|color|range)$/.test(e.type)) {
+              Object.getOwnPropertyDescriptor(e.ownerDocument.defaultView.HTMLInputElement.prototype, 'value').set.call(e, T);
+              e.dispatchEvent(new Event('input', { bubbles: true })); e.dispatchEvent(new Event('change', { bubbles: true }));
+              const like = { date: '2026-03-31', time: '14:30', 'datetime-local': '2026-03-31T14:30', month: '2026-03', week: '2026-W13', color: '#ff0000' }[e.type];
+              return (e.type === 'range' ? e.value === T : e.value.toLowerCase().startsWith(T.toLowerCase()) && T) ? 'SET' : 'ERR this ' + e.type + ' field ' + (like ? 'wants a value like ' + like : 'takes ' + (e.min || 0) + ' to ' + (e.max || 100)); }
+            if (e.select) e.select(); else if (e.isContentEditable) e.ownerDocument.execCommand('selectAll'); return '';"#,
+        )?;
+        let v = self.eval(&js).await?;
+        match v.as_str().unwrap_or("") {
+            "SET" => {}
+            "" => {
+                self.call("Input.insertText", json!({"text": text})).await?;
+                let left =
+                    "const e = deepActive(); return !!e && /^(INPUT|TEXTAREA)$/.test(e.tagName) && e.value === '';";
+                if !text.trim().is_empty() && self.eval(&page_js(left)).await?.as_bool() == Some(true) {
+                    bail!("{} took no text and is still empty; it may want another format, or a click first", at.desc);
+                }
+            }
+            e => bail!("{}", e.trim_start_matches("ERR ")),
+        }
         if enter {
             self.press_enter().await?;
             tokio::time::sleep(Duration::from_millis(150)).await;

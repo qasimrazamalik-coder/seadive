@@ -738,7 +738,12 @@ async fn one_turn(
                 outcome: format!("{:?}", o.status),
             });
             emit(tx, Event::Action { outcome: o.clone() });
-            *st.text_only = cmd.needs_reading() && o.status == Status::Done;
+            // Ticking a box changes nothing the rest of the form was written for.
+            let ticked = matches!(cmd, Cmd::BrowserClick { .. })
+                && o.status == Status::Done
+                && ["clicked input:checkbox", "clicked input:radio"].iter().any(|b| o.message.starts_with(b));
+            let must_read = cmd.needs_reading() && !ticked;
+            *st.text_only = must_read && o.status == Status::Done;
             *st.screen_used |= cmd.is_input();
             if o.status == Status::Done {
                 st.done_lines.push(o.line.clone());
@@ -761,7 +766,7 @@ async fn one_turn(
                 _ => {}
             }
             // Results the model has to read before it can write the next line.
-            if cmd.needs_reading() {
+            if must_read {
                 stop_reading = true;
                 break 'turn;
             }

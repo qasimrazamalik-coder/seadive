@@ -1012,9 +1012,14 @@ impl Engine {
                     let at = located.clone().unwrap();
                     self.with_browser(cfg, async move |b| b.click(&at).await).await
                 }
-                Cmd::BrowserType { text, enter, .. } => {
+                Cmd::BrowserType { target, text, enter } => {
                     let at = located.clone().unwrap();
-                    self.with_browser(cfg, async move |b| b.type_into(&at, &text, enter).await).await
+                    if at.desc.starts_with("select ") {
+                        // Models often type into a drop-down; choosing the option is what they mean.
+                        self.with_browser(cfg, async move |b| b.select(&target, &text).await).await
+                    } else {
+                        self.with_browser(cfg, async move |b| b.type_into(&at, &text, enter).await).await
+                    }
                 }
                 Cmd::ReadText { region } => self.read_text(cfg, region).await,
                 Cmd::ClipboardGet => tokio::task::spawn_blocking(|| {

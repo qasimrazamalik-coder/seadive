@@ -327,6 +327,33 @@ async fn long_pages_come_in_parts_and_can_be_searched() {
     b.leave().await;
 }
 
+#[tokio::test]
+async fn typing_into_a_page_never_only_pretends() {
+    if seadive::browser::find_browser().is_none() {
+        return;
+    }
+    let html = "<label>Day <input type=date id=d></label><label>Level <input type=range min=1 max=10 id=r></label><label>City <select id=c><option>Lahore<option>Karachi</select></label><label>Fixed <input readonly id=f></label><label>Name <input id=n></label>";
+    let url = serve(Router::new().route("/", get(move || async move { axum::response::Html(html) }))).await;
+    let mut b = seadive::browser::Browser::new(9761, true, None, home().join("type-profile"));
+    b.open(&url).await.unwrap();
+    let mut put = async |field: &str, text: &str| {
+        let at = b.locate(field).await.unwrap();
+        b.type_into(&at, text, false).await
+    };
+    put("Day", "1995-03-04").await.unwrap();
+    put("Level", "7").await.unwrap();
+    put("Name", "سنا").await.unwrap();
+    assert!(put("Day", "4 March").await.unwrap_err().to_string().contains("2026-03-31"));
+    assert!(put("Fixed", "x").await.unwrap_err().to_string().contains("still empty"));
+    put("Day", "1995-03-04").await.unwrap();
+    b.select("City", "Karachi").await.unwrap();
+    let page = b.read(1, 2000).await.unwrap();
+    for want in ["1995-03-04", "value \"7\"", "سنا", "chosen \"Karachi\""] {
+        assert!(page.contains(want), "{want}: {page}");
+    }
+    b.leave().await;
+}
+
 /// A stand-in for ntfy: keeps what was sent and hands out answers.
 #[tokio::test]
 async fn the_phone_hears_and_answers() {

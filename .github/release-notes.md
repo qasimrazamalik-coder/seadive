@@ -4,11 +4,11 @@ SeaDive is a free, open-source computer-use agent. You type or say a task, and i
 
 | Your computer | Download |
 |---|---|
-| Windows 10 or 11 | `seadive-x86_64-pc-windows-msvc.zip` |
+| Windows 10 or 11 | `SeaDive-Setup.exe` (or `seadive-x86_64-pc-windows-msvc.zip` without an installer) |
 | Mac with Apple silicon | `seadive-aarch64-apple-darwin.tar.gz` |
 | Mac with Intel | `seadive-x86_64-apple-darwin.tar.gz` |
 | Linux, 64-bit | `seadive-x86_64-unknown-linux-gnu.tar.gz` |
 
-[How to install, step by step](https://github.com/qasimrazamalik-coder/seadive/blob/main/docs/install.md). The files are not code-signed, so check them against `SHA256SUMS`.
+[How to install, step by step](https://github.com/qasimrazamalik-coder/seadive/blob/main/docs/install.md). The files are not code-signed: Windows may say "Windows protected your PC"; choose **More info**, then **Run anyway**. You can check a file against `SHA256SUMS` first.
 
 [What's new](https://github.com/qasimrazamalik-coder/seadive/blob/main/CHANGELOG.md) · [Suggest, report or complain](https://github.com/qasimrazamalik-coder/seadive/issues/new/choose)

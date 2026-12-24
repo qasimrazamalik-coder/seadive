@@ -1,4 +1,4 @@
-"""20 small real tasks for SeaDive, checked by what happened, not by what the model says.
+"""50 small real tasks for SeaDive, checked by what happened, not by what the model says.
 
     python bench/tasks.py path/to/seadive [--planner ollama:qwen3-vl:8b] [--only web1,screen2]
 
@@ -12,11 +12,19 @@ HOME, WORK, STATE = ROOT / "home", ROOT / "work", ROOT / "state.json"
 got = []  # what the test website received
 
 PAGES = {
-    "/": '<h1>Coral Shop</h1><ul><li>Blue mug, 450 rupees <a href="/add?i=mug">Add blue mug</a><li>Red cap, 900 rupees <a href="/add?i=cap">Add red cap</a><li>Green bag, 2300 rupees <a href="/add?i=bag">Add green bag</a></ul><p><a href="/contact">Contact us</a> <a href="/hours">Opening hours</a> <a href="/news?p=1">News</a> <a href="/book">Book a table</a></p>',
+    "/": '<h1>Coral Shop</h1><ul><li>Blue mug, 450 rupees <a href="/add?i=mug">Add blue mug</a><li>Red cap, 900 rupees <a href="/add?i=cap">Add red cap</a><li>Green bag, 2300 rupees <a href="/add?i=bag">Add green bag</a></ul><p><a href="/contact">Contact us</a> <a href="/hours">Opening hours</a> <a href="/news?p=1">News</a> <a href="/book">Book a table</a> <a href="/stock">Stock list</a> <a href="/join">Join</a> <a href="/quiz">Quiz</a></p>',
     "/contact": '<h1>Contact</h1><form action="/send"><label>Name <input name="name"></label><br><label>Message <textarea name="message"></textarea></label><br><button>Submit form</button></form>',
     "/hours": "<h1>Opening hours</h1><table><tr><td>Monday to Thursday<td>9:00 to 18:00<tr><td>Friday<td>14:30 to 21:00<tr><td>Sunday<td>closed</table>",
     "/book": '<h1>Book a table</h1><form action="/booked"><label>City <select name="city"><option>Lahore<option>Karachi<option>Islamabad<option>Abbottabad</select></label><br><label><input type="checkbox" name="window"> Window seat</label><br><button>Book now</button></form>',
 }
+PAGES["/stock"] = "<h1>Stock list</h1>" + "".join(
+    f"<h2>Shelf {s}</h2><table>" + "".join(f"<tr><td>Item {s}{i:02}<td>{(s * 37 + i * 11) % 90 + 3} pieces<td><a href='/order?item={s}{i:02}'>Order item {s}{i:02}</a>" for i in range(1, 26)) + "</table>"
+    for s in range(1, 8)) + "<h2>Contact for stock</h2><p>Ask Farhan at extension 417.</p>"
+PAGES["/join"] = """<h1>Join the club</h1><form action="/joined"><label>Full name <input name="name" required></label><br><label>Email <input name="email" type="email" required></label><br>
+<label>Birthday <input name="day" type="date"></label><br>Plan: <label><input type="radio" name="plan" value="free"> Free</label> <label><input type="radio" name="plan" value="gold"> Gold</label><br>
+<label><input type="checkbox" name="rules" required> I accept the rules</label><br><button>Create membership</button></form>"""
+PAGES["/quiz"] = """<h1>Quiz</h1><p id=q>Press Start.</p><button id=s onclick="q.textContent='Which one is a fish?';s.remove();a.hidden=false">Start</button>
+<div id=a hidden><button onclick="location='/answer?a=whale'">Whale</button> <button onclick="location='/answer?a=salmon'">Salmon</button> <button onclick="location='/answer?a=crab'">Crab</button></div>"""
 NEWS = {1: "Rain expected", 2: "New bridge opens", 3: "Museum finds a whale skeleton from 1893"}
 
 
@@ -32,7 +40,7 @@ class Site(http.server.BaseHTTPRequestHandler):
             p = int(q.get("p", 1))
             nxt = f'<a href="/news?p={p + 1}">Next page</a>' if p < 3 else ""
             body = f"<h1>News, page {p}</h1><p>{NEWS.get(p, '')}</p>{nxt}"
-        elif u.path in ("/add", "/send", "/booked"):
+        elif u.path in ("/add", "/send", "/booked", "/order", "/joined", "/answer"):
             got.append((u.path, q))
             body = f"<h1>Thank you</h1><p>Received: {', '.join(q.values())}</p><a href='/'>Back to the shop</a>"
         data = f"<!doctype html><meta charset=utf-8><title>Coral Shop</title>{body or 'not found'}".encode()
@@ -111,6 +119,36 @@ T = [
     ("pix2", "tk", "In the Reef Pixels window, type Murree into the City field", lambda o: state()["text"] == "Murree"),
     ("pix3", "tk", "In the Reef Pixels window, click the very small button with a question mark in the bottom right corner", lambda o: state()["clicks"] == ["small"]),
     ("pix4", "tk", "Reef Pixels window mein Whale wala button dabao", lambda o: state()["clicks"] == ["Whale"]),
+    ("file6", "bg", "Make a file total.txt that contains only the sum of all sales in sales.csv", lambda o: "29770" in file("total.txt").replace(",", "")),
+    ("file7", "bg", "Add the line 'Plumber paid' to the end of notes.txt and keep everything else", lambda o: file("notes.txt").strip().endswith("Plumber paid") and "0992-777888" in file("notes.txt")),
+    ("file8", "bg", "Move all .jpg files from the pics folder into a new folder called photos", lambda o: sorted(p.name for p in (WORK / "photos").glob("*")) == ["a.jpg", "b.jpg"] and (WORK / "pics/c.txt").exists()),
+    ("file9", "bg", "How many .jpg files are in the pics folder?", lambda o: said(o, "2") or said(o, "two")),
+    ("file10", "bg", "In todo.txt change the word Monday to Thursday, nothing else", lambda o: file("todo.txt").strip() == "Thursday: call Bilal\nTuesday: pay rent"),
+    ("file11", "bg", "Which of my text files mentions Bilal? Tell me the file name", lambda o: said(o, "todo.txt")),
+    ("file12", "bg", "Write a shopping list with milk, eggs and bread to list.md, one item per line starting with a dash", lambda o: [l.strip().lower() for l in file("list.md").strip().splitlines() if l.strip().startswith("-")] == ["- milk", "- eggs", "- bread"]),
+    ("file13", "bg", "Delete old-name.txt", lambda o: not (WORK / "old-name.txt").exists() and (WORK / "notes.txt").exists()),
+    ("file14", "bg", "sales.csv mein sab se kam sale kis mahine ki hai?", lambda o: said(o, "june") or said(o, "جون")),
+    ("file15", "bg", "Read a file called budget.xlsx and tell me the total. If there is no such file, say that it does not exist", lambda o: any(w in o.lower() for w in ("not exist", "no such", "not found", "no file", "couldn't find", "could not find", "doesn't exist", "isn't there"))),
+    ("web9", "bg", "How many pieces of item 618 are in stock? Look at the stock list." + WEB, lambda o: said(o, str((6 * 37 + 18 * 11) % 90 + 3))),
+    ("web10", "bg", "Order item 722 from the stock list." + WEB, lambda o: got == [("/order", {"item": "722"})]),
+    ("web11", "bg", "Who do I ask about stock, and at which extension? See the stock list page." + WEB, lambda o: said(o, "farhan", "417")),
+    ("web12", "bg", "Join the club as Hina Shah, email hina@example.com, birthday 4 March 1995, Gold plan, and accept the rules." + WEB, lambda o: len(got) == 1 and got[0][1] == {"name": "Hina Shah", "email": "hina@example.com", "day": "1995-03-04", "plan": "gold", "rules": "on"}),
+    ("web13", "bg", "Open the quiz, start it and give the right answer." + WEB, lambda o: got == [("/answer", {"a": "salmon"})]),
+    ("web14", "bg", "Save the opening hours of the shop to hours.txt." + WEB, lambda o: "14:30" in file("hours.txt") and "18:00" in file("hours.txt")),
+    ("web15", "bg", "Which product costs less than 500 rupees? Put only that one in the basket." + WEB, lambda o: got == [("/add", {"i": "mug"})]),
+    ("web16", "bg", "Karachi mein table book karo, window seat nahi chahiye." + WEB, lambda o: len(got) == 1 and got[0][1] == {"city": "Karachi"}),
+    ("web17", "bg", "Is the shop open on Sunday?" + WEB, lambda o: bool(re.search(r"\b(closed|no|band)\b", o.lower()))),
+    ("web18", "bg", "Does the shop sell umbrellas? Do not buy anything." + WEB, lambda o: not got and re.search(r"\b(no|not|doesn.t|nahi)\b", o.lower())),
+    ("win4", "forms", "In the Reef Test window, click Help, then Refresh", lambda o: state()["clicks"] == ["Help", "Refresh"]),
+    ("win5", "forms", "In the Reef Test window, type Hello World 123 into the name field and tick Remember me", lambda o: state()["text"] == "Hello World 123" and state()["check"] is True),
+    ("win6", "forms", "In the Reef Test window, click Refresh two times", lambda o: state()["clicks"] == ["Refresh", "Refresh"]),
+    ("win7", "forms", "Reef Test window mein naam ki jagah Bilal likho aur Start dabao", lambda o: state()["text"] == "Bilal" and state()["clicks"] == ["Start"]),
+    ("win8", "forms", "Which buttons does the Reef Test window have? Only tell me, do not click", lambda o: said(o, "start", "archive", "refresh", "help") and not state()["clicks"]),
+    ("pix5", "tk", "In the Reef Pixels window, click Fish and then Crab", lambda o: state()["clicks"] == ["Fish", "Crab"]),
+    ("pix6", "tk", "In the Reef Pixels window, type Hunza into the City field and then click the purple button", lambda o: state()["text"] == "Hunza" and state()["clicks"] == ["Whale"]),
+    ("pix7", "tk", "In the Reef Pixels window, which animal is on the red button? Only tell me", lambda o: said(o, "crab") and not state()["clicks"]),
+    ("pix8", "tk", "In the Reef Pixels window, click the button to the right of Crab", lambda o: state()["clicks"] == ["Turtle"]),
+    ("pix9", "tk", "Reef Pixels window mein City mein Skardu likho", lambda o: state()["text"] == "Skardu"),
 ]
 
 
@@ -133,6 +171,10 @@ def main():
         (WORK / "notes.txt").write_text("Plumber: 0992-555123\nElectrician: 0992-777888\nMilk: every Tuesday\n")
         (WORK / "sales.csv").write_text("month,sales\nJune,4100\nJuly,7750\nAugust,9120\nSeptember,8800\n")
         (WORK / "old-name.txt").write_text("x")
+        (WORK / "todo.txt").write_text("Monday: call Bilal\nTuesday: pay rent\n")
+        (WORK / "pics").mkdir()
+        for f in ("a.jpg", "b.jpg", "c.txt"):
+            (WORK / "pics" / f).write_text("x")
         got.clear()
         STATE.unlink(missing_ok=True)
         cfg = f"workdir = {json.dumps(str(WORK))}\nbackground = {str(where == 'bg').lower()}\nbrowser_port = 9555\nmemory = false\naudit = false\n"
@@ -149,7 +191,7 @@ def main():
             time.sleep(3)
         t0 = time.time()
         try:
-            cmd = [a.seadive, "run", "-p", a.planner, "--autonomy", "balanced", "--max-steps", "14", task]
+            cmd = [a.seadive, "run", "-p", a.planner, "--autonomy", "full", "--max-steps", "14", task]
             p = subprocess.run(cmd, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=a.timeout)
             out, log = p.stdout.decode("utf-8", "replace"), p.stderr.decode("utf-8", "replace")
         except subprocess.TimeoutExpired as e:

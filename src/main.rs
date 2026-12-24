@@ -908,6 +908,11 @@ async fn main() -> Result<()> {
         Command::Ui { bind, phone } => {
             let bind = bind.unwrap_or_else(|| if phone { "0.0.0.0:8770".into() } else { cfg.api_bind.clone() });
             let token = saved_token()?;
+            if let Some(url) = seadive::api::already_open(&bind, &token).await {
+                eprintln!("SeaDive is already running. Open the app:\n  {url}");
+                let _ = seadive::desk::open_with_os(&url);
+                return Ok(());
+            }
             let e = engine(cfg, Confirmer::Dialog, true)?;
             helpers(&e);
             tokio::spawn(seadive::suggest::run_forever(e.clone()));

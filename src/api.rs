@@ -1016,6 +1016,15 @@ pub fn lan_addresses() -> Vec<String> {
     out
 }
 
+/// The address of a SeaDive of yours that already runs there.
+pub async fn already_open(bind: &str, token: &str) -> Option<String> {
+    let port = bind.parse::<SocketAddr>().ok()?.port();
+    let http = reqwest::Client::builder().no_proxy().timeout(std::time::Duration::from_secs(3)).build().ok()?;
+    let at = format!("http://127.0.0.1:{port}");
+    let r = http.get(format!("{at}/v1/settings")).bearer_auth(token).send().await.ok()?;
+    r.status().is_success().then(|| format!("{at}/#token={token}"))
+}
+
 pub async fn serve(
     engine: Arc<Engine>,
     bind: &str,

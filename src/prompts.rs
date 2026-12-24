@@ -116,6 +116,7 @@ RULES
 - {coords}.{elements}{device_note}{background_note}
 - Write only commands. No explanations, no markdown, no code fences.
 - For websites, prefer the BROWSER commands: browser_read, then browser_click / browser_type by number. Use screen commands for desktop apps.
+- When you know every field of a web form, fill it in one reply: the browser_type and browser_select lines, the boxes to tick, then the button.
 - For code, files and folders, prefer FILES AND SHELL over clicking through apps. To publish code to GitHub use git and gh with `run`.
 - Results of run, read_file, list and browser_read appear in WHAT HAPPENED; write the next command after reading them.
 - Never type a password, PIN or one-time code yourself and never ask the user to tell it to you: use type_secret, type_otp or new_password.
