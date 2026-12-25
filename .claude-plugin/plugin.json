@@ -1,0 +1,13 @@
+{
+  "name": "seadive",
+  "version": "0.11.0",
+  "description": "Eyes and hands on this computer: Claude sees the screen, clicks, types, drives the browser and works with files through SeaDive, which asks you before anything risky. Needs the SeaDive program installed.",
+  "author": { "name": "Qasim Raza Malik", "url": "https://github.com/qasimrazamalik-coder" },
+  "homepage": "https://qasimrazamalik-coder.github.io/seadive/mcp.html",
+  "repository": "https://github.com/qasimrazamalik-coder/seadive",
+  "license": "MIT OR Apache-2.0",
+  "keywords": ["computer-use", "desktop-automation", "mcp", "browser", "screen", "voice", "urdu"],
+  "mcpServers": {
+    "seadive": { "command": "seadive", "args": ["mcp"] }
+  }
+}

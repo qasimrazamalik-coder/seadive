@@ -90,6 +90,38 @@ jobs:
           path: android/SeaDive-Helper.apk
           if-no-files-found: error
 
+  # One file per system to double-click in the Claude app, also used by the MCP registry.
+  claude:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: seadive-*
+          path: in
+          merge-multiple: true
+      - run: |
+          mkdir win arm intel linux out
+          unzip -q in/seadive-x86_64-pc-windows-msvc.zip seadive.exe -d win
+          tar xzf in/seadive-aarch64-apple-darwin.tar.gz -C arm
+          tar xzf in/seadive-x86_64-apple-darwin.tar.gz -C intel
+          tar xzf in/seadive-x86_64-unknown-linux-gnu.tar.gz -C linux
+          python3 packaging/mcpb.py pack win/seadive.exe windows out/SeaDive-windows.mcpb
+          python3 packaging/mcpb.py pack arm/seadive macos out/SeaDive-mac-apple.mcpb
+          python3 packaging/mcpb.py pack intel/seadive macos out/SeaDive-mac-intel.mcpb
+          python3 packaging/mcpb.py pack linux/seadive linux out/SeaDive-linux.mcpb
+          for f in out/*.mcpb; do rm -rf t && mkdir t && unzip -q "$f" -d t && npx -y @anthropic-ai/mcpb@2 validate t/manifest.json; done
+          # The packed program must start and answer.
+          rm -rf t && mkdir t && unzip -q out/SeaDive-linux.mcpb -d t
+          sudo apt-get update && sudo apt-get install -y libxtst6 libxi6 libasound2t64
+          echo '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' | timeout 20 t/server/seadive --fake mcp | grep -q screen_act
+      - uses: actions/upload-artifact@v7
+        with:
+          name: claude-app-files
+          path: out/*.mcpb
+          if-no-files-found: error
+
   # The installer on a real Windows: install, start, remove.
   try-setup:
     needs: setup
@@ -114,7 +146,7 @@ jobs:
 
   # Only when every system built: people never see half a release.
   publish:
-    needs: [build, try-setup, phone]
+    needs: [build, try-setup, phone, claude]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
@@ -162,3 +194,37 @@ jobs:
         run: |
           sh install.sh
           ~/.local/bin/seadive demo
+
+  # Tells the public list of MCP servers about this version. A problem there never stops a release.
+  registry:
+    needs: publish
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    permissions:
+      id-token: write
+      contents: read
+    env:
+      MCP_PUBLISHER_VERSION: v1.8.28
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: claude-app-files
+          path: out
+      - uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+      - name: Get the publisher and check its signature
+        run: |
+          set -euo pipefail
+          a=mcp-publisher_linux_amd64.tar.gz
+          u="https://github.com/modelcontextprotocol/registry/releases/download/${MCP_PUBLISHER_VERSION}"
+          curl -fsSL -o "$a" "$u/$a"
+          curl -fsSL -o "$a.sigstore.json" "$u/$a.sigstore.json"
+          cosign verify-blob --bundle "$a.sigstore.json" \
+            --certificate-identity "https://github.com/modelcontextprotocol/registry/.github/workflows/release.yml@refs/tags/${MCP_PUBLISHER_VERSION}" \
+            --certificate-oidc-issuer "https://token.actions.githubusercontent.com" "$a"
+          tar xzf "$a" mcp-publisher
+      - run: |
+          python3 packaging/mcpb.py list "https://github.com/${{ github.repository }}/releases/download/$GITHUB_REF_NAME" out/*.mcpb > server.json
+          cat server.json
+          ./mcp-publisher login github-oidc
+          ./mcp-publisher publish

@@ -1,0 +1,14 @@
+{
+  "name": "seadive",
+  "description": "SeaDive, a free computer-use agent, as a plugin for Claude Code.",
+  "owner": { "name": "Qasim Raza Malik", "url": "https://github.com/qasimrazamalik-coder" },
+  "plugins": [
+    {
+      "name": "seadive",
+      "source": "./",
+      "description": "Eyes and hands on this computer: see the screen, click, type, use the browser and files, with a safety gate that asks you first.",
+      "category": "productivity",
+      "keywords": ["computer-use", "desktop-automation", "mcp"]
+    }
+  ]
+}
