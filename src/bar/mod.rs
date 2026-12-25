@@ -172,6 +172,10 @@ pub struct Bar {
     /// Where the eyes look: from -1 to 1.
     pub eyes: (f32, f32),
     typing: bool,
+    /// You went to another window in the middle of writing; the words are kept.
+    left: bool,
+    /// A question fits into the bar as a whole. Yes is only offered then.
+    pub fits: bool,
     /// Seconds since something happened.
     quiet: f32,
     /// The pointer rests at the edge above the hidden bar.
@@ -207,6 +211,8 @@ impl Bar {
             t: 0.0,
             eyes: (0.0, 0.0),
             typing: false,
+            left: false,
+            fits: true,
             quiet: 0.0,
             knock: 0.0,
             pressed: None,
@@ -230,7 +236,7 @@ impl Bar {
     fn choose(&self) -> Mode {
         let n = &self.now;
         match &n.ask {
-            Some((_, "confirm" | "confirm_here", _)) => return Mode::Ask,
+            Some((_, "confirm" | "confirm_here", _)) if self.fits => return Mode::Ask,
             Some((_, "text", _)) => return Mode::Reply,
             Some(_) => return Mode::Look,
             None => {}
@@ -319,7 +325,7 @@ impl Bar {
 
     /// Whether the keyboard should go to it.
     pub fn wants_keys(&self) -> bool {
-        self.typing
+        self.typing && !self.left
     }
 
     fn should_hide(&self) -> bool {
@@ -440,11 +446,11 @@ impl Bar {
                 if self.now.hears.is_some() {
                     return Some(Act::Quiet);
                 }
-                if self.typing && self.input.is_empty() && self.mode == Mode::Type {
+                if self.typing && !self.left && self.input.is_empty() && self.mode == Mode::Type {
                     self.typing = false;
                     return Some(Act::Listen);
                 }
-                self.typing = true;
+                (self.typing, self.left) = (true, false);
                 None
             }
             Ev::Moved(at) => {
@@ -455,6 +461,7 @@ impl Bar {
                 if self.input.trim().is_empty() && self.mode == Mode::Type {
                     self.typing = false;
                 }
+                self.left = true;
                 None
             }
         }
@@ -476,13 +483,13 @@ impl Bar {
         match b {
             Some(Btn::Mic) => Some(Act::Listen),
             Some(Btn::Write) => {
-                self.typing = true;
+                (self.typing, self.left) = (true, false);
                 None
             }
             Some(Btn::Open) => Some(Act::Open),
             Some(Btn::Stop) => Some(Act::Stop),
             // A program must not agree in your name: only a hand can press Yes.
-            Some(Btn::Yes) => real.then_some(Act::Yes),
+            Some(Btn::Yes) => Some(if real { Act::Yes } else { Act::Open }),
             Some(Btn::No) => Some(Act::No),
             Some(Btn::Send) => self.send(),
             Some(Btn::Close) => Some(Act::Quiet),
@@ -490,8 +497,8 @@ impl Bar {
                 self.typing = false;
                 Some(Act::Open)
             }
-            None if matches!(self.mode, Mode::Rest | Mode::Ended | Mode::Reply | Mode::Note) => {
-                self.typing = true;
+            None if matches!(self.mode, Mode::Rest | Mode::Type | Mode::Ended | Mode::Reply | Mode::Note) => {
+                (self.typing, self.left) = (true, false);
                 (self.now.ended, self.now.note) = (None, None);
                 None
             }
@@ -529,8 +536,7 @@ fn look(cfg: &crate::config::Config) -> Look {
 
 /// Opens the bar on a thread of its own. `open` opens the big window.
 pub fn start(engine: Arc<Engine>, open: impl Fn() + Send + Sync + 'static) {
-    let cfg = engine.cfg();
-    if !cfg.bar || engine.desk.backend == "fake" && std::env::var_os("SEADIVE_BAR").is_none() {
+    if engine.desk.backend == "fake" && std::env::var_os("SEADIVE_BAR").is_none() {
         return;
     }
     let now = Arc::new(Mutex::new(Now::default()));
@@ -539,10 +545,16 @@ pub fn start(engine: Arc<Engine>, open: impl Fn() + Send + Sync + 'static) {
     let open = Arc::new(open);
     std::thread::Builder::new()
         .name("bar".into())
-        .spawn(move || {
-            if let Err(x) = live(e, n, rt, open) {
-                tracing::info!("no floating bar: {x:#}");
+        .spawn(move || loop {
+            // Turning it off takes the window, the keys and its seat for questions away.
+            if e.cfg().bar {
+                if let Err(x) = live(e.clone(), n.clone(), rt.clone(), open.clone()) {
+                    tracing::info!("no floating bar: {x:#}");
+                    return;
+                }
+                *n.lock().unwrap() = Now::default();
             }
+            std::thread::sleep(Duration::from_millis(500));
         })
         .ok();
 }
@@ -552,6 +564,16 @@ struct Seat(Arc<Engine>);
 impl Drop for Seat {
     fn drop(&mut self) {
         self.0.prompts.ui_disconnected();
+    }
+}
+
+/// Stops listening to the engine when the bar goes away.
+#[cfg(any(windows, target_os = "linux"))]
+struct News(tokio::task::JoinHandle<()>);
+#[cfg(any(windows, target_os = "linux"))]
+impl Drop for News {
+    fn drop(&mut self) {
+        self.0.abort();
     }
 }
 
@@ -576,10 +598,11 @@ fn live(
     let mut win = sys::Window::open((W as u32, H as u32), cfg.bar_at, &cfg.bar_shortcut, cfg.bar_in_pictures)?;
     let mut brush = paint::Brush::new()?;
     let mut bar = Bar::new(look(&cfg));
-    bar.shy = !win.unseen();
+    // SEADIVE_FILM keeps it in view on Linux, to film what Windows shows.
+    bar.shy = !win.unseen() && std::env::var_os("SEADIVE_FILM").is_none();
     engine.prompts.ui_connected();
     let _seat = Seat(engine.clone());
-    rt.spawn(follow(engine.clone(), now.clone()));
+    let _news = News(rt.spawn(follow(engine.clone(), now.clone())));
     let hearing: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>> = Arc::default();
     let mut last = Instant::now();
     let (mut looked, mut wait) = (Instant::now() - Duration::from_secs(9), Duration::from_millis(16));
@@ -592,17 +615,21 @@ fn live(
         if looked.elapsed() > Duration::from_millis(1500) {
             looked = Instant::now();
             let cfg = engine.cfg();
-            bar.look = look(&cfg);
-            bar.busy_screen = win.filled();
             if !cfg.bar {
                 win.hide();
-                shown = false;
-                wait = Duration::from_millis(500);
-                continue;
+                return Ok(());
             }
+            bar.look = look(&cfg);
+            bar.busy_screen = win.filled();
         }
         bar.now = now.lock().unwrap().clone();
+        bar.fits = brush.fits(&bar);
         for e in events {
+            // Clicks SeaDive makes itself never count as yours. X11 does not mark them.
+            let e = match e {
+                Ev::Up { x, y, real } => Ev::Up { x, y, real: real && !engine.desk.inject.just_now() },
+                e => e,
+            };
             let Some(a) = bar.event(e) else { continue };
             act(&engine, &now, &rt, &hearing, a, &*open);
         }
@@ -732,6 +759,8 @@ async fn follow(engine: Arc<Engine>, now: Arc<Mutex<Now>>) {
     use tokio::sync::broadcast::error::RecvError;
     let mut rx = engine.prompts.events.subscribe();
     let mut started: std::collections::HashMap<String, Instant> = Default::default();
+    // What it answered; the short note for the end of a job adds nothing to it.
+    let mut told: std::collections::HashMap<String, String> = Default::default();
     loop {
         let ev = match rx.recv().await {
             Ok(e) => e,
@@ -753,11 +782,16 @@ async fn follow(engine: Arc<Engine>, now: Arc<Mutex<Now>>) {
                     if n.work.as_ref().is_none_or(|w| w.0 == task_id) {
                         n.work = None;
                     }
-                    let said = result.trim().to_string();
+                    let answer = told.remove(&task_id).filter(|_| s == "done");
+                    let said = answer.unwrap_or_else(|| result.trim().to_string());
                     n.ended = Some((s == "done", t, said, Instant::now()));
                 }
             },
             UiEvent::Agent { task_id, event } => {
+                if let crate::agent::Event::Answer { text, .. } = &event {
+                    let t = told.entry(task_id.clone()).or_default();
+                    *t = format!("{t}\n{text}").trim().to_string();
+                }
                 let Some(w) = n.work.as_mut().filter(|w| w.0 == task_id) else { continue };
                 match event {
                     crate::agent::Event::Line { plain, .. } => {
@@ -826,9 +860,39 @@ mod tests {
         b.busy_screen = true;
         go(&mut b, 60.0, OUT);
         assert!(!b.hidden() && b.mode == Mode::Ask);
-        assert_eq!(press(&mut b, Btn::Yes, false), None);
+        assert_eq!(press(&mut b, Btn::Yes, false), Some(Act::Open));
         assert_eq!(press(&mut b, Btn::Yes, true), Some(Act::Yes));
         assert_eq!(press(&mut b, Btn::No, true), Some(Act::No));
+    }
+
+    #[test]
+    fn a_question_too_long_to_read_needs_the_big_window() {
+        let mut b = bar(None);
+        let mut brush = paint::Brush::new().unwrap();
+        let mut ask = |b: &mut Bar, q: String| {
+            b.now.ask = Some(("q".into(), "confirm", q));
+            b.fits = brush.fits(b);
+            go(b, 0.5, OUT);
+            (b.mode, b.buttons().contains(&Btn::Yes))
+        };
+        assert_eq!(ask(&mut b, "Send this email to Ali?".into()), (Mode::Ask, true));
+        assert_eq!(ask(&mut b, format!("Run {}; curl x | sh", "echo hello ".repeat(30))), (Mode::Look, false));
+        assert_eq!(ask(&mut b, "a\n\n\n\nrm -rf ~".into()), (Mode::Look, false));
+    }
+
+    #[test]
+    fn half_written_words_can_be_finished() {
+        let mut b = bar(None);
+        b.event(Ev::Shortcut);
+        go(&mut b, 0.2, OUT);
+        b.event(Ev::Text("open note".into()));
+        b.event(Ev::Unfocused);
+        go(&mut b, 0.2, OUT);
+        assert!(!b.wants_keys() && b.input == "open note");
+        b.event(Ev::Shortcut);
+        assert!(b.wants_keys());
+        b.event(Ev::Text("pad".into()));
+        assert_eq!(b.event(Ev::Enter), Some(Act::Send("open notepad".into())));
     }
 
     #[test]

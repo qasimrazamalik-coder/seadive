@@ -12,7 +12,7 @@
 
 **SeaDive is a free, open-source AI agent that uses your computer for you.** You type or say a task, and it looks at the screen, clicks, types, drives your browser, works with files and runs commands until the task is done. It is written in Rust, runs on Windows, macOS and Linux, controls Android phones, and works with the AI you already have: a free online model, one on your own GPU, a ChatGPT or Claude plan, or any API key.
 
-<p align="center"><img src="assets/demo.gif" alt="SeaDive carrying out a task: it asks for a detail, types it and finishes" width="92%"><br><sub>The real app with a scripted model and a simulated screen.</sub></p>
+<p align="center"><img src="assets/demo.gif" alt="SeaDive adds up a trip budget in a real spreadsheet: the task is typed into the floating bar, SeaDive writes the total and saves the file" width="92%"><br><sub>SeaDive working in a real spreadsheet on Linux. The clicks, typing and saving are real; the AI's answers were scripted. <a href="https://qasimrazamalik-coder.github.io/seadive/#demo">Longer video</a></sub></p>
 
 > **Beta.** Best tested on Linux. The Windows version passes its automated tests on real Windows, but has not been used for daily work yet. The macOS version passes its automated tests on a real Mac, but nobody has used it for daily work yet. The Android helper app has not run on a real phone yet. No success rate has been measured with a real model yet. See [Limits](docs/limits.md).
 
@@ -30,7 +30,9 @@ irm https://raw.githubusercontent.com/qasimrazamalik-coder/seadive/main/install.
 curl -fsSL https://raw.githubusercontent.com/qasimrazamalik-coder/seadive/main/install.sh | sh
 ```
 
-After the line, open a new terminal and run `seadive app`. The [install guide](docs/install.md) has every step, including picking a model, updating and uninstalling.
+**Claude Code**, after installing SeaDive: `/plugin install seadive --marketplace qasimrazamalik-coder/seadive`
+
+After the install line, open a new terminal and run `seadive app`. The [install guide](docs/install.md) has every step, including picking a model, updating and uninstalling.
 
 ## First five minutes
 
@@ -53,6 +55,15 @@ On the first start, SeaDive tries the AIs that are ready on your computer and pi
 
 To stop at any time, press **Esc** twice, press **Stop**, or run `seadive stop`.
 
+## See it
+
+| | |
+|---|---|
+| ![The SeaDive window with moving water and the question What should I dive into](assets/screenshot-app.png) | ![The floating bar at the top of a desktop while SeaDive fills in a spreadsheet](assets/screenshot-bar.png) |
+| **The window.** Say or write a task. | **The floating bar.** Sits under your camera and hides by itself. [More](docs/bar.md) |
+| ![Watch it again: a finished job as a short film with the clicks marked](assets/screenshot-film.png) | ![Buttons that connect SeaDive to Claude Code, Codex, Cursor and other AI programs](assets/screenshot-connect.png) |
+| **Watch it again.** Every job is a film you can save. | **Connect.** One click for Claude Code, Codex, Cursor and more. [More](docs/mcp.md) |
+
 ## What it can do
 
 | | |
@@ -62,18 +73,20 @@ To stop at any time, press **Esc** twice, press **Stop**, or run `seadive stop`.
 | **Work with files and code** | Runs commands, edits files, builds projects, uses git. Its delete command uses the Recycle Bin; shell commands do not. |
 | **Sign in for you** | An encrypted vault types passwords, PINs and 2FA codes. The model never sees them. |
 | **Hold a conversation** | Press one button and just talk. With a free Gemini key it answers in real time, and you can cut in. |
-| **Learn by watching** | Show it a job once and it repeats it. When a button moves or gets a new name, it learns that too. Ten ready-made skills are included, and yours can be shared as a file. |
+| **Learn by watching** | Show it a job once and it repeats it. When a button moves or gets a new name, it learns that too. Ready-made skills for everyday jobs, email, Excel, WhatsApp and job applications are included, and yours can be shared as a file. |
 | **Show its plan first** | See the steps before it starts, and change them. |
 | **Start by itself** | At a time, when a new file comes, or when a new email comes. |
 | **Gmail, Calendar and Drive** | Reads, drafts and adds events [directly](docs/google.md). It cannot send or delete. |
-| **Undo** | One click puts back the files a task changed. |
+| **Undo** | A timeline of every file it changed. Put back one or all. |
+| **Get faster** | A job it has done before is repeated without the AI at every step; the AI only checks the result. |
+| **Stay out of the way** | The [floating bar](docs/bar.md) hides by itself, never takes your keyboard and steps back during films and games. |
 | **Listen and talk** | English, Urdu, Roman Urdu and many more. Choose the voice, its mood and its accent; an offline Urdu voice is included. |
 | **Do several things at once** | Background tasks run side by side in hidden browsers while you or another task use the screen. A big job can be split between workers. |
 | **Keep going** | Fallback models, a task queue, and questions you can answer by voice or from your phone. |
 | **Remember and report** | Memory, learned steps, and a daily report of what it did. |
 | **Speak your language** | The app itself is in English and Urdu, right to left. |
 | **Use your phone** | An Android phone over your Wi-Fi, [without a cable](docs/phone.md). |
-| **Help your AI tools** | An MCP server for Claude Code, Codex, Claude Desktop, Cursor, Windsurf, Gemini CLI and VS Code. |
+| **Help your AI tools** | An MCP server for Claude Code, Codex, the Claude app, Cursor, Windsurf, Gemini CLI, VS Code and LM Studio. |
 
 [All features](docs/features.md) · [Commands](docs/commands.md)
 
@@ -96,9 +109,14 @@ An agent that controls a computer can make mistakes. Start with `--mode dry-run`
 
 ## Use it from Claude Code, Codex or Cursor
 
-```sh
-seadive connect claude-code --apply    # or: codex, cursor, claude-desktop, windsurf, gemini, vscode
-```
+Install SeaDive, then choose **one** way:
+
+- In SeaDive, press the plug button and **Connect** next to your program.
+- In Claude Code, type `/plugin install seadive --marketplace qasimrazamalik-coder/seadive`.
+- For the Claude app, open the `.mcpb` file for your system from [Releases](https://github.com/qasimrazamalik-coder/seadive/releases). It brings its own copy of SeaDive.
+- In a terminal: `seadive connect claude-code --apply`, or `codex`, `cursor`, `claude-desktop`, `windsurf`, `gemini`, `vscode`, `lmstudio`.
+
+Then say: *"Use SeaDive to open Notepad and write hello."*
 
 [MCP tools, skill and HTTP API](docs/mcp.md)
 
@@ -107,11 +125,12 @@ seadive connect claude-code --apply    # or: codex, cursor, claude-desktop, wind
 | Start | Use | Understand |
 |---|---|---|
 | [Install](docs/install.md) | [Features](docs/features.md) | [How it works](docs/components.md) |
-| [FAQ](docs/faq.md) | [Models](docs/models.md) | [Safety](docs/safety.md) |
-| [Troubleshooting](docs/troubleshooting.md) | [Voice](docs/voice.md) | [Privacy](docs/privacy.md) |
-| [Google](docs/google.md) | [Phone](docs/phone.md) | [Commands](docs/commands.md) |
-| [Feedback](docs/feedback.md) | [Vault](docs/vault.md) | [Comparison](docs/comparison.md) |
-| [Changelog](CHANGELOG.md) | [MCP and API](docs/mcp.md) | [Limits and roadmap](docs/limits.md) |
+| [FAQ](docs/faq.md) | [Floating bar](docs/bar.md) | [Safety](docs/safety.md) |
+| [Troubleshooting](docs/troubleshooting.md) | [Models](docs/models.md) | [Privacy](docs/privacy.md) |
+| [Feedback](docs/feedback.md) | [Voice](docs/voice.md) | [Comparison](docs/comparison.md) |
+| [Changelog](CHANGELOG.md) | [Google](docs/google.md) and [Phone](docs/phone.md) | [Limits and roadmap](docs/limits.md) |
+| | [Vault](docs/vault.md) | [Commands](docs/commands.md) |
+| | [MCP and API](docs/mcp.md) | |
 
 ## Questions
 

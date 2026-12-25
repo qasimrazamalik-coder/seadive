@@ -125,16 +125,24 @@ impl Window {
             shortcut: None,
             before: 0,
         };
-        if let Some((m, sym)) = chord(keys) {
+        // Another program may have taken the keys already.
+        let more = ["Ctrl+Shift+Space", "Ctrl+Alt+D", "Ctrl+Alt+F9"];
+        for keys in std::iter::once(keys).chain(more).filter(|_| !keys.is_empty()) {
+            let Some((m, sym)) = chord(keys) else { continue };
             let per = me.keys.keysyms_per_keycode as usize;
             if let Some(i) = me.keys.keysyms.chunks(per).position(|k| k.contains(&sym)) {
                 let code = me.first_key + i as u8;
                 // Also with Num Lock and Caps Lock on.
+                let mut mine = true;
                 for extra in [0u16, 2, 16, 18] {
-                    me.c.grab_key(true, root, (m | extra).into(), code, GrabMode::ASYNC, GrabMode::ASYNC)?;
+                    let g = me.c.grab_key(true, root, (m | extra).into(), code, GrabMode::ASYNC, GrabMode::ASYNC)?;
+                    mine &= g.check().is_ok() || extra != 0;
                 }
-                me.shortcut = Some((m, code));
-                super::keys_are(Some(keys));
+                if mine {
+                    me.shortcut = Some((m, code));
+                    super::keys_are(Some(keys));
+                    break;
+                }
             }
         }
         me.c.flush()?;
@@ -263,8 +271,12 @@ impl Window {
     }
 
     pub fn keyboard(&mut self, on: bool) {
+        let now = self.c.get_input_focus().ok().and_then(|c| c.reply().ok()).map_or(0, |r| r.focus);
         if on {
-            self.before = self.c.get_input_focus().ok().and_then(|c| c.reply().ok()).map_or(0, |r| r.focus);
+            self.before = now;
+        } else if now != self.id {
+            // You went to another window yourself.
+            return;
         }
         let to = if on { self.id } else { self.before.max(1) };
         let _ = self.c.set_input_focus(InputFocus::PARENT, to, CURRENT_TIME);

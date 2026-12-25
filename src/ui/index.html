@@ -18,7 +18,8 @@
   --radius: 18px; --font: "Inter", "Segoe UI", system-ui, -apple-system, Roboto, sans-serif;
   --mono: "JetBrains Mono", "Cascadia Code", ui-monospace, Consolas, monospace;
 }
-* { box-sizing: border-box; }
+* { box-sizing: border-box; scrollbar-width: thin; scrollbar-color: rgba(127,251,233,.32) transparent; }
+html { color-scheme: dark; }
 html, body { height: 100%; margin: 0; }
 [hidden] { display: none !important; }
 #ocean { position: fixed; inset: 0; width: 100%; height: 100%; z-index: -1; pointer-events: none; }
@@ -50,7 +51,7 @@ button.chip:hover { border-color: rgba(95, 242, 223, .45); color: var(--foam); }
 .stop {
   height: 42px; padding: 0 20px; border-radius: 21px; font-weight: 700; background: #b3263a; color: #fff; box-shadow: 0 6px 22px rgba(233, 60, 84, .4); transition: opacity .25s, transform .25s;
 }
-.stop:disabled { opacity: 0; transform: scale(.8); pointer-events: none; }
+.stop:disabled { display: none; }
 
 /* layout */
 main { flex: 1; display: flex; padding: 10px 22px 20px; min-height: 0; justify-content: center; }
@@ -956,6 +957,17 @@ input[type=checkbox] { width: 18px; height: 18px; accent-color: var(--teal); ver
       tools.appendChild(b); scroll();
     } catch {}
   }
+  // A job that was done from the bar, or before this page was opened: show the newest one.
+  async function lastJob() {
+    const t = (conf.tasks || []).filter(t => !t.parent && !/running|queued/.test(t.state) && Date.now() - t.started_ms < 9e5)[0]; if (!t || tasks.size) return;
+    const film = t.film ? await api('/v1/film/' + encodeURIComponent(t.id)).catch(() => null) : null; if (tasks.size) return;
+    const g = group(t.id, t.task, t.alongside); g.state = t.state; g.pill.className = 'pill ' + t.state; g.pill.textContent = t.state.replace(/_/g, ' ');
+    for (const d of (film?.frames || []).flatMap(f => f.did).filter(d => !/^(say|wait|done)$/.test(d.icon))) { const li = el('li', d.ok ? 'ok' : 'bad'), ic = el('span', 'ic'); ic.innerHTML = ICON[d.icon] || ICON.dot; li.append(ic, el('bdi', 'say', urdu && d.ur ? d.ur : d.en)); if (d.ok) li.appendChild(el('span', 'tick', '✓')); g.list.appendChild(li); }
+    const lines = (t.result || '').split('\n'), note = lines.pop();
+    if (t.state === 'done' && lines.length) g.run.appendChild(el('div', 'answer', lines.join('\n'))).dir = 'auto';
+    if (note) { const f = el('div', 'final', t.state !== 'done' ? plain(t.result) : lines.length ? '✓ ' + note : note); f.dir = 'auto'; f.style.whiteSpace = 'pre-wrap'; g.run.appendChild(f); }
+    offerUndo(t.id, g).then(scroll); scroll();
+  }
   // SeaDive's own words in a place where the AI's words stand too.
   const sys = (t) => { const x = el('span', null, t); x.dataset.ui = '1'; $('live-it').replaceChildren(x); };
   const nowText = (t) => { const own = /^› /.test(t); $('now').replaceChildren(own ? el('bdi', null, t) : t); };
@@ -1758,7 +1770,7 @@ input[type=checkbox] { width: 18px; height: 18px; accent-color: var(--teal); ver
 
   $('f-ui').onchange = async () => { const v = $('f-ui').value; store.set('seadive.ui', v); await post('/v1/settings', { ui_language: v }).catch(() => {}); location.reload(); };
   (async () => {
-  await entered; connect(); loadSettings(); refreshShot(false);
+  await entered; connect(); loadSettings().then(lastJob); refreshShot(false);
   // First start: nothing to think with yet, so ask.
   if (token) loadAi().then(a => { if (!a.ready && !store.get('seadive.asked', '')) { store.set('seadive.asked', '1'); openAi(); $('ai-find').click(); } }).catch(() => {});
   })();

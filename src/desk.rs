@@ -101,6 +101,10 @@ impl InjectState {
     pub fn mark(&self) {
         self.last_inject_ms.store(crate::now_ms(), Ordering::SeqCst);
     }
+    /// SeaDive itself clicked or typed a moment ago.
+    pub fn just_now(&self) -> bool {
+        crate::now_ms().saturating_sub(self.last_inject_ms.load(Ordering::SeqCst)) < 600
+    }
     pub fn expect(&self, x: i32, y: i32) {
         self.expect_x.store(x, Ordering::SeqCst);
         self.expect_y.store(y, Ordering::SeqCst);

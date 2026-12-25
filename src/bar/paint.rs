@@ -163,6 +163,15 @@ impl Brush {
         }
     }
 
+    /// Whether a yes-or-no question can be read as a whole.
+    pub fn fits(&mut self, bar: &Bar) -> bool {
+        let Some((_, "confirm" | "confirm_here", q)) = &bar.now.ask else { return true };
+        let q = q.trim().to_string();
+        let (b, ..) = self.text(&q, 13.0, false, 316.0, 3);
+        let n = b.layout_runs().count();
+        n <= 3
+    }
+
     /// How big the pill wants to be.
     pub fn size(&mut self, bar: &Bar) -> (f32, f32) {
         let (a, b, lines) = Self::words(bar);

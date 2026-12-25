@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.11.0 (beta)
+
+New:
+
+- **A floating bar under the camera.** Write or say a task there, watch each step, press Stop. It hides by itself (always stay, right away, or after 10 to 60 seconds), comes back from the top edge or with a shortcut, and can be dragged anywhere. Windows and Linux X11.
+- **A new window:** moving water, a small sea creature that shows what SeaDive is doing, plain words for every step ("Writing the file notes.txt") and the live screen only while it works.
+- **Watch it again:** every job becomes a short film you can save as a video.
+- **Undo timeline:** see every file SeaDive changed and put back one change or a whole job.
+- **Skill packs** for Excel, WhatsApp and job applications.
+- **Connect with one click** to Claude Code, the Claude app, Codex, Cursor, Gemini CLI, Windsurf, VS Code and LM Studio. SeaDive is also a Claude Code plugin and a file to double-click in the Claude app (`SeaDive-….mcpb`).
+- **"Hey SeaDive" with the window closed**, if you turn it on.
+
+Faster and more exact:
+
+- **A job it has done before is repeated without the AI.** The AI only checks the result. If the screen looks different, the AI takes over.
+- **A click that changed nothing gets one second try**, on controls where that is safe.
+- **It remembers how your apps behave,** for example which ones start slowly.
+- **Screen pictures on Windows come from the graphics card:** 8 ms instead of 42 ms on one laptop at 1920x1200.
+
+
 ## 0.10.0 (beta)
 
 New:
@@ -36,6 +56,8 @@ Better:
 - `seadive report` shows where the time of a step goes.
 - More Urdu: short commands in Urdu script work at once, "ہاں" and "نہیں" answer questions, and about 60 more computer words are pronounced right.
 - Uses about 15 MB of memory while it waits (measured on Linux).
+
+This version was not released on its own; 0.11.0 contains it.
 
 ## 0.9.0 (beta) - 2026-12-25
 

@@ -7,6 +7,24 @@ description: "Give Claude Code, Codex, Claude Desktop, Cursor, Windsurf, Gemini 
 
 SeaDive is an MCP server for computer use. One command connects it to your AI tool, and that tool can then see your screen and act through SeaDive's safety gate.
 
+## The easy ways
+
+**In SeaDive:** press the plug button at the top and choose **Connect** next to your program. Close that program fully and open it again.
+
+**Claude Code plugin:** with SeaDive installed, type this in Claude Code. It adds the tools and the skill together.
+
+```text
+/plugin install seadive --marketplace qasimrazamalik-coder/seadive
+```
+
+With a Claude Code older than 2.1.275, type `/plugin marketplace add qasimrazamalik-coder/seadive` first and then `/plugin install seadive@seadive`.
+
+**Claude app:** download one file from the [latest release](https://github.com/qasimrazamalik-coder/seadive/releases) and open it with the Claude app: `SeaDive-windows.mcpb`, `SeaDive-mac-apple.mcpb` or `SeaDive-mac-intel.mcpb`. It contains the program, so nothing else is needed.
+
+Use only one way per program, or the same tools appear twice. Then say, for example: *"Use SeaDive to open Notepad and write hello."* SeaDive still asks you before anything risky, and the other AI cannot answer for you.
+
+## From a terminal
+
 ```sh
 seadive connect claude-code --apply     # claude mcp add --scope user seadive -- seadive mcp
 seadive connect codex --apply           # adds [mcp_servers.seadive] to ~/.codex/config.toml
@@ -16,7 +34,9 @@ seadive skill --install all             # SKILL.md into ~/.claude/skills and ~/.
 seadive skill                           # prints the skill, to paste into ChatGPT, Grok or any AI's instructions
 ```
 
-Or open it once, without changing its settings: `seadive with claude-code "rename the photos on my desktop by date"`. Claude Code runs signed in with your own plan.
+`--remove` in place of `--apply` takes it out again. Or open it once, without changing its settings: `seadive with claude-code "rename the photos on my desktop by date"`. Claude Code runs signed in with your own plan.
+
+## The tools
 
 Your AI becomes the brain and SeaDive the eyes and hands:
 

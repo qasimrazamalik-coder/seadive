@@ -82,6 +82,12 @@ fn re(p: &'static str) -> &'static Regex {
     r
 }
 
+/// Whether a field with this name holds a password, a code or a card number.
+pub fn is_secret_field(name: &str) -> bool {
+    let t = Cmd::Type { text: String::new(), enter: false };
+    matches!(assess(&t, Some(name)), Risk::Critical(_))
+}
+
 /// Rates one command. `label` is the name of what it targets: the control's
 /// accessible name, the model's own label, the located browser element, or
 /// `"exists"` for a file that would be overwritten.

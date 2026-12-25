@@ -47,8 +47,9 @@ pub struct Window {
 
 fn real() -> bool {
     let mut s = INPUT_MESSAGE_SOURCE { deviceType: 0, originId: 0 };
-    // Clicks that a program made are marked by Windows itself.
-    unsafe { GetCurrentInputMessageSource(&mut s) == 0 || s.originId != IMO_INJECTED }
+    // Windows itself says where a click came from. Anything else than a real mouse, pen
+    // or finger, also when it cannot tell, does not count as yours.
+    unsafe { GetCurrentInputMessageSource(&mut s) != 0 && s.originId == IMO_HARDWARE }
 }
 
 fn screen() -> RECT {
@@ -159,6 +160,18 @@ fn chord(s: &str) -> Option<(u32, u32)> {
         }
     }
     key.filter(|_| m != 0).map(|k| (m | MOD_NOREPEAT, k))
+}
+
+impl Drop for Window {
+    fn drop(&mut self) {
+        unsafe {
+            UnregisterHotKey(self.h, KEY);
+            DestroyWindow(self.h);
+            DeleteDC(self.dc);
+        }
+        super::keys_are(None);
+        HANDS.take();
+    }
 }
 
 impl Window {

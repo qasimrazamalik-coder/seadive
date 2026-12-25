@@ -9,7 +9,7 @@ description: "What SeaDive stores on your computer, what goes to a model provide
 
 ## What stays on your computer
 
-Copies of files that tasks changed (for **Undo**, the last 20 tasks), jobs you showed it, settings, API keys you pasted in the app (encrypted for your Windows account, or readable only by you on macOS and Linux), the encrypted vault, memory, schedules, the audit log, recordings and SeaDive's browser profile. `seadive config` shows where. Delete the data folder to remove all of it.
+Copies of files that tasks changed (for **Undo**, the last 20 tasks), the steps of finished jobs and how your apps behave, jobs you showed it, settings, API keys you pasted in the app (encrypted for your Windows account, or readable only by you on macOS and Linux), the encrypted vault, memory, schedules, the audit log, recordings and SeaDive's browser profile. `seadive config` shows where. Delete the data folder to remove all of it.
 
 ## What can leave your computer
 
@@ -31,6 +31,10 @@ Copies of files that tasks changed (for **Undo**, the last 20 tasks), jobs you s
 | A task uses websites | Whatever the task does there | Those websites |
 
 **Answers from your phone** are off until you turn them on. Then anyone who knows the secret name could also say yes to "Are you sure?", so keep it to yourself. Payments, wipes, passwords and codes can only be answered at your computer.
+
+**Watch it again** keeps pictures of your screen from the last three jobs in memory only. They are gone when SeaDive closes, unless you save a video. Look at a video before you share it.
+
+**"Hey SeaDive" with the window closed** is off until you turn it on. Then the microphone stays open while SeaDive runs, and what it hears after a sound is sent to Google or Groq to be written down.
 
 **Show it a job** records which buttons you press and what you type, on your computer only. Password fields are not recorded. Check the list of steps before you save it.
 

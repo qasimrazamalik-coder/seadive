@@ -155,6 +155,18 @@ overlay = true
 # How long the ring shows before the click, in ms. Lower is faster.
 overlay_ms = 90
 
+# ---- the floating bar ----------------------------------------------------------
+# The small bar at the top of the screen (Windows and Linux X11).
+bar = true
+# Seconds until it hides: 0 = always stay, 1 = right away.
+bar_hide_s = 30
+# Windows: show it in your screenshots and shared screens. It then steps aside while SeaDive works.
+bar_in_pictures = false
+# Listen for "Hey SeaDive" also when the window is closed. Keeps the microphone open.
+wake_word = false
+# Repeat exactly the same job without the AI; the AI only checks the result.
+repeat_known = true
+
 # ---- phone alerts and updates -------------------------------------------------
 # A secret topic of the free ntfy app, or a full address on your own ntfy server.
 # Easier: Settings > Alerts on your phone makes one.

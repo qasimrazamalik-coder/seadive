@@ -36,11 +36,26 @@ fn file(path: &str) -> String {
     short(path.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().unwrap_or(path))
 }
 
-/// `name` is what the control under the click is called, when it is known.
+/// A step with the controls of the screen, and the field that is being typed into.
+pub fn words(c: &Cmd, elements: &[crate::desk::Element], field: Option<&str>) -> Plain {
+    let field = field.filter(|_| matches!(c, Cmd::Type { .. }));
+    step(c, name_of(c, elements).or(field))
+}
+
+/// `name` is what the control under the click, or the field, is called, when it is known.
 pub fn step(c: &Cmd, name: Option<&str>) -> Plain {
     let named = |l: &Option<String>| {
         l.as_deref().filter(|s| !s.trim().is_empty()).or(name.filter(|s| !s.trim().is_empty())).map(short)
     };
+    // What goes into a password field is never shown.
+    let field = match c {
+        Cmd::Type { .. } => name,
+        Cmd::BrowserType { target, .. } => Some(target.as_str()),
+        _ => None,
+    };
+    if field.is_some_and(crate::safety::is_secret_field) {
+        return p("lock", "Writing something hidden", "چھپی ہوئی چیز لکھ رہا ہوں");
+    }
     match c {
         Cmd::Click { button: Btn::Right, label, .. } => match named(label) {
             Some(n) => p("menu", format!("Opening the menu of {n}"), format!("{n} کا مینو کھول رہا ہوں")),
@@ -112,6 +127,18 @@ pub fn step(c: &Cmd, name: Option<&str>) -> Plain {
         Cmd::BrowserUpload { path, .. } => {
             p("up", format!("Adding the file {}", file(path)), format!("فائل {} لگا رہا ہوں", file(path)))
         }
+        Cmd::Windows => p("app", "Looking at the open windows", "کھلی ونڈوز دیکھ رہا ہوں"),
+        Cmd::Window { action, title } => {
+            use crate::command::WinAction::*;
+            let t = short(title);
+            match action {
+                Focus => p("app", format!("Going to {t}"), format!("{t} پر جا رہا ہوں")),
+                Maximize => p("app", format!("Making {t} bigger"), format!("{t} بڑا کر رہا ہوں")),
+                Minimize => p("app", format!("Putting {t} away"), format!("{t} ہٹا رہا ہوں")),
+                Restore => p("app", format!("Bringing back {t}"), format!("{t} واپس لا رہا ہوں")),
+                Close => p("app", format!("Closing {t}"), format!("{t} بند کر رہا ہوں")),
+            }
+        }
         _ => p("dot", "Working", "کام جاری ہے"),
     }
 }
@@ -136,5 +163,14 @@ mod tests {
         assert!(say("type \"a very long text that goes on and on and on and on for ever\"").ends_with("…”"));
         // Nothing secret and no shell command is shown.
         assert!(!say("run \"echo hunter2\"").contains("hunter2"));
+    }
+
+    #[test]
+    fn passwords_are_not_shown() {
+        let t = Cmd::Type { text: "hunter2".into(), enter: false };
+        assert!(!words(&t, &[], Some("Password")).en.contains("hunter2"));
+        assert!(words(&t, &[], Some("Search")).en.contains("hunter2"));
+        let t = Cmd::BrowserType { target: "Your PIN".into(), text: "1234".into(), enter: false };
+        assert!(!words(&t, &[], None).en.contains("1234"));
     }
 }

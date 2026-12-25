@@ -92,9 +92,66 @@ fn entry(exe: &str) -> Value {
     json!({"command": exe, "args": ["mcp"]})
 }
 
-/// Adds or removes SeaDive in a settings file, with a copy of the old one next to it.
+/// A settings file as text; empty when there is none. A file that cannot be read is
+/// an error, never an empty file: writing would wipe what is in it.
+fn read(path: &Path) -> Result<String> {
+    match std::fs::read_to_string(path) {
+        Ok(s) => Ok(s.strip_prefix('\u{feff}').map(String::from).unwrap_or(s)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(e) => Err(e).with_context(|| format!("{} cannot be read, so it stays as it is", path.display())),
+    }
+}
+
+/// Writes a settings file in one go, with a copy of the old one next to it and the
+/// same rights: such files can hold keys of other programs.
+fn write(path: &Path, text: &str) -> Result<()> {
+    // A link stays a link: the file behind it is the one to change.
+    let path = &std::fs::canonicalize(path).unwrap_or_else(|_| path.into());
+    if let Some(d) = path.parent() {
+        std::fs::create_dir_all(d)?;
+    }
+    let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let tmp = path.with_file_name(format!("{name}.new"));
+    match std::fs::metadata(path) {
+        Ok(m) => {
+            // Copying brings the rights along.
+            std::fs::copy(path, path.with_file_name(format!("{name}.bak")))?;
+            std::fs::copy(path, &tmp)?;
+            std::fs::set_permissions(&tmp, m.permissions())?;
+        }
+        Err(_) => {
+            let _ = std::fs::remove_file(&tmp);
+        }
+    }
+    std::fs::write(&tmp, text)?;
+    Ok(std::fs::rename(tmp, path)?)
+}
+
+/// Codex keeps its settings as TOML. Everything else in the file stays as it was written.
+fn codex_change(path: &Path, exe: Option<&str>) -> Result<()> {
+    use toml_edit::{value, Array, DocumentMut, Item, Table};
+    let mut d: DocumentMut =
+        read(path)?.parse().with_context(|| format!("{} has a mistake in it, so it stays as it is", path.display()))?;
+    let list = d.entry("mcp_servers").or_insert_with(|| {
+        let mut t = Table::new();
+        t.set_implicit(true);
+        Item::Table(t)
+    });
+    let list = list.as_table_like_mut().context("the list of servers in the settings of Codex is not a list")?;
+    list.remove("seadive");
+    if let Some(exe) = exe {
+        let mut t = Table::new();
+        t["command"] = value(exe);
+        t["args"] = value(Array::from_iter(["mcp"]));
+        t["startup_timeout_sec"] = value(20);
+        list.insert("seadive", Item::Table(t));
+    }
+    write(path, &d.to_string())
+}
+
+/// Adds or removes SeaDive in a settings file.
 fn change(path: &Path, key: &str, new: Option<Value>) -> Result<()> {
-    let old = std::fs::read_to_string(path).unwrap_or_default();
+    let old = read(path)?;
     let mut root: Value = if old.trim().is_empty() {
         json!({})
     } else {
@@ -107,15 +164,7 @@ fn change(path: &Path, key: &str, new: Option<Value>) -> Result<()> {
         Some(e) => list.insert("seadive".into(), e),
         None => list.remove("seadive"),
     };
-    if let Some(d) = path.parent() {
-        std::fs::create_dir_all(d)?;
-    }
-    if !old.is_empty() {
-        std::fs::write(path.with_extension("json.bak"), &old)?;
-    }
-    let tmp = path.with_extension("json.new");
-    std::fs::write(&tmp, serde_json::to_string_pretty(&root)? + "\n")?;
-    Ok(std::fs::rename(tmp, path)?)
+    write(path, &(serde_json::to_string_pretty(&root)? + "\n"))
 }
 
 fn claude(args: &[&str]) -> Result<()> {
@@ -167,12 +216,7 @@ fn connect_in(id: &str, exe: &str, home: &Path) -> Result<String> {
             skill(&home.join(".claude/skills"))?;
         }
         "codex" => {
-            let p = codex(home);
-            let cur = std::fs::read_to_string(&p).unwrap_or_default();
-            if !cur.contains("[mcp_servers.seadive]") {
-                std::fs::create_dir_all(p.parent().unwrap())?;
-                std::fs::write(&p, cur + &codex_part(exe))?;
-            }
+            codex_change(&codex(home), Some(exe))?;
             skill(&home.join(".codex/skills"))?;
         }
         _ => {
@@ -188,14 +232,7 @@ pub fn off(id: &str) -> Result<String> {
     let (id, home) = (canonical(id)?, crate::tools::home());
     match id {
         "claude-code" => claude(&["mcp", "remove", "--scope", "user", "seadive"])?,
-        "codex" => {
-            let p = codex(&home);
-            let mut d: toml_edit::DocumentMut = std::fs::read_to_string(&p)?.parse()?;
-            if let Some(t) = d.get_mut("mcp_servers").and_then(|t| t.as_table_like_mut()) {
-                t.remove("seadive");
-            }
-            std::fs::write(p, d.to_string())?;
-        }
+        "codex" => codex_change(&codex(&home), None)?,
         _ => {
             let (p, key) = file(id, &home).context("no settings file")?;
             change(&p, key, None)?;
@@ -244,5 +281,47 @@ mod tests {
         assert!(d.join(".codex/skills/seadive/SKILL.md").exists());
         assert!(canonical("nothing").is_err());
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn other_settings_are_never_lost() {
+        let d = std::env::temp_dir().join(format!("seadive-connect-keep-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        // Codex, in both ways to write the list.
+        for old in [
+            "model = \"x\" # mine\nmcp_servers = { a = { command = \"b\" } }\n",
+            "model = \"x\" # mine\n[mcp_servers.\"seadive\"]\ncommand = \"old\"\n[mcp_servers.a]\ncommand = \"b\"\n",
+        ] {
+            let p = d.join("config.toml");
+            std::fs::write(&p, old).unwrap();
+            codex_change(&p, Some("C:\\x\\sea.exe")).unwrap();
+            let t = std::fs::read_to_string(&p).unwrap();
+            let v: toml::Value = toml::from_str(&t).unwrap();
+            assert_eq!(v["mcp_servers"]["seadive"]["command"].as_str(), Some("C:\\x\\sea.exe"), "{t}");
+            assert_eq!(v["mcp_servers"]["a"]["command"].as_str(), Some("b"), "{t}");
+            assert!(t.contains("# mine"));
+            assert_eq!(std::fs::read_to_string(d.join("config.toml.bak")).unwrap(), old);
+            codex_change(&p, None).unwrap();
+            assert!(!std::fs::read_to_string(&p).unwrap().contains("seadive"));
+        }
+        // A file in another encoding stays as it is.
+        let p = d.join("mcp.json");
+        let odd: Vec<u8> = "{\"a\":1}".encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
+        let odd = [&[0xff, 0xfe][..], &odd].concat();
+        std::fs::write(&p, &odd).unwrap();
+        assert!(change(&p, "mcpServers", Some(entry("x"))).is_err());
+        assert_eq!(std::fs::read(&p).unwrap(), odd);
+        // Keys of other programs stay private.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::write(&p, "{\"a\":1}").unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)).unwrap();
+            change(&p, "mcpServers", Some(entry("x"))).unwrap();
+            for f in [&p, &d.join("mcp.json.bak")] {
+                assert_eq!(std::fs::metadata(f).unwrap().permissions().mode() & 0o777, 0o600, "{f:?}");
+            }
+        }
+        let _ = std::fs::remove_dir_all(d);
     }
 }

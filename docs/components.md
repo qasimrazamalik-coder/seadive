@@ -29,7 +29,10 @@ SeaDive looks at the screen, lets the model write one short command per line, ru
 | Hands | `desk.rs`, `browser.rs`, `tools.rs`, `android.rs` | Mouse, keyboard, windows, browser, files, shell, phone |
 | Safety | `safety.rs`, `prompt.rs`, `guard.rs`, `privacy.rs`, `audit.rs` | Risk rules, questions to you, stop and pause, log |
 | Secrets | `vault.rs`, `unlock.rs` | Encrypted passwords, PINs and 2FA keys |
-| Memory and time | `memory.rs`, `schedule.rs`, `suggest.rs` | Notes, learned steps, timetable, suggestions |
+| Memory and time | `memory.rs`, `teach.rs`, `schedule.rs`, `suggest.rs` | Notes, learned steps, repeating known jobs, timetable, suggestions |
+| Floating bar | `bar/` | The small bar on the desktop, drawn without a browser |
+| Films and undo | `film.rs`, `undo.rs`, `plain.rs` | Watching a job again, putting files back, steps in plain words |
+| Other AIs | `connect.rs` | Adds SeaDive to Claude Code, Codex, Cursor and others |
 | Extras | `voice.rs`, `record.rs`, `overlay.rs`, `timing.rs` | Speaking, video, click ring, speed clocks |
 
 ## Measured speed
@@ -44,12 +47,14 @@ Measured on Linux X11 (Xvfb) at 1280x800 with 2 CPU cores, release build, `seadi
 | Whole observation | 15.5 ms | 19.3 ms |
 | Instant command match | 0.013 ms | |
 
+On a Windows laptop at 1920x1200, taking the picture went from 42 ms to 8 ms in 0.11, because it now comes from the graphics card. A whole look there took about 120 ms, most of it reading the controls.
+
 The model's own time dominates every other step. Run `seadive bench --model` on your machine to time your GPU's first token. These are SeaDive's own numbers on one machine, not a comparison with other products.
 
 ## Work on the code
 
 ```sh
-cargo test                    # 90+ unit and end-to-end tests, no display needed
+cargo test                    # 180+ unit and end-to-end tests, no display needed
 cargo clippy --all-targets -- -D warnings
 cargo run -- --fake ui        # the app on a simulated desktop
 ```

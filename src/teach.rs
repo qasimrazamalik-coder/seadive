@@ -417,7 +417,7 @@ fn words(s: &str) -> Vec<String> {
 
 /// Surely the same button: every word is the same, give or take one that names
 /// the kind of thing it is. "Save" and "Save changes" are, "Save" and "Not save" are not.
-fn same_name(a: &str, b: &str) -> bool {
+pub fn same_name(a: &str, b: &str) -> bool {
     const KIND: &[&str] = &[
         "button", "box", "field", "bar", "icon", "link", "menu", "tab", "now", "the", "a", "an", "your", "my",
         "changes",
@@ -606,6 +606,8 @@ pub async fn replay(
     fixed: &mut Vec<(usize, Step)>,
     tx: &UnboundedSender<Event>,
 ) -> (usize, Option<String>) {
+    // What was clicked last, so typing into it is judged as strictly as with the AI.
+    let mut focused: Option<String> = None;
     for (i, s) in steps.iter().enumerate() {
         if engine.guard.check().is_some() {
             return (i, Some("paused or stopped by you".into()));
@@ -633,8 +635,13 @@ pub async fn replay(
                 Err(e) => return (i, Some(e.to_string())),
             },
         };
-        let _ = tx.send(Event::Line { text: cmd.to_string(), plain: crate::plain::step(&cmd, None) });
-        let o = engine.execute(&cmd, None, false).await;
+        let _ =
+            tx.send(Event::Line { text: cmd.to_string(), plain: crate::plain::words(&cmd, &[], focused.as_deref()) });
+        let seen = engine.last_observation();
+        let o = engine.execute(&cmd, focused.as_deref(), false).await;
+        if matches!(cmd, Cmd::Click { .. }) {
+            focused = engine.label_of(seen.as_deref(), &cmd);
+        }
         let _ = tx.send(Event::Action { outcome: o.clone() });
         if o.status != Status::Done {
             return (i, Some(o.message));

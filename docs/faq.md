@@ -47,15 +47,35 @@ There is always some risk. By default, SeaDive asks before payments and destruct
 
 ## Can I use SeaDive with Claude Code, Codex or Cursor?
 
-Yes. SeaDive is an MCP server. Run `seadive connect claude-code --apply`, or use `codex`, `cursor`, `claude-desktop`, `windsurf`, `gemini` or `vscode` in its place.
+Yes. SeaDive is an MCP server. Run `seadive connect claude-code --apply`, or use `codex`, `cursor`, `claude-desktop`, `windsurf`, `gemini`, `vscode` or `lmstudio` in its place.
 
 ## Is SeaDive an alternative to OpenAI Skydive?
 
 It does a similar job in an open-source way, with any model, on more systems. SeaDive is independent and not connected to OpenAI. See the [comparison](comparison.md) for the differences, including where Skydive is ahead.
 
+## How do I hide the bar at the top of the screen?
+
+Open **Settings → Floating bar** and choose when it hides: right away, after 10 to 60 seconds, or never. You can also turn it off, or drag it somewhere else. [More about the bar](bar.md).
+
+## How do I add SeaDive to Claude Code?
+
+Install SeaDive, then type `/plugin install seadive --marketplace qasimrazamalik-coder/seadive` in Claude Code. Or press the plug button in SeaDive and choose **Connect** next to Claude Code. Both need only one of the two.
+
+## How do I add SeaDive to the Claude app?
+
+Download the file for your system, such as `SeaDive-windows.mcpb`, from the [latest release](https://github.com/qasimrazamalik-coder/seadive/releases) and open it with the Claude app. Claude asks before it installs it.
+
+## Does it get faster when I repeat a job?
+
+Yes. When you ask for exactly the same job again, SeaDive repeats the steps that worked without asking the AI at each one, and the AI only checks the result.
+
+## Can I see what it did?
+
+Yes. Press **Watch it again** under a finished job for a short film of the clicks and steps, and save it as a video if you like. Every action is also in a [log on your computer](features.md#audit-log).
+
 ## Can I undo what SeaDive did?
 
-Files, yes: press **Undo** under the task, or run `seadive undo`. It covers files SeaDive wrote, moved or deleted itself. A sent email, a purchase or a shell command cannot be undone.
+Files, yes: press **Undo** under the task, open the **Undo timeline** to put back a single change, or run `seadive undo`. It covers files SeaDive wrote, moved or deleted itself. A sent email, a purchase or a shell command cannot be undone.
 
 ## Can I teach it a job without writing anything?
 

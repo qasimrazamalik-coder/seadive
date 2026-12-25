@@ -136,7 +136,9 @@ pub fn similarity(a: &str, b: &str) -> f32 {
 /// The same words in the same order, whatever the capitals and dots.
 fn same_task(a: &str, b: &str) -> bool {
     let w = |s: &str| -> Vec<String> {
-        s.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(String::from).collect()
+        // Only dots at the very end mean nothing: "a.b@x.com" and "a_b@x.com" are two people.
+        let s = s.trim().trim_end_matches(['.', '!', '?', '۔', '؟']);
+        s.to_lowercase().split_whitespace().map(String::from).collect()
     };
     w(a) == w(b)
 }

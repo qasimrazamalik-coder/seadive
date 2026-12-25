@@ -29,6 +29,7 @@ Some requests need no model at all and run in a fraction of a millisecond. Examp
 | Command | What it does |
 |---|---|
 | `seadive app` | Opens the app in its own window; on Windows with an icon next to the clock |
+| `seadive app --bar` | Starts only the [floating bar](bar.md) |
 | `seadive ui` | Opens the app in your browser |
 | `seadive setup` | Tries the AIs that are ready here and chooses the first good one that can see |
 | `seadive report [day]` | What was done, how long it took and where the time goes |
@@ -48,7 +49,7 @@ Some requests need no model at all and run in a fraction of a millisecond. Examp
 | `seadive memory` | What SeaDive remembers |
 | `seadive vault` | Saved passwords, PINs and 2FA keys |
 | `seadive audit` | Every action it took |
-| `seadive connect` | Sets it up in Claude Code, Codex and others |
+| `seadive connect claude-code --apply` | Sets it up in Claude Code, Codex and others; `--remove` takes it out |
 | `seadive record` | Films the screen |
 | `seadive bench` | Measures speed on your computer |
 

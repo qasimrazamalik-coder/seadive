@@ -14,10 +14,10 @@ REPO = "https://github.com/qasimrazamalik-coder/seadive"
 VERSION = re.search(r'^version = "(.+?)"', (ROOT / "Cargo.toml").read_text(encoding="utf-8"), re.M)[1]
 NAV = [
     ("Start", ["install", "faq", "troubleshooting", "feedback"]),
-    ("Use", ["features", "models", "voice", "vault", "google", "phone", "mcp", "commands"]),
+    ("Use", ["features", "bar", "models", "voice", "vault", "google", "phone", "mcp", "commands"]),
     ("Understand", ["components", "safety", "privacy", "comparison", "limits"]),
 ]
-SHORT = dict(install="Install", faq="FAQ", troubleshooting="Troubleshooting", feedback="Feedback", features="Features",
+SHORT = dict(install="Install", faq="FAQ", troubleshooting="Troubleshooting", feedback="Feedback", features="Features", bar="Floating bar",
              models="Models", voice="Voice", vault="Vault", google="Gmail, Calendar, Drive", phone="Android phone", mcp="MCP and API", commands="Commands",
              components="How it works", safety="Safety", privacy="Privacy", comparison="Comparison", limits="Limits and roadmap")
 AUTHOR = {"@type": "Person", "name": "Qasim Raza Malik", "url": "https://github.com/qasimrazamalik-coder"}
@@ -117,10 +117,15 @@ def main():
         "description": "A free, open-source computer-use agent: it uses your screen, browser, files and terminal to carry out tasks you type or say.",
         "url": SITE, "image": SITE + "assets/social.png", "softwareVersion": VERSION,
         "applicationCategory": "UtilitiesApplication", "operatingSystem": "Windows, macOS, Linux",
+        "featureList": ["Uses any app on Windows, macOS and Linux", "Floating bar on the desktop", "Browser control by page element", "MCP server for Claude Code, Codex and Cursor", "Encrypted password and 2FA vault", "Voice in English, Urdu and more", "Undo timeline for files", "Works with local and online AI models"],
+        "screenshot": [SITE + f"assets/screenshot-{n}.png" for n in ("app", "bar", "film", "connect")],
         "downloadUrl": REPO + "/releases", "installUrl": SITE + "install.html", "sameAs": [REPO],
         "license": "https://opensource.org/license/mit", "isAccessibleForFree": True,
         "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"}, "author": AUTHOR,
     }
+    video = {"@context": "https://schema.org", "@type": "VideoObject", "name": "SeaDive adds up a trip budget in a spreadsheet",
+             "description": "A task typed into SeaDive's floating bar: it writes the total in a real spreadsheet, saves the file and shows the job again. The AI's answers were scripted.",
+             "thumbnailUrl": SITE + "assets/screenshot-bar.png", "contentUrl": SITE + "assets/demo.mp4", "uploadDate": "2026-12-25T00:00:00+05:00", "duration": "PT38S"}
     code = {"@context": "https://schema.org", "@type": "SoftwareSourceCode", "name": "SeaDive", "codeRepository": REPO,
             "programmingLanguage": "Rust", "license": "https://opensource.org/license/mit", "author": AUTHOR}
 
@@ -153,12 +158,12 @@ def main():
             pages.append((name, title, desc, date))
             full.append(f"\n\n---\nSource: {url}\n\n{body.replace('<!--FEEDBACK-FORM-->', '')}")
 
-    home = (ROOT / "website" / "home.html").read_text(encoding="utf-8")
+    home = (ROOT / "website" / "home.html").read_text(encoding="utf-8").replace("{VERSION}", VERSION)
     site = {"@context": "https://schema.org", "@type": "WebSite", "name": "SeaDive", "url": SITE, "inLanguage": "en"}
     (OUT / "index.html").write_text(page(
         "index.html", "SeaDive: open-source computer-use agent for Windows, Mac and Linux",
         "SeaDive is a free, open-source AI agent that uses your computer for you. Local or cloud models, voice, browser control, password vault and an MCP server.",
-        home, ld(site, software, code), "website"), encoding="utf-8")
+        home, ld(site, software, code, video), "website"), encoding="utf-8")
     (OUT / "404.html").write_text(page("404.html", "Page not found | SeaDive", "This page does not exist.",
         '<main id="main" class="lost"><h1>This page is not here</h1><p>It may have moved. <a href="/seadive/">Go to the SeaDive home page</a>.</p></main>')
         .replace("index, follow, max-snippet:-1, max-image-preview:large", "noindex")

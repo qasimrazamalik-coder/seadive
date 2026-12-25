@@ -24,7 +24,8 @@ header nav a { color: var(--text); text-decoration: none; padding: 6px 0; } head
 .lost { padding: 90px 24px; }
 .hero { display: grid; grid-template-columns: 1fr 1.15fr; gap: 44px; align-items: center; }
 .hero p { font-size: 1.12rem; margin: 0 0 22px; } .hero p.hint { font-size: .95rem; margin: 18px 0 0; }
-figure { margin: 0; } figure img { border-radius: 14px; border: 1px solid var(--line); display: block; }
+figure { margin: 0; } figure img, figure video { border-radius: 14px; border: 1px solid var(--line); display: block; width: 100%; height: auto; }
+.shots > div { display: grid; grid-template-columns: 1fr 1fr; gap: 28px; }
 figcaption, .hint, .meta { color: var(--muted); font-size: .92rem; } figcaption { margin-top: 8px; }
 .cta { display: flex; flex-wrap: wrap; gap: 12px; }
 .btn, button { display: inline-block; font: inherit; font-weight: 650; padding: 11px 20px; border-radius: 11px; border: 1px solid var(--aqua); background: var(--aqua); color: var(--abyss); text-decoration: none; cursor: pointer; }
@@ -50,6 +51,6 @@ textarea { width: 100%; font: inherit; color: var(--foam); background: #03172a; 
 footer { border-top: 1px solid var(--line); max-width: 1160px; margin: auto; padding: 34px 24px 44px; color: var(--muted); font-size: .95rem; }
 .cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 24px; } footer h2 { font-size: 1rem; margin: 0 0 6px; } .cols a { display: block; color: var(--text); text-decoration: none; padding: 4px 0; } .cols a:hover { color: var(--aqua); }
 @media (max-width: 820px) {
-  .hero, .split, .doc { grid-template-columns: minmax(0, 1fr); gap: 28px; } .home section { padding: 30px 0; }
+  .shots > div { grid-template-columns: minmax(0, 1fr); } .hero, .split, .doc { grid-template-columns: minmax(0, 1fr); gap: 28px; } .home section { padding: 30px 0; }
   .side .wide { display: none; } .side details { display: block; border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px; } .side summary { cursor: pointer; color: var(--foam); }
 }

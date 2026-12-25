@@ -641,11 +641,20 @@ async fn second_try(engine: &Engine, obs: &crate::engine::Observation, cmd: &Cmd
         _ => None,
     };
     let name = was.as_ref().map(|e| e.name.clone()).or(label.clone()).unwrap_or_default();
-    if name.is_empty() || !matches!(crate::safety::assess(cmd, Some(&name)), crate::safety::Risk::Safe) {
+    // The words that need care are English, so names in other scripts are left alone.
+    if name.is_empty()
+        || !name.is_ascii()
+        || !matches!(crate::safety::assess(cmd, Some(&name)), crate::safety::Risk::Safe)
+    {
         return None;
     }
     let at = engine.resolve(obs, target, (0, 0)).ok()?;
+    tokio::time::sleep(std::time::Duration::from_millis(350)).await;
     let new = engine.observe(ObserveOpts { elements: true, marks: true }).await.ok()?;
+    // Something did happen, only later: a second press would be one too many.
+    if obs.sig.change(&new.sig) > 0.0 {
+        return None;
+    }
     let e = match &was {
         // The same control in another place now.
         Some(w) => {
@@ -663,7 +672,8 @@ async fn second_try(engine: &Engine, obs: &crate::engine::Observation, cmd: &Cmd
             let mut l: Vec<_> = new.elements.iter().filter(|e| e.enabled && gap(e) <= 14 && e.w < 900).collect();
             l.sort_by_key(|e| gap(e));
             let first = *l.first()?;
-            (gap(first) > 0 && l.get(1).is_none_or(|n| gap(n) > gap(first) + 3)).then_some(first)?
+            let meant = crate::teach::same_name(&name, &first.name);
+            (meant && gap(first) > 0 && l.get(1).is_none_or(|n| gap(n) > gap(first) + 3)).then_some(first)?
         }
     };
     if !matches!(crate::safety::assess(cmd, Some(&e.name)), crate::safety::Risk::Safe) {
@@ -849,7 +859,7 @@ async fn one_turn(
                 tx,
                 Event::Line {
                     text: cmd.to_string(),
-                    plain: crate::plain::step(&cmd, crate::plain::name_of(&cmd, &obs.elements)),
+                    plain: crate::plain::words(&cmd, &obs.elements, st.focused_label.as_deref()),
                 },
             );
             if matches!(engine.guard.check(), Some(Interrupt::Stop)) {
@@ -978,7 +988,7 @@ async fn one_turn(
                 outcome: format!("{:?}", o.status),
             });
             emit(tx, Event::Action { outcome: o.clone() });
-            let words = crate::plain::step(&cmd, crate::plain::name_of(&cmd, &obs.elements));
+            let words = crate::plain::words(&cmd, &obs.elements, st.focused_label.as_deref());
             crate::film::did(st.id, words, o.at, o.status == Status::Done);
             // Ticking a box changes nothing the rest of the form was written for.
             let ticked = matches!(cmd, Cmd::BrowserClick { .. })
@@ -1000,7 +1010,10 @@ async fn one_turn(
                 }
                 if !matches!(cmd, Cmd::Wait { .. } | Cmd::Move { .. } | Cmd::Say { .. }) {
                     let place = (obs.origin.0, obs.origin.1, obs.phys_w, obs.phys_h);
-                    match (crate::teach::as_step(&cmd, e, st.window, place), st.taught.as_mut()) {
+                    // A job with a step that may need your yes is done with the AI every time.
+                    let step = crate::teach::as_step(&cmd, e, st.window, place)
+                        .filter(|_| o.risk == crate::safety::Risk::Safe);
+                    match (step, st.taught.as_mut()) {
                         (Some(s), Some(l)) if l.len() < 40 => l.push(s),
                         _ => *st.taught = None,
                     }

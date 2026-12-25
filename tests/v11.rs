@@ -123,6 +123,29 @@ async fn a_click_beside_the_button_gets_a_second_try() {
     assert_eq!(state(&e).await["sent"], 0);
 }
 
+#[tokio::test]
+async fn sending_is_never_repeated_without_the_ai() {
+    let _one = ONE.lock().await;
+    // The first time it is allowed; the job is still not kept for repeating.
+    let e = engine("send");
+    e.update_cfg(|c| c.autonomy = seadive::safety::Autonomy::Unrestricted);
+    let (o, log) = run(&e, &["click #3 \"Send\"", "done \"sent\""], "send it now").await;
+    assert_eq!((o.state, state(&e).await["sent"].as_i64()), (State::Done, Some(1)), "{log}");
+    assert!(e.known("send it now").await.is_none());
+}
+
+#[tokio::test]
+async fn nearly_the_same_words_are_another_job() {
+    let _one = ONE.lock().await;
+    let e = engine("words");
+    let step = seadive::skills::Step::Type { text: "x".into() };
+    e.learn("email ali.khan@x.com the report", vec!["type \"x\"".into()], vec![step]).await;
+    assert!(e.known("Email ali.khan@x.com the report!").await.is_some());
+    for t in ["email ali_khan@x.com the report", "email ali khan@x.com the report"] {
+        assert!(e.known(t).await.is_none(), "{t}");
+    }
+}
+
 #[test]
 fn it_learns_what_buttons_do() {
     let mut m = seadive::memory::Memory::load(&home().join("apps")).unwrap();

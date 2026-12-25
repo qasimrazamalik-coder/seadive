@@ -1,12 +1,15 @@
 ---
 title: "Limits: what is not tested or not built yet"
-description: "An honest list of what SeaDive 0.10 cannot do yet and which parts have not run on real hardware."
+description: "An honest list of what SeaDive 0.11 cannot do yet and which parts have not run on real hardware."
 ---
 
 # Limits
 
-SeaDive 0.10 is a **beta**. It has been tested with a scripted stand-in model, not yet measured on real tasks with a real AI model, so no success rate is claimed.
+SeaDive 0.11 is a **beta**. It has been tested with a scripted stand-in model, not yet measured on real tasks with a real AI model, so no success rate is claimed.
 
+- **New in 0.11:** the floating bar was tested on Linux X11 and shown on one real Windows laptop, where nobody has yet used it for daily work. It does not exist on macOS or Wayland. Repeating a known job, second tries and app memory are tested with a scripted AI and simulated apps.
+- **The whole screen picture is still sent to the AI each time,** not only the part that changed. Sending less would be faster, but could cost accuracy, and that needs a measured score first.
+- **The connect buttons** write the settings that each program documents. The Claude Code plugin was installed in a real Claude Code; the other programs, and the files for the Claude app, have been checked with the official checker but not used by a person yet.
 - **New in 0.9 and tested only with stand-ins:** live conversation (with a fake microphone), phone alerts (with a stand-in ntfy server), updates from the app, splitting jobs, and the choice between cheap and strong models.
 - **Showing it a job** is tested on Linux and the simulated app. On Windows and macOS the code compiles but has not been used by a person yet. A shown job can press the wrong thing if the screen looks different, so watch the first repeat.
 - **Undo** covers SeaDive's own file commands, not shell commands, apps or websites, and not files over 200 MB.
@@ -37,8 +40,9 @@ SeaDive 0.10 is a **beta**. It has been tested with a scripted stand-in model, n
 ## Roadmap
 
 - Wayland on GNOME and KDE (desktop portals)
-- DXGI Desktop Duplication capture on Windows
 - Blink and head-turn liveness check for webcam face unlock
-- macOS overlay
+- Floating bar and overlay on macOS
+- SeaDive from the ChatGPT and Claude websites, through a safe tunnel
+- Send only the part of the screen that changed
 - Success rates per model with the 50-task test (`bench/tasks.py`)
 - An icon next to the clock on macOS and Linux

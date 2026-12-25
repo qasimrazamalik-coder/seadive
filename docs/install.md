@@ -14,7 +14,7 @@ SeaDive is one program with no account. Pick your system below. It takes a few m
 1. Open the [latest release](https://github.com/qasimrazamalik-coder/seadive/releases) and download `SeaDive-Setup.exe`.
 2. Open it. Windows may show "Windows protected your PC" because the program is not signed yet: choose **More info**, then **Run anyway**. You can check the file against `SHA256SUMS` on the release page first.
 3. Choose a folder and press **Install**. If drive C is nearly full, pick another drive.
-4. SeaDive opens in its own window. Later, open it from the Start menu. Closing the window leaves it running, so your schedules go on. To quit, right-click its icon next to the clock and choose **Quit**, or press **Settings → Close SeaDive**.
+4. SeaDive opens in its own window, and a small [bar](bar.md) appears at the top of the screen. Later, open it from the Start menu. Closing the window leaves it running, so your schedules go on. To quit, right-click its icon next to the clock and choose **Quit**, or press **Settings → Close SeaDive**.
 
 **One line**
 
@@ -76,6 +76,8 @@ seadive doctor    # is everything ready?
 seadive demo      # watch a scripted task in a simulated app; it touches nothing
 seadive app        # open the app
 ```
+
+To use SeaDive from Claude Code, the Claude app, Codex or Cursor, see [MCP](mcp.md).
 
 Then try something harmless: *"open notepad and write a haiku about the sea"*. To stop at any time, press **Esc** twice or the red **Stop** button.
 
