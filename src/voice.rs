@@ -251,7 +251,112 @@ const URDU_WORDS: &[(&str, &str)] = &[
     ("search", "سرچ"),
     ("tab", "ٹیب"),
     ("windows", "ونڈوز"),
+    ("instagram", "انسٹاگرام"),
+    ("tiktok", "ٹک ٹاک"),
+    ("linkedin", "لنکڈ اِن"),
+    ("twitter", "ٹوئٹر"),
+    ("chatgpt", "چیٹ جی پی ٹی"),
+    ("gemini", "جیمنائی"),
+    ("claude", "کلاڈ"),
+    ("microsoft", "مائیکروسافٹ"),
+    ("edge", "ایج"),
+    ("calendar", "کیلنڈر"),
+    ("drive", "ڈرائیو"),
+    ("meeting", "میٹنگ"),
+    ("report", "رپورٹ"),
+    ("invoice", "انوائس"),
+    ("draft", "ڈرافٹ"),
+    ("inbox", "ان باکس"),
+    ("reply", "ریپلائی"),
+    ("send", "سینڈ"),
+    ("delete", "ڈیلیٹ"),
+    ("copy", "کاپی"),
+    ("paste", "پیسٹ"),
+    ("open", "اوپن"),
+    ("close", "کلوز"),
+    ("settings", "سیٹنگز"),
+    ("install", "انسٹال"),
+    ("update", "اپ ڈیٹ"),
+    ("version", "ورژن"),
+    ("login", "لاگ اِن"),
+    ("account", "اکاؤنٹ"),
+    ("page", "پیج"),
+    ("form", "فارم"),
+    ("image", "امیج"),
+    ("picture", "پکچر"),
+    ("screenshot", "سکرین شاٹ"),
+    ("mouse", "ماؤس"),
+    ("keyboard", "کی بورڈ"),
+    ("microphone", "مائیکروفون"),
+    ("mic", "مائیک"),
+    ("speaker", "سپیکر"),
+    ("battery", "بیٹری"),
+    ("wifi", "وائی فائی"),
+    ("wi-fi", "وائی فائی"),
+    ("bluetooth", "بلوٹوتھ"),
+    ("printer", "پرنٹر"),
+    ("print", "پرنٹ"),
+    ("table", "ٹیبل"),
+    ("list", "لسٹ"),
+    ("code", "کوڈ"),
+    ("project", "پروجیکٹ"),
+    ("office", "آفس"),
+    ("bank", "بینک"),
+    ("order", "آرڈر"),
+    ("price", "پرائس"),
+    ("free", "فری"),
+    ("skill", "سکل"),
+    ("plan", "پلان"),
+    ("step", "سٹیپ"),
+    ("steps", "سٹیپس"),
+    ("notepad", "نوٹ پیڈ"),
+    ("powerpoint", "پاور پوائنٹ"),
+    ("zoom", "زوم"),
+    ("camera", "کیمرا"),
+    ("music", "میوزک"),
+    ("song", "گانا"),
+    ("channel", "چینل"),
+    ("cv", "سی وی"),
+    ("job", "جاب"),
+    ("jobs", "جابز"),
+    ("gb", "جی بی"),
+    ("mb", "ایم بی"),
+    ("kb", "کے بی"),
 ];
+
+/// Short names made of capitals are said letter by letter: "CSV" is "سی ایس وی".
+fn spelled(word: &str) -> Option<String> {
+    const LETTERS: [&str; 26] = [
+        "اے",
+        "بی",
+        "سی",
+        "ڈی",
+        "ای",
+        "ایف",
+        "جی",
+        "ایچ",
+        "آئی",
+        "جے",
+        "کے",
+        "ایل",
+        "ایم",
+        "این",
+        "او",
+        "پی",
+        "کیو",
+        "آر",
+        "ایس",
+        "ٹی",
+        "یو",
+        "وی",
+        "ڈبلیو",
+        "ایکس",
+        "وائی",
+        "زیڈ",
+    ];
+    let ok = (2..=5).contains(&word.len()) && word.bytes().all(|b| b.is_ascii_uppercase());
+    ok.then(|| word.bytes().map(|b| LETTERS[(b - b'A') as usize]).collect::<Vec<_>>().join(" "))
+}
 
 /// Makes a text sayable: web addresses, symbols and, in Urdu, English words.
 pub fn for_the_ear(text: &str) -> String {
@@ -266,7 +371,12 @@ pub fn for_the_ear(text: &str) -> String {
     if !urdu_script(text) {
         return t.trim().to_string();
     }
-    let t = t.replace('%', " فیصد").replace('&', " اور ").replace("Rs.", "روپے").replace("PKR", "روپے");
+    let t = t
+        .replace('%', " فیصد")
+        .replace('&', " اور ")
+        .replace("Rs.", "روپے")
+        .replace("PKR", "روپے")
+        .replace('$', " ڈالر ");
     let t = WORD.replace_all(&t, |c: &regex::Captures| {
         // The sentence mark is not part of the word.
         let word = c[0].trim_end_matches(['.', '-', '_']);
@@ -274,7 +384,9 @@ pub fn for_the_ear(text: &str) -> String {
         URDU_WORDS
             .iter()
             .find(|x| x.0 == w)
-            .map(|x| format!("{}{}", x.1, &c[0][word.len()..]))
+            .map(|x| x.1.to_string())
+            .or_else(|| spelled(word))
+            .map(|x| format!("{x}{}", &c[0][word.len()..]))
             .unwrap_or_else(|| c[0].to_string())
     });
     t.trim().to_string()
@@ -1098,9 +1210,24 @@ pub fn stt_spec(cfg: &crate::config::Config) -> Option<String> {
 /// Whether the request asks for a spoken reply ("bol ke batao", "tell me out loud").
 pub fn wants_voice(request: &str) -> bool {
     let r = request.to_lowercase();
-    ["bol ke", "bol kar", "bolo", "sunao", "out loud", "aloud", "speak", "say it", "tell me by voice", "voice reply"]
-        .iter()
-        .any(|p| r.contains(p))
+    [
+        "bol ke",
+        "bol kar",
+        "bolo",
+        "sunao",
+        "بول کر",
+        "بول کے",
+        "سناؤ",
+        "سنائیں",
+        "out loud",
+        "aloud",
+        "speak",
+        "say it",
+        "tell me by voice",
+        "voice reply",
+    ]
+    .iter()
+    .any(|p| r.contains(p))
 }
 
 #[cfg(test)]
@@ -1120,6 +1247,7 @@ mod tests {
     #[test]
     fn urdu_is_made_sayable() {
         assert_eq!(for_the_ear("آپ کی file ڈاؤن لوڈ ہو گئی ہے ✅"), "آپ کی فائل ڈاؤن لوڈ ہو گئی ہے");
+        assert_eq!(for_the_ear("CSV اور invoice تیار ہے"), "سی ایس وی اور انوائس تیار ہے");
         assert_eq!(for_the_ear("بیٹری 50% ہے"), "بیٹری 50 فیصد ہے");
         assert_eq!(for_the_ear("See https://www.example.com/a/b?c=1 for **more**"), "See example.com for more");
     }

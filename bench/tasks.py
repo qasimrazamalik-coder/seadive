@@ -182,7 +182,7 @@ def main():
             (WORK / "pics" / f).write_text("x")
         got.clear()
         STATE.unlink(missing_ok=True)
-        cfg = f"workdir = {json.dumps(str(WORK))}\nbackground = {str(where == 'bg').lower()}\nbrowser_port = 9555\nmemory = false\naudit = false\n"
+        cfg = f"workdir = {json.dumps(str(WORK))}\nbackground = {str(where == 'bg').lower()}\nmemory = false\naudit = false\n"
         (HOME / "config.toml").write_text(cfg)
         env = {**os.environ, "SEADIVE_HOME": str(HOME), "BENCH_STATE": str(STATE), "SEADIVE_LOG": "warn"}
         win = None

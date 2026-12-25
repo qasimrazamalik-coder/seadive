@@ -318,16 +318,25 @@ async fn run_inner(
             }
             _ => {}
         }
-        let obs = match engine.observe(ObserveOpts { elements: true, marks: true }).await {
+        // The last command read a file, a page or some output: the next step needs that
+        // text, not another picture of the same screen. In the background not even a look.
+        let picture = !(cfg.skip_pictures && text_only && !screen_used && stuck == 0);
+        let old = engine.last_observation().filter(|_| !picture && cfg.background && step > 0);
+        let looked = u64::from(old.is_none());
+        let obs = match old {
+            Some(o) => Ok(o),
+            None => engine.observe(ObserveOpts { elements: true, marks: true }).await,
+        };
+        let obs = match obs {
             Ok(o) => o,
             Err(e) => return finish(State::Failed, format!("could not see the screen: {e}"), step, answers),
         };
         let mut clocks = StepClocks {
             task_id: task_id.to_string(),
             step,
-            capture_ms: obs.capture_ms,
-            elements_ms: obs.elements_ms,
-            encode_ms: obs.encode_ms,
+            capture_ms: obs.capture_ms * looked,
+            elements_ms: obs.elements_ms * looked,
+            encode_ms: obs.encode_ms * looked,
             ..Default::default()
         };
         let extra = engine.vault_hint().await + &memory_ctx;
@@ -342,9 +351,6 @@ async fn run_inner(
         if limited {
             current = planners.iter().position(|p| !p.resting()).unwrap_or(current);
         }
-        // The last command read a file, a page or some output: the next step needs that
-        // text, not another picture of the same screen.
-        let picture = !(cfg.skip_pictures && text_only && !screen_used && stuck == 0);
         emit(
             tx,
             Event::Status {

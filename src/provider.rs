@@ -327,7 +327,8 @@ impl Provider {
                 content.push(json!({"type": "text", "text": req.text}));
                 let body = json!({
                     "model": self.model,
-                    "system": req.system,
+                    // The rules are the same every step: the API keeps them ready instead of reading them again.
+                    "system": [{"type": "text", "text": req.system, "cache_control": {"type": "ephemeral"}}],
                     "max_tokens": self.max_tokens,
                     "temperature": self.temperature,
                     "stream": true,

@@ -89,7 +89,9 @@ impl Guard {
         let mut last_esc: u64 = 0;
         let mut last_pos = crate::desk::pixels(state.get_mouse().coords);
         loop {
-            std::thread::sleep(Duration::from_millis(12));
+            // Quick while a task moves the mouse; otherwise only double Escape has to be noticed.
+            let quick = self.active.load(Ordering::SeqCst) || self.suspended.load(Ordering::SeqCst) > 0;
+            std::thread::sleep(Duration::from_millis(if quick { 12 } else { 30 }));
             let keys = state.get_keys();
             let mouse = state.get_mouse();
             let at = crate::desk::pixels(mouse.coords);

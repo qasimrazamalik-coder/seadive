@@ -883,8 +883,42 @@ pub fn is_key_name(k: &str) -> bool {
 }
 
 /// Requests that need no model. Returns the commands, or `None` to go to the model.
+/// The short commands in Urdu script, as the Latin ones below know them. A sentence
+/// with any other word in it stays as it is and goes to the AI.
+fn from_urdu(r: &str) -> String {
+    if !r.chars().any(|c| ('\u{0600}'..='\u{06ff}').contains(&c)) {
+        return r.into();
+    }
+    // Arabic keyboards write some letters with another code.
+    let r = r.replace('ي', "ی").replace('ك', "ک").replace(['۔', '،'], "");
+    let words: Vec<&str> = r.split_whitespace().collect();
+    match words.join(" ").as_str() {
+        "نیا ٹیب" | "نیا ٹیب کھولو" | "نیا ٹیب کھولیں" => return "new tab".into(),
+        "اگلا ٹیب" => return "next tab".into(),
+        "پچھلا ٹیب" => return "previous tab".into(),
+        "کاپی" | "کاپی کرو" | "کاپی کریں" => return "copy".into(),
+        "پیسٹ" | "پیسٹ کرو" | "پیسٹ کریں" => return "paste".into(),
+        "محفوظ کرو" | "محفوظ کریں" | "سیو کرو" | "سیو کریں" => return "save".into(),
+        "واپس جاؤ" | "واپس جائیں" | "پیچھے جاؤ" => return "back".into(),
+        "تازہ کرو" | "ریفریش کرو" | "ریفریش کریں" => return "refresh".into(),
+        "سب منتخب کرو" | "سب سلیکٹ کرو" => return "select all".into(),
+        _ => {}
+    }
+    let known = |w: &&str| ["نیچے", "اوپر", "تھوڑا", "ذرا", "اسکرول", "سکرول", "کرو", "کریں", "جاؤ"].contains(w);
+    if words.iter().all(|w| known(&w)) {
+        let few = if words.iter().any(|w| ["تھوڑا", "ذرا"].contains(w)) { " a little" } else { "" };
+        match (words.contains(&"نیچے"), words.contains(&"اوپر")) {
+            (true, false) => return format!("scroll down{few}"),
+            (false, true) => return format!("scroll up{few}"),
+            _ => {}
+        }
+    }
+    r
+}
+
 pub fn instant(request: &str) -> Option<Vec<Cmd>> {
     let r = request.trim().trim_end_matches(['.', '!']).to_lowercase();
+    let r = from_urdu(&r);
     let r = r.as_str();
     let m = platform_mod();
     let press = |c: &str| vec![Cmd::Press { chord: c.replace("mod", m) }];
@@ -1111,6 +1145,10 @@ mod tests {
             instant("neeche scroll karo"),
             Some(vec![Cmd::Scroll { dir: ScrollDir::Down, amount: 5, at: None }])
         );
+        assert_eq!(instant("نیچے اسکرول کرو"), instant("scroll down"));
+        assert_eq!(instant("تھوڑا اوپر کریں۔"), instant("scroll up a little"));
+        assert_eq!(instant("نیا ٹیب کھولو"), instant("new tab"));
+        assert!(instant("نیچے والی فائل کھولو").is_none() && instant("فائل محفوظ کرو اور بند کرو").is_none());
         assert_eq!(instant("upar"), Some(vec![Cmd::Scroll { dir: ScrollDir::Up, amount: 5, at: None }]));
         assert_eq!(instant("press control and c"), Some(vec![Cmd::Press { chord: "ctrl+c".into() }]));
         assert_eq!(instant("open github.com"), Some(vec![Cmd::Open { target: "https://github.com".into() }]));
