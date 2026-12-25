@@ -80,6 +80,9 @@ pub async fn how() -> How {
     let dir = std::env::temp_dir().join(format!("seadive-lock-{}", uuid::Uuid::new_v4().simple()));
     let box_ = dir.join("box");
     if std::fs::create_dir_all(&box_).is_ok() && std::fs::write(box_.join("probe"), "OPEN").is_ok() {
+        // The system knows folders by their real names; on a Mac the one for passing files is a link.
+        #[cfg(unix)]
+        let box_ = std::fs::canonicalize(&box_).unwrap_or(box_);
         let file = box_.join("probe");
         let show = if cfg!(windows) {
             format!("Get-Content '{}'; echo ran", file.display())

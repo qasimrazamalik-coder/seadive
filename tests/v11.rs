@@ -132,13 +132,14 @@ fn an_answer_is_not_lost_when_the_line_closes() {
             .env("SEADIVE_HOME", home().join("mcp"))
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
             .spawn()
             .unwrap();
         // The line closes with the last letter of the question.
         c.stdin.take().unwrap().write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}\n").unwrap();
         let o = c.wait_with_output().unwrap();
-        assert!(String::from_utf8_lossy(&o.stdout).contains("screen_act"));
+        let (a, b) = (String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+        assert!(a.contains("screen_act"), "{:?} said {a:?} and {b:?}", o.status);
     }
 }
 
