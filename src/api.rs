@@ -89,6 +89,12 @@ async fn urdu() -> Response {
         .into_response()
 }
 
+async fn sea() -> Response {
+    let js = include_str!("ui/sea.js");
+    ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8"), (header::CACHE_CONTROL, "no-store")], js)
+        .into_response()
+}
+
 async fn icon_svg() -> Response {
     ([(header::CONTENT_TYPE, "image/svg+xml"), (header::CACHE_CONTROL, "max-age=86400")], ICON_SVG).into_response()
 }
@@ -1146,6 +1152,7 @@ pub fn router(engine: Arc<Engine>, token: String) -> Router {
     Router::new()
         .route("/", get(index))
         .route("/urdu.js", get(urdu))
+        .route("/sea.js", get(sea))
         .route("/icon.svg", get(icon_svg))
         .route("/icon-192.png", get(icon_192))
         .route("/icon-512.png", get(icon_512))
