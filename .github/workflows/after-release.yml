@@ -1,0 +1,78 @@
+name: After a release
+
+# Installs the new version as a person would, and tells the public list of MCP servers.
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  signature:
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ github.event.release.tag_name }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Every file is in the signed list
+        run: |
+          gh release download "$TAG" --dir files
+          { printf '302a300506032b6570032100' | xxd -r -p; base64 -d src/release.pub; } > pub.der
+          printf 'SeaDive %s\n' "${TAG#v}" | cat - files/SHA256SUMS > message
+          openssl pkeyutl -verify -rawin -pubin -keyform DER -inkey pub.der -in message -sigfile files/SHA256SUMS.sig
+          cd files && sha256sum -c SHA256SUMS
+
+  try-install:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install as a person would (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          ./install.ps1
+          & "$env:LOCALAPPDATA\SeaDive\bin\seadive.exe" demo
+      - name: Install as a person would
+        if: runner.os != 'Windows'
+        run: |
+          sh install.sh
+          ~/.local/bin/seadive demo
+
+  # Tells the public list of MCP servers about this version. A problem there never stops a release.
+  registry:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    permissions:
+      id-token: write
+      contents: read
+    env:
+      MCP_PUBLISHER_VERSION: v1.8.28
+      TAG: ${{ github.event.release.tag_name }}
+    steps:
+      - uses: actions/checkout@v7
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download "$TAG" --pattern '*.mcpb' --dir out
+      - uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+      - name: Get the publisher and check its signature
+        run: |
+          set -euo pipefail
+          a=mcp-publisher_linux_amd64.tar.gz
+          u="https://github.com/modelcontextprotocol/registry/releases/download/${MCP_PUBLISHER_VERSION}"
+          curl -fsSL -o "$a" "$u/$a"
+          curl -fsSL -o "$a.sigstore.json" "$u/$a.sigstore.json"
+          cosign verify-blob --bundle "$a.sigstore.json" \
+            --certificate-identity "https://github.com/modelcontextprotocol/registry/.github/workflows/release.yml@refs/tags/${MCP_PUBLISHER_VERSION}" \
+            --certificate-oidc-issuer "https://token.actions.githubusercontent.com" "$a"
+          tar xzf "$a" mcp-publisher
+      - run: |
+          python3 packaging/mcpb.py list "https://github.com/${{ github.repository }}/releases/download/$TAG" out/*.mcpb > server.json
+          cat server.json
+          ./mcp-publisher login github-oidc
+          ./mcp-publisher publish

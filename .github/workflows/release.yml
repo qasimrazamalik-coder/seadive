@@ -1,9 +1,10 @@
 name: Release
 
+# Builds and tests every file of a release. It publishes nothing and knows no keys:
+# the files are signed on the maintainer's computer and put on the release page from
+# there (packaging/publish.md). after-release.yml then checks what people download.
 on:
-  push:
-    tags: ["v*"]
-  workflow_dispatch:   # builds everything without publishing
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -65,31 +66,6 @@ jobs:
           path: SeaDive-Setup.exe
           if-no-files-found: error
 
-  # The helper app for Android phones, signed with its own key so updates install over it.
-  phone:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v7
-      - run: sudo apt-get update && sudo apt-get install -y openjdk-21-jdk-headless aapt dalvik-exchange apksigner zipalign libandroid-23-java android-framework-res
-      - env:
-          ANDROID_KEY: ${{ secrets.ANDROID_KEY }}
-          KEY: ${{ secrets.ANDROID_KEY_PASS }}
-        run: |
-          if [ -n "$ANDROID_KEY" ]; then
-            (umask 077; printf '%s' "$ANDROID_KEY" | base64 -d > key.p12)
-            KEY_PASS=env:KEY sh android/build.sh "$PWD/key.p12"
-            rm key.p12
-          elif [ "${{ github.ref_type }}" = tag ]; then
-            echo "the key of the phone app is missing"; exit 1
-          else
-            sh android/build.sh
-          fi
-      - uses: actions/upload-artifact@v7
-        with:
-          name: seadive-helper
-          path: android/SeaDive-Helper.apk
-          if-no-files-found: error
-
   # One file per system to double-click in the Claude app, also used by the MCP registry.
   claude:
     needs: build
@@ -144,87 +120,18 @@ jobs:
           if (Test-Path "$root\bin") { throw 'the program is still there after removing it' }
           if (-not (Test-Path "$root\data")) { throw 'the settings were deleted without asking' }
 
-  # Only when every system built: people never see half a release.
-  publish:
-    needs: [build, try-setup, phone, claude]
-    if: startsWith(github.ref, 'refs/tags/v')
+  # The list with the check sums, ready to be signed.
+  all:
+    needs: [build, try-setup, claude]
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
     steps:
-      - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
           path: files
           merge-multiple: true
-      - name: Publish
-        env:
-          GH_TOKEN: ${{ github.token }}
-          SIGNING_KEY: ${{ secrets.RELEASE_KEY }}
-        run: |
-          cd files && sha256sum * > ../SHA256SUMS && cat ../SHA256SUMS && cd ..
-          # The app installs an update only with this signature, over the version and the list.
-          (umask 077; printf '%s\n' "$SIGNING_KEY" > key.pem)
-          printf 'SeaDive %s\n' "${GITHUB_REF_NAME#v}" | cat - SHA256SUMS > message
-          openssl pkeyutl -sign -rawin -inkey key.pem -in message -out files/SHA256SUMS.sig
-          rm key.pem
-          mv SHA256SUMS files/
-          # Checked with the key inside the program, so a wrong secret stops the release here.
-          { printf '302a300506032b6570032100' | xxd -r -p; base64 -d src/release.pub; } > pub.der
-          openssl pkeyutl -verify -rawin -pubin -keyform DER -inkey pub.der -in message -sigfile files/SHA256SUMS.sig
-          gh release create "$GITHUB_REF_NAME" files/* --title "SeaDive ${GITHUB_REF_NAME#v} (beta)" --notes-file .github/release-notes.md
-
-  try-install:
-    needs: publish
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, macos-latest, ubuntu-latest]
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v7
-      - name: Install as a person would (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          ./install.ps1
-          & "$env:LOCALAPPDATA\SeaDive\bin\seadive.exe" demo
-      - name: Install as a person would
-        if: runner.os != 'Windows'
-        run: |
-          sh install.sh
-          ~/.local/bin/seadive demo
-
-  # Tells the public list of MCP servers about this version. A problem there never stops a release.
-  registry:
-    needs: publish
-    runs-on: ubuntu-latest
-    continue-on-error: true
-    permissions:
-      id-token: write
-      contents: read
-    env:
-      MCP_PUBLISHER_VERSION: v1.8.28
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v8
+      - run: ls -la files && test "$(ls files | wc -l)" = 9
+      - uses: actions/upload-artifact@v7
         with:
-          name: claude-app-files
-          path: out
-      - uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
-      - name: Get the publisher and check its signature
-        run: |
-          set -euo pipefail
-          a=mcp-publisher_linux_amd64.tar.gz
-          u="https://github.com/modelcontextprotocol/registry/releases/download/${MCP_PUBLISHER_VERSION}"
-          curl -fsSL -o "$a" "$u/$a"
-          curl -fsSL -o "$a.sigstore.json" "$u/$a.sigstore.json"
-          cosign verify-blob --bundle "$a.sigstore.json" \
-            --certificate-identity "https://github.com/modelcontextprotocol/registry/.github/workflows/release.yml@refs/tags/${MCP_PUBLISHER_VERSION}" \
-            --certificate-oidc-issuer "https://token.actions.githubusercontent.com" "$a"
-          tar xzf "$a" mcp-publisher
-      - run: |
-          python3 packaging/mcpb.py list "https://github.com/${{ github.repository }}/releases/download/$GITHUB_REF_NAME" out/*.mcpb > server.json
-          cat server.json
-          ./mcp-publisher login github-oidc
-          ./mcp-publisher publish
+          name: release-files
+          path: files/*
+          if-no-files-found: error
