@@ -205,6 +205,9 @@ struct NewTask {
     /// Several workers share the job.
     #[serde(default)]
     split: bool,
+    /// Show the plan before starting.
+    #[serde(default)]
+    plan: bool,
 }
 
 async fn start_task(
@@ -226,8 +229,14 @@ async fn start_task(
         Err(err) => return (StatusCode::BAD_REQUEST, Json(json!({"error": err.to_string()}))).into_response(),
     };
     let decider = cfg.decider.as_deref().and_then(|d| Provider::parse(d, 30).ok()).map(|provider| Decider { provider });
-    let o =
-        RunOpts { speak: b.speak, max_steps: b.max_steps, alongside, read_aloud: b.read_aloud, ..Default::default() };
+    let o = RunOpts {
+        speak: b.speak,
+        max_steps: b.max_steps,
+        alongside,
+        read_aloud: b.read_aloud,
+        plan: b.plan,
+        ..Default::default()
+    };
     let id = if b.split {
         crate::team::spawn(e, planners, task, o)
     } else {
@@ -311,10 +320,13 @@ fn settings_json(e: &Engine) -> Value {
         "stt": crate::voice::stt_spec(&c).is_some(),
         "strong": c.strong,
         "parallel": c.parallel,
+        "live": crate::keys::get("GEMINI_API_KEY").is_some(),
         "cheap": c.cheap,
         "phone_alerts": c.phone_alerts,
         "phone_answers": c.phone_answers,
         "check_updates": c.check_updates,
+        "plan_first": c.plan_first,
+        "report_at": c.report_at,
         "new_version": *e.new_version.lock().unwrap(),
         "teaching": e.teacher.is_on(),
         "saved": c.path.is_some(),
@@ -348,6 +360,9 @@ struct SettingsBody {
     cheap: Option<String>,
     phone_answers: Option<bool>,
     check_updates: Option<bool>,
+    plan_first: Option<bool>,
+    /// Empty text turns it off.
+    report_at: Option<String>,
     parallel: Option<usize>,
 }
 
@@ -396,6 +411,8 @@ async fn set_settings(
         ("cheap", b.cheap.is_some()),
         ("phone_answers", b.phone_answers.is_some()),
         ("check_updates", b.check_updates.is_some()),
+        ("plan_first", b.plan_first.is_some()),
+        ("report_at", b.report_at.is_some()),
     ];
     let changed: Vec<&str> = sent.iter().filter(|(_, on)| *on).map(|(k, _)| *k).collect();
     s.engine().update_cfg(|c| {
@@ -432,6 +449,12 @@ async fn set_settings(
         }
         if let Some(v) = b.voice_speed {
             c.voice_speed = v.clamp(0.5, 2.0);
+        }
+        if let Some(v) = b.plan_first {
+            c.plan_first = v;
+        }
+        if let Some(v) = b.report_at {
+            c.report_at = some(v).filter(|t| chrono::NaiveTime::parse_from_str(t, "%H:%M").is_ok());
         }
         if let Some(v) = b.hearing {
             c.stt = some(v);
@@ -584,6 +607,119 @@ async fn delete_skill(
     reply(crate::skills::remove(&id))
 }
 
+/// The skill as a file, to give to somebody else.
+async fn skill_file(
+    State(s): State<AppState>,
+    h: HeaderMap,
+    Query(q): Query<TokenQuery>,
+    Path(id): Path<String>,
+) -> Response {
+    auth!(s, h, q);
+    answer_json(crate::skills::export(&id).map(|t| json!({"name": format!("{id}.seadive.toml"), "text": t})))
+}
+
+#[derive(Deserialize)]
+struct AddSkill {
+    text: Option<String>,
+    url: Option<String>,
+    /// Without it the skill is only shown.
+    #[serde(default)]
+    install: bool,
+}
+
+/// A skill from somebody else: shown with what to look at first, saved only on the second call.
+async fn add_skill(
+    State(s): State<AppState>,
+    h: HeaderMap,
+    Query(q): Query<TokenQuery>,
+    Json(b): Json<AddSkill>,
+) -> Response {
+    auth!(s, h, q);
+    let r = async {
+        let text = match (b.text, b.url) {
+            (Some(t), _) => t,
+            (None, Some(u)) => crate::skills::fetch(&u).await?,
+            _ => bail!("choose a file or paste a link"),
+        };
+        let (k, look) = crate::skills::read(&text)?;
+        if b.install {
+            return Ok(json!({"saved": crate::skills::save(k)?}));
+        }
+        let steps: Vec<String> = k.steps.iter().map(|x| x.in_words()).collect();
+        // The text goes back too: what is installed is what was shown, not what the link says later.
+        Ok(json!({"skill": k, "steps": steps, "look": look, "text": text}))
+    };
+    answer_json(r.await)
+}
+
+#[derive(Deserialize)]
+struct DayQuery {
+    token: Option<String>,
+    day: Option<String>,
+}
+
+async fn report(State(s): State<AppState>, h: HeaderMap, Query(d): Query<DayQuery>) -> Response {
+    auth!(s, h, TokenQuery { token: d.token.clone() });
+    let day = d.day.unwrap_or_else(|| chrono::Local::now().format("%Y-%m-%d").to_string());
+    if chrono::NaiveDate::parse_from_str(&day, "%Y-%m-%d").is_err() {
+        return (StatusCode::BAD_REQUEST, Json(json!({"error": "write the day like 2026-12-25"}))).into_response();
+    }
+    Json(crate::report::day(&s.engine().cfg(), &day)).into_response()
+}
+
+/// Finds the best AI that works on this computer and chooses it.
+async fn setup(State(s): State<AppState>, h: HeaderMap, Query(q): Query<TokenQuery>) -> Response {
+    auth!(s, h, q);
+    let e = s.engine();
+    let r = async {
+        let v = crate::brains::setup(&e.cfg(), |text| {
+            e.prompts.emit(crate::prompt::UiEvent::Live { what: "setup", text });
+        })
+        .await;
+        if let Some(best) = v["best"].as_str() {
+            e.update_cfg(|c| c.planner = best.to_string());
+            e.cfg().save(&["planner"])?;
+        }
+        Ok(v)
+    };
+    answer_json(r.await)
+}
+
+async fn google_state(State(s): State<AppState>, h: HeaderMap, Query(q): Query<TokenQuery>) -> Response {
+    auth!(s, h, q);
+    Json(crate::google::state()).into_response()
+}
+
+#[derive(Deserialize)]
+struct GoogleBody {
+    #[serde(rename = "do")]
+    what: String,
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    secret: String,
+}
+
+/// `keys` saves the app's own client ID, `connect` gives the page to sign in on, `off` forgets it.
+async fn google_do(
+    State(s): State<AppState>,
+    h: HeaderMap,
+    Query(q): Query<TokenQuery>,
+    Json(b): Json<GoogleBody>,
+) -> Response {
+    auth!(s, h, q);
+    let r = async {
+        match b.what.as_str() {
+            "keys" => crate::google::set_client(&b.id, &b.secret)?,
+            "off" => crate::google::forget().await?,
+            "connect" => return Ok(json!({"url": crate::google::connect().await?})),
+            _ => bail!("use keys, connect or off"),
+        }
+        Ok(crate::google::state())
+    };
+    answer_json(r.await)
+}
+
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct RunSkill {
@@ -614,7 +750,8 @@ async fn run_skill(
             Err(e) => return Err(e),
         };
         let alongside = k.background && !taught;
-        let o = RunOpts { alongside, replay, read_aloud: b.read_aloud, ..Default::default() };
+        let o =
+            RunOpts { alongside, replay, skill: Some(k.id.clone()), read_aloud: b.read_aloud, ..Default::default() };
         let id = if k.split && !taught {
             crate::team::spawn(e.clone(), planners, task.clone(), o)
         } else {
@@ -707,6 +844,18 @@ async fn talk(
         Ok(json!({"say": say, "tone": tone, "stop": r.stop, "started": started}))
     };
     answer_json(r.await)
+}
+
+/// Real-time voice: sound both ways over one socket.
+async fn live(
+    State(s): State<AppState>,
+    h: HeaderMap,
+    Query(q): Query<TokenQuery>,
+    ws: axum::extract::ws::WebSocketUpgrade,
+) -> Response {
+    auth!(s, h, q);
+    let e = s.engine().clone();
+    ws.max_message_size(1 << 20).on_upgrade(move |w| crate::live::talk(e, w))
 }
 
 /// Phone alerts: `new` makes an address and sends a first alert, `test` sends one, `off` ends them.
@@ -902,9 +1051,16 @@ pub fn router(engine: Arc<Engine>, token: String) -> Router {
         .route("/v1/skills", get(list_skills).post(save_skill))
         .route("/v1/skills/{id}", axum::routing::delete(delete_skill))
         .route("/v1/skills/{id}/run", post(run_skill))
+        .route("/v1/skills/{id}/file", get(skill_file))
+        .route("/v1/skills/add", post(add_skill))
+        .route("/v1/report", get(report))
+        .route("/v1/quit", post(quit_app))
+        .route("/v1/setup", post(setup))
+        .route("/v1/google", get(google_state).post(google_do))
         .route("/v1/teach", post(teach))
         .route("/v1/undo", post(undo))
         .route("/v1/talk", post(talk))
+        .route("/v1/live", get(live))
         .route("/v1/phone", post(phone))
         .route("/v1/update", post(update))
         .route("/v1/signin", post(sign_in))
@@ -1026,6 +1182,25 @@ pub fn lan_addresses() -> Vec<String> {
     out
 }
 
+/// Ends SeaDive tidily: tasks stop, browsers close, the vault is dropped.
+pub async fn quit(engine: &Arc<Engine>) {
+    engine.guard.request_stop();
+    engine.speaker.stop();
+    crate::line::close_all().await;
+    std::process::exit(0);
+}
+
+async fn quit_app(State(s): State<AppState>, h: HeaderMap, Query(q): Query<TokenQuery>) -> Response {
+    auth!(s, h, q);
+    let e = s.engine().clone();
+    tokio::spawn(async move {
+        // The answer goes out first.
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        quit(&e).await
+    });
+    Json(json!({"ok": true})).into_response()
+}
+
 fn proof(token: &str, ask: &str) -> String {
     use sha2::Digest;
     let h = sha2::Sha256::digest(format!("seadive {token} {ask}"));
@@ -1067,7 +1242,12 @@ pub async fn serve(
         }
     }
     if open_browser {
-        let _ = crate::desk::open_with_os(&local);
+        // `seadive app` has a window of its own, `seadive ui` a tab in your browser.
+        if std::env::args().nth(1).is_some_and(|a| a == "app") {
+            crate::app::open_window(&local, engine.cfg().browser_path.as_deref());
+        } else {
+            let _ = crate::desk::open_with_os(&local);
+        }
     }
     axum::serve(listener, router(engine, token)).await?;
     Ok(())

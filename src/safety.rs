@@ -219,7 +219,7 @@ pub fn needs_confirm(cmd: &Cmd, risk: &Risk, autonomy: Autonomy) -> bool {
                     | Cmd::BrowserRead { .. }
                     | Cmd::BrowserFind { .. }
                     | Cmd::BrowserScroll { .. }
-            );
+            ) || matches!(cmd, Cmd::Google { what, .. } if !matches!(what.as_str(), "gmail_draft" | "calendar_add"));
             (cmd.is_input() || cmd.is_tool()) && !reads
         }
         (Autonomy::Balanced, Risk::Safe) => false,

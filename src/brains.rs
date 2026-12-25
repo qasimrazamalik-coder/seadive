@@ -247,6 +247,67 @@ pub async fn try_it(cfg: &Config, planner: Option<&str>) -> Result<Value> {
     )
 }
 
+/// Tries what is ready on this computer, best first, and says which one to use.
+/// `best` is the first that answers and can see; without one, `next` says what to do.
+pub async fn setup(cfg: &Config, say: impl Fn(String)) -> Value {
+    let models = ollama_models().await.unwrap_or_default();
+    let mut list: Vec<(String, String)> = Vec::new();
+    let mut add = |spec: &str| {
+        if !list.iter().any(|x| x.0 == spec) {
+            // One name that works for `free`: the first model whose key is there.
+            let one = crate::provider::expand(spec)
+                .into_iter()
+                .find(|s| crate::provider::Provider::parse(s, 5).is_ok_and(|p| p.ready()));
+            if let Some(one) = one {
+                list.push((spec.to_string(), one));
+            }
+        }
+    };
+    // What the person chose already comes first: setup never takes a working AI away.
+    let chosen = cfg.planner.clone();
+    let has = |spec: &str| match spec.split_once(':') {
+        Some(("ollama", m)) => models.iter().any(|x| x == m || x.strip_suffix(":latest") == Some(m)),
+        _ => true,
+    };
+    let codex = codex_status().await.is_ok();
+    if has(&chosen) && (codex || !chosen.starts_with("codex")) {
+        add(&chosen);
+    }
+    add("free");
+    if codex {
+        add("codex:default");
+    }
+    let free = free_memory().unwrap_or(u64::MAX);
+    for (m, size) in LOCAL.iter().filter(|m| needs(m.1) <= free) {
+        if *size > 0 && has(&format!("ollama:{m}")) {
+            add(&format!("ollama:{m}"));
+        }
+    }
+    let mut tried = Vec::new();
+    for (spec, one) in list.into_iter().take(5) {
+        say(format!("trying {one}"));
+        let r = tokio::time::timeout(Duration::from_secs(120), try_it(cfg, Some(&one))).await;
+        let v = match r {
+            Ok(Ok(v)) => {
+                json!({"ai": one, "ok": v["sees"], "ms": v["ms"], "why": if v["sees"] == true { "" } else { "it cannot see pictures" }})
+            }
+            Ok(Err(e)) => json!({"ai": one, "ok": false, "why": format!("{e:#}")}),
+            Err(_) => json!({"ai": one, "ok": false, "why": "it did not answer in two minutes"}),
+        };
+        let ok = v["ok"] == true;
+        tried.push(v);
+        if ok {
+            return json!({"best": spec, "tried": tried});
+        }
+    }
+    let fits = LOCAL.iter().find(|m| needs(m.1) <= free);
+    let next = match fits {
+        Some((m, size)) if program("ollama").is_some() => json!({"do": "pull", "model": m, "size": gb(*size)}),
+        _ => json!({"do": "key", "url": crate::keys::KNOWN.iter().find(|k| k.0 == "GEMINI_API_KEY").map(|k| k.1)}),
+    };
+    json!({"best": Value::Null, "tried": tried, "next": next})
+}
+
 /// Everything the "Choose your AI" panel shows.
 pub async fn status(cfg: &Config) -> Value {
     let (ollama, codex) = tokio::join!(ollama_models(), codex_status());

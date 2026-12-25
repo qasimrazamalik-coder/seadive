@@ -54,6 +54,9 @@ enum Command {
         speak: bool,
         #[arg(long)]
         max_steps: Option<u32>,
+        /// Show the plan first; you can change it before it starts.
+        #[arg(long)]
+        plan: bool,
     },
     /// Save a screenshot as the model sees it and list the controls.
     Observe {
@@ -101,6 +104,15 @@ enum Command {
         #[arg(long)]
         phone: bool,
     },
+    /// The SeaDive app in its own window, with an icon next to the clock on Windows.
+    App {
+        #[arg(long)]
+        bind: Option<String>,
+    },
+    /// Try the AIs that are ready on this computer and choose the best one that can see.
+    Setup,
+    /// What was done on a day, how long it took and where the time goes: `seadive report 2026-12-25`.
+    Report { day: Option<String> },
     /// Local HTTP server: the web app, tools and MCP over HTTP.
     Serve {
         #[arg(long)]
@@ -687,7 +699,12 @@ async fn main() -> Result<()> {
     let cli = Cli::parse();
     if matches!(
         cli.cmd,
-        Command::Mcp | Command::Ui { .. } | Command::Serve { .. } | Command::Daemon { .. } | Command::Listen { .. }
+        Command::Mcp
+            | Command::Ui { .. }
+            | Command::App { .. }
+            | Command::Serve { .. }
+            | Command::Daemon { .. }
+            | Command::Listen { .. }
     ) {
         seadive::line::program_stays();
     }
@@ -707,7 +724,7 @@ async fn main() -> Result<()> {
     }
 
     match cli.cmd {
-        Command::Run { task, planner: p, decider, mode, autonomy, speak, max_steps } => {
+        Command::Run { task, planner: p, decider, mode, autonomy, speak, max_steps, plan } => {
             let task = task.join(" ");
             if task.trim().is_empty() {
                 bail!("give a task, e.g. seadive run \"open notepad and type hello\"");
@@ -755,9 +772,7 @@ async fn main() -> Result<()> {
             }
             eprintln!("{}", paint("2", "Esc twice or Ctrl+C stops it. Touching the mouse pauses it until you let go."));
             let e = engine(cfg, Confirmer::Terminal, true)?;
-            let st =
-                run_task(e, chain, dec, &task, RunOpts { speak, max_steps, alongside: false, ..Default::default() })
-                    .await?;
+            let st = run_task(e, chain, dec, &task, RunOpts { speak, max_steps, plan, ..Default::default() }).await?;
             if !matches!(st, State::Done | State::NeedsInput) {
                 std::process::exit(2);
             }
@@ -875,7 +890,8 @@ async fn main() -> Result<()> {
             let replay = taught.then(|| k.filled(&values)).transpose()?;
             let chain = seadive::provider::chain(&cfg, None)?;
             let e = engine(cfg, Confirmer::Terminal, true)?;
-            let st = run_task(e, chain, None, &task, RunOpts { replay, ..Default::default() }).await?;
+            let st = run_task(e, chain, None, &task, RunOpts { replay, skill: Some(id.clone()), ..Default::default() })
+                .await?;
             if st != State::Done {
                 std::process::exit(2);
             }
@@ -937,6 +953,71 @@ async fn main() -> Result<()> {
             helpers(&e);
             tokio::spawn(seadive::suggest::run_forever(e.clone()));
             seadive::api::serve(e, &bind, token, phone, true).await?;
+        }
+        Command::App { bind } => {
+            let bind = bind.unwrap_or_else(|| cfg.api_bind.clone());
+            let token = saved_token()?;
+            let browser = cfg.browser_path.clone();
+            if let Some(url) = seadive::api::already_open(&bind, &token).await {
+                seadive::app::open_window(&url, browser.as_deref());
+                return Ok(());
+            }
+            let e = engine(cfg, Confirmer::Dialog, true)?;
+            helpers(&e);
+            tokio::spawn(seadive::suggest::run_forever(e.clone()));
+            let port = bind.parse::<std::net::SocketAddr>()?.port();
+            let url = format!("http://127.0.0.1:{port}/#token={token}");
+            let (e2, rt) = (e.clone(), tokio::runtime::Handle::current());
+            seadive::app::tray(move |d| match d {
+                seadive::app::Do::Open => seadive::app::open_window(&url, browser.as_deref()),
+                seadive::app::Do::Stop => {
+                    e2.guard.request_stop();
+                    e2.speaker.stop();
+                }
+                seadive::app::Do::Quit => {
+                    let e = e2.clone();
+                    rt.spawn(async move { seadive::api::quit(&e).await });
+                }
+            });
+            seadive::api::serve(e, &bind, token, false, true).await?;
+        }
+        Command::Setup => {
+            let v = seadive::brains::setup(&cfg, |t| eprintln!("{t}")).await;
+            for t in v["tried"].as_array().into_iter().flatten() {
+                let s = |k: &str| t[k].as_str().unwrap_or("").to_string();
+                let how = if t["ok"] == true { format!("works, {} ms", t["ms"]) } else { s("why") };
+                println!("{}: {how}", s("ai"));
+            }
+            match (v["best"].as_str(), v["next"]["do"].as_str()) {
+                (Some(b), _) => {
+                    cfg.planner = b.into();
+                    cfg.save(&["planner"])?;
+                    println!("SeaDive now uses {b}.");
+                }
+                (None, Some("pull")) => {
+                    println!(
+                        "Get the model for this computer with: ollama pull {}",
+                        v["next"]["model"].as_str().unwrap_or("")
+                    )
+                }
+                _ => println!(
+                    "Get a free key at {} and paste it in the app: seadive app",
+                    v["next"]["url"].as_str().unwrap_or("")
+                ),
+            }
+        }
+        Command::Report { day } => {
+            let day = day.unwrap_or_else(|| chrono::Local::now().format("%Y-%m-%d").to_string());
+            let r = seadive::report::day(&cfg, &day);
+            println!("{}", r["text"].as_str().unwrap_or(""));
+            if let Some(slow) = r["speed"]["slowest"].as_str() {
+                let n = |k: &str| r["speed"][k].as_u64().unwrap_or(0);
+                println!(
+                    "\nOne step, middle of the last {}: looking {} ms, AI starts {} ms, AI writes {} ms, acting {} ms, settling {} ms.",
+                    n("steps"), n("look_ms"), n("first_token_ms"), n("write_ms"), n("act_ms"), n("settle_ms")
+                );
+                println!("Slowest: {slow}. To make it faster: {}.", r["speed"]["tip"].as_str().unwrap_or(""));
+            }
         }
         Command::Serve { bind, token, allow_remote } => {
             let bind = bind.unwrap_or_else(|| cfg.api_bind.clone());

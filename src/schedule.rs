@@ -19,8 +19,20 @@ use crate::engine::Engine;
 #[derive(Debug, Clone, PartialEq)]
 pub enum When {
     Every(Duration),
-    At { time: NaiveTime, days: Vec<Weekday> },
+    At {
+        time: NaiveTime,
+        days: Vec<Weekday>,
+    },
     Once(NaiveDateTime),
+    /// A new file in a folder.
+    File {
+        dir: PathBuf,
+        pattern: String,
+    },
+    /// A new email that fits a Gmail search.
+    Email {
+        query: String,
+    },
 }
 
 fn weekday(s: &str) -> Option<Weekday> {
@@ -58,6 +70,9 @@ fn time_of(s: &str) -> Result<NaiveTime> {
 impl std::str::FromStr for When {
     type Err = anyhow::Error;
     fn from_str(spec: &str) -> Result<When> {
+        if let Some(w) = crate::triggers::parse(spec)? {
+            return Ok(w);
+        }
         let s = spec.trim().to_lowercase();
         let words: Vec<&str> = s.split_whitespace().collect();
         if let Some(rest) = s.strip_prefix("every ").or_else(|| s.strip_prefix("har ")) {
@@ -106,16 +121,22 @@ impl std::str::FromStr for When {
                 Ok(When::At { time: time_of(t)?, days })
             }
             _ => bail!(
-                "could not read {spec:?}. Examples: every 30m, daily 09:00, weekdays 08:30, mon,fri 18:00, once 2026-12-21 10:00"
+                "could not read {spec:?}. Examples: every 30m, daily 09:00, weekdays 08:30, mon,fri 18:00, once 2026-12-21 10:00, file ~/Downloads *.pdf, email from:someone@example.com"
             ),
         }
     }
 }
 
 impl When {
+    /// Started by something that happens, not by the clock.
+    pub fn is_trigger(&self) -> bool {
+        matches!(self, When::File { .. } | When::Email { .. })
+    }
+
     /// The first time strictly after `after`.
     pub fn next_after(&self, after: DateTime<Local>) -> Option<DateTime<Local>> {
         match self {
+            When::File { .. } | When::Email { .. } => None,
             When::Every(d) => Some(after + chrono::Duration::from_std(*d).ok()?),
             When::Once(dt) => {
                 let t = Local.from_local_datetime(dt).earliest()?;
@@ -181,14 +202,17 @@ pub fn save(list: &[Schedule]) -> Result<()> {
 
 pub fn add(when: &str, task: &str, speak: bool) -> Result<Schedule> {
     let w: When = when.parse()?;
-    let next = w.next_after(Local::now()).ok_or_else(|| anyhow!("that time is already past"))?;
+    let next = w.next_after(Local::now());
+    if next.is_none() && !w.is_trigger() {
+        bail!("that time is already past");
+    }
     let s = Schedule {
         id: uuid::Uuid::new_v4().simple().to_string()[..8].to_string(),
         when: when.trim().to_string(),
         task: task.trim().to_string(),
         enabled: true,
         speak,
-        next: Some(next.to_rfc3339_opts(chrono::SecondsFormat::Secs, false)),
+        next: next.map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, false)),
         last_run: None,
         last_result: None,
     };
@@ -206,6 +230,7 @@ pub fn remove(id: &str) -> Result<bool> {
     let n = list.len();
     list.retain(|s| s.id != id);
     save(&list)?;
+    crate::triggers::forget(id);
     Ok(list.len() != n)
 }
 
@@ -232,6 +257,24 @@ fn due(s: &Schedule, now: DateTime<Local>) -> bool {
     s.enabled && s.next.as_deref().and_then(|n| DateTime::parse_from_rfc3339(n).ok()).is_some_and(|n| n <= now)
 }
 
+fn set_result(id: &str, text: &str) -> Result<()> {
+    let mut list = load();
+    if let Some(x) = list.iter_mut().find(|x| x.id == id) {
+        x.last_result = Some(text.chars().take(500).collect());
+    }
+    save(&list)
+}
+
+fn mail_time() -> bool {
+    static LAST: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+    let mut l = LAST.lock().unwrap();
+    let go = l.is_none_or(|t| t.elapsed() > Duration::from_secs(60));
+    if go {
+        *l = Some(std::time::Instant::now());
+    }
+    go
+}
+
 /// Runs due schedules forever, one task at a time. A schedule missed while the
 /// computer was off runs once when SeaDive starts, then keeps its rhythm.
 pub async fn run_forever(engine: Arc<Engine>) {
@@ -239,7 +282,8 @@ pub async fn run_forever(engine: Arc<Engine>) {
         if let Err(e) = tick(&engine).await {
             tracing::warn!("schedules: {e}");
         }
-        tokio::time::sleep(Duration::from_secs(15)).await;
+        crate::report::at_its_hour(&engine).await;
+        tokio::time::sleep(Duration::from_secs(10)).await;
     }
 }
 
@@ -250,7 +294,47 @@ pub async fn tick(engine: &Arc<Engine>) -> Result<usize> {
     if busy {
         return Ok(0);
     }
-    let Some(i) = list.iter().position(|s| due(s, now)) else { return Ok(0) };
+    let mut why = String::new();
+    let mut hit = list.iter().position(|s| due(s, now));
+    if hit.is_none() {
+        for (i, s) in list.iter_mut().enumerate().filter(|(_, s)| s.enabled) {
+            let w = match s.when.parse::<When>() {
+                Ok(w) => w,
+                // The folder was deleted or its drive is not there.
+                Err(e) => {
+                    let e = format!("not watching: {e}");
+                    if s.last_result.as_ref() != Some(&e) {
+                        set_result(&s.id, &e)?;
+                    }
+                    continue;
+                }
+            };
+            // Mail is asked for less often: every look goes over the internet.
+            if !w.is_trigger() || matches!(w, When::Email { .. }) && !mail_time() {
+                continue;
+            }
+            match crate::triggers::look(&s.id, &w).await {
+                Ok(Some(news)) => {
+                    why = news;
+                    hit = Some(i);
+                    break;
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    let e = format!("not watching: {e:#}");
+                    if s.last_result.as_ref() != Some(&e) {
+                        tracing::warn!("{}: {e}", s.when);
+                        set_result(&s.id, &e)?;
+                    }
+                }
+            }
+        }
+    }
+    let Some(i) = hit else { return Ok(0) };
+    list = load();
+    if i >= list.len() {
+        return Ok(0);
+    }
     let s = list[i].clone();
     let when: When = s.when.parse()?;
     list[i].last_run = Some(now.to_rfc3339_opts(chrono::SecondsFormat::Secs, false));
@@ -273,7 +357,7 @@ pub async fn tick(engine: &Arc<Engine>) -> Result<usize> {
         engine.clone(),
         planners,
         decider,
-        s.task.clone(),
+        format!("{}{why}", s.task),
         crate::agent::RunOpts { speak: s.speak, max_steps: None, alongside: false, ..Default::default() },
     );
     // Wait for it, then keep the result next to the schedule.
@@ -287,11 +371,7 @@ pub async fn tick(engine: &Arc<Engine>) -> Result<usize> {
             .filter(|r| !matches!(r.state.as_str(), "running" | "queued"))
             .map(|r| r.result.clone());
         if let Some(result) = done {
-            let mut list = load();
-            if let Some(x) = list.iter_mut().find(|x| x.id == s.id) {
-                x.last_result = Some(result.chars().take(500).collect());
-            }
-            save(&list)?;
+            set_result(&s.id, &result)?;
             return Ok(1);
         }
     }

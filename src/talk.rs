@@ -53,7 +53,7 @@ pub fn parse(reply: &str) -> Reply {
     r
 }
 
-fn situation(e: &Engine) -> String {
+pub fn situation(e: &Engine) -> String {
     let mut v: Vec<_> = e.tasks.lock().unwrap().values().filter(|t| t.parent.is_none()).cloned().collect();
     v.sort_by_key(|t| std::cmp::Reverse(t.started_ms));
     if v.is_empty() {

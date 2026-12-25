@@ -62,6 +62,10 @@ pub async fn test(address: &str) -> Result<()> {
     .await
 }
 
+pub async fn report(address: &str, text: &str) -> Result<()> {
+    send(address, "Today with SeaDive", text, false, Value::Null).await
+}
+
 /// Watches the tasks and questions and tells the phone.
 pub async fn run_forever(engine: Arc<Engine>) {
     let mut events = engine.prompts.events.subscribe();

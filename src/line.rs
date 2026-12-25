@@ -161,6 +161,14 @@ pub fn open_line(profile: &Path) -> Option<Arc<Line>> {
     l.iter().find(|(p, l)| p == profile && l.alive()).map(|(_, l)| l.clone())
 }
 
+/// Closes the browsers this program holds, so sign-ins are written to disk.
+pub async fn close_all() {
+    let l: Vec<Arc<Line>> = LINES.lock().unwrap().iter().filter(|x| x.1.private).map(|x| x.1.clone()).collect();
+    for l in l {
+        l.close_browser().await;
+    }
+}
+
 pub struct Start<'a> {
     pub exe: &'a str,
     pub profile: &'a Path,

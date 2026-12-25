@@ -15,7 +15,7 @@ jobs:
     strategy:
       matrix:
         include:
-          - { os: windows-latest, target: x86_64-pc-windows-msvc, bin: seadive.exe }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc, bin: seadive.exe, app: seadive-app.exe }
           - { os: macos-latest, target: aarch64-apple-darwin, bin: seadive }
           - { os: macos-latest, target: x86_64-apple-darwin, bin: seadive }
           - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu, bin: seadive }
@@ -34,7 +34,7 @@ jobs:
         shell: bash
         run: |
           mkdir dist
-          cp target/${{ matrix.target }}/release/${{ matrix.bin }} README.md CHANGELOG.md LICENSE-MIT LICENSE-APACHE NOTICE seadive.example.toml dist/
+          cp target/${{ matrix.target }}/release/${{ matrix.bin }} ${{ matrix.app && format('target/{0}/release/{1}', matrix.target, matrix.app) }} README.md CHANGELOG.md LICENSE-MIT LICENSE-APACHE NOTICE seadive.example.toml dist/
           cp -r skills dist/
           cd dist
           if [ "${{ runner.os }}" = "Windows" ]; then 7z a ../seadive-${{ matrix.target }}.zip .; else tar czf ../seadive-${{ matrix.target }}.tar.gz *; fi
@@ -56,9 +56,9 @@ jobs:
           path: win
       - run: |
           sudo apt-get update && sudo apt-get install -y nsis
-          unzip -q win/*.zip seadive.exe -d win
+          unzip -q win/*.zip seadive.exe seadive-app.exe -d win
           version=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
-          makensis -V2 -WX -DVERSION="$version" -DEXE="$PWD/win/seadive.exe" -DOUT="$PWD/SeaDive-Setup.exe" packaging/windows.nsi
+          makensis -V2 -WX -DVERSION="$version" -DEXE="$PWD/win/seadive.exe" -DAPP="$PWD/win/seadive-app.exe" -DOUT="$PWD/SeaDive-Setup.exe" packaging/windows.nsi
       - uses: actions/upload-artifact@v7
         with:
           name: seadive-setup

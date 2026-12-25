@@ -165,6 +165,11 @@ fn put_in_place(data: &[u8], name: &str, exe: &Path) -> Result<()> {
     if !new.is_file() {
         bail!("the update has no program in it");
     }
+    // The starter without a black window, for an installation that has none yet.
+    let starter = if name.ends_with(".zip") { "seadive-app.exe" } else { "seadive-app" };
+    if tmp.join(starter).is_file() && !dir.join(starter).exists() {
+        let _ = std::fs::rename(tmp.join(starter), dir.join(starter));
+    }
     // A running program can be renamed but not overwritten on Windows.
     let old = old_name(exe);
     let _ = std::fs::remove_file(&old);

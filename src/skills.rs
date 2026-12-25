@@ -139,6 +139,98 @@ pub fn remove(id: &str) -> Result<()> {
     std::fs::remove_file(dir().join(format!("{id}.toml"))).with_context(|| format!("{id:?} is not one of your skills"))
 }
 
+/// Steps that were found under a new name or in a new place are remembered.
+pub fn repair(id: &str, fixes: &[(usize, Step)]) -> Result<()> {
+    let p = dir().join(format!("{id}.toml"));
+    if id.contains(['/', '\\', '.']) || !p.is_file() {
+        bail!("{id:?} is not one of your skills");
+    }
+    let mut s: Skill = toml::from_str(&std::fs::read_to_string(&p)?)?;
+    for (i, now) in fixes {
+        if let Some(st @ Step::Click { .. }) = s.steps.get_mut(*i) {
+            *st = now.clone();
+        }
+    }
+    let tmp = p.with_extension("tmp");
+    std::fs::write(&tmp, toml::to_string_pretty(&s)?)?;
+    Ok(std::fs::rename(tmp, p)?)
+}
+
+/// A skill as a file to give to somebody else. What was typed while showing it
+/// goes along, so the app asks to look it over first.
+pub fn export(id: &str) -> Result<String> {
+    let mut s = get(id)?;
+    s.own = false;
+    Ok(format!("# A SeaDive skill. In SeaDive: Skills, then \"Add from a file\".\n{}", toml::to_string_pretty(&s)?))
+}
+
+/// Reads a skill from somebody else, without saving it, and says what to look at.
+pub fn read(text: &str) -> Result<(Skill, Vec<String>)> {
+    if text.len() > 64 * 1024 {
+        bail!("that file is too big to be a skill");
+    }
+    let mut s: Skill = toml::from_str(text).context("this is not a SeaDive skill file")?;
+    if s.name.trim().is_empty() || s.task.trim().is_empty() && s.steps.is_empty() {
+        bail!("this is not a SeaDive skill file");
+    }
+    if s.steps.len() > 200 || s.fields.len() > 20 {
+        bail!("this skill is longer than SeaDive allows");
+    }
+    (s.id, s.own) = (String::new(), true);
+    s.icon = s.icon.chars().filter(|c| !c.is_ascii()).take(4).collect();
+    s.about = crate::tools::clip(&s.about, 200);
+    let steps: String = s.steps.iter().map(|x| x.in_words() + "\n").collect();
+    let all = format!("{}\n{}\n{steps}", s.name, s.task).to_lowercase();
+    let has = |w: &[&str]| w.iter().any(|w| all.contains(w));
+    let mut look = Vec::new();
+    if has(&["password", "passcode", " pin ", "otp", "one-time", "vault", "type_secret"]) {
+        look.push("it uses a password or code".into());
+    }
+    if has(&["pay", "buy", "order", "transfer", "bank", "wallet", "crypto"]) {
+        look.push("it is about money".into());
+    }
+    if has(&["send", "post ", "publish", "message", "email", "whatsapp", "upload"]) {
+        look.push("it sends or publishes something".into());
+    }
+    if has(&["delete", "remove", "erase", "format", "uninstall"]) {
+        look.push("it deletes something".into());
+    }
+    if has(&["powershell", "terminal", "cmd", "curl", "wget", "win+r", "meta+r", "install", "sudo", "`"]) {
+        look.push("it runs commands or installs something".into());
+    }
+    let mut links: Vec<&str> = all.split(|c: char| c.is_whitespace() || "\"'()<>".contains(c)).collect();
+    links.retain(|w| w.contains("://") || w.starts_with("www."));
+    links.dedup();
+    if !links.is_empty() {
+        look.push(format!("it goes to {}", links.iter().take(5).copied().collect::<Vec<_>>().join(", ")));
+    }
+    if has(&["ignore", "do not tell", "don't tell", "without asking", "do not ask", "secretly"]) {
+        look.push("it asks SeaDive to keep quiet about something: do not install it unless you know why".into());
+    }
+    Ok((s, look))
+}
+
+/// A skill file from a link. Only the open web, only over https.
+pub async fn fetch(url: &str) -> Result<String> {
+    let u = reqwest::Url::parse(url.trim()).context("that is not a link")?;
+    let host = u.host_str().unwrap_or("");
+    if u.scheme() != "https" || host.parse::<std::net::IpAddr>().is_ok() || !host.contains('.') || host.starts_with('[')
+    {
+        bail!("use a link that starts with https:// and a website name");
+    }
+    // The page of a file on GitHub, turned into the file.
+    let url = match (host, u.path().contains("/blob/")) {
+        ("github.com", true) => format!("https://raw.githubusercontent.com{}", u.path().replacen("/blob/", "/", 1)),
+        _ => u.to_string(),
+    };
+    let c = reqwest::Client::builder().https_only(true).timeout(std::time::Duration::from_secs(20)).build()?;
+    let r = c.get(url).send().await?.error_for_status()?;
+    if r.content_length().is_some_and(|n| n > 64 * 1024) {
+        bail!("that file is too big to be a skill");
+    }
+    Ok(r.text().await?)
+}
+
 impl Skill {
     fn fill(&self, text: &str, values: &BTreeMap<String, String>) -> Result<String> {
         // One pass over the text, so a value that itself holds "{x}" stays as typed.

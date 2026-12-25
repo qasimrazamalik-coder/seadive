@@ -132,7 +132,7 @@ const WILD: [char; 3] = ['*', '?', '['];
 /// Whether a command names a secret in SeaDive's data folder, written out or with wildcards.
 fn names_secret(command: &str) -> bool {
     let folder = Config::data_dir().file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
-    let secret = ["token", "keys.dat", "vault.sdv", "vault.key"];
+    let secret = ["token", "keys.dat", "google.dat", "vault.sdv", "vault.key"];
     let ends = |c: char| c.is_whitespace() || ";|&\"'()=<>`".contains(c);
     command.replace('\\', "/").to_lowercase().split(ends).any(|w| {
         let parts: Vec<&str> = w.split('/').filter(|p| !p.is_empty()).collect();
@@ -171,7 +171,7 @@ fn enters_data(command: &str) -> bool {
 pub fn command_touches_own(command: &str, cfg: &Config) -> bool {
     static WORDS: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
-            r"(?i)(vault\.(sdv|key)|DevToolsActivePort|/json/(list|version)|:\d{4,5}/json\b|/devtools/(page|browser)|\bkeys\.dat|\.sdv\b|browser-profile|/v1/(settings|answer|events|keys|brains|open|download|undo|skills|teach|talk|phone|update)|\bSEADIVE_(HOME|AUTONOMY|VAULT\w*|MODE)\b|\bseadive(\.exe)?['\x22]?\s+(--\S+\s+\S+\s+)*(vault|config|serve|ui|daemon|run|act|listen|skills|undo|update|signin|teach)\b)",
+            r"(?i)(vault\.(sdv|key)|DevToolsActivePort|/json/(list|version)|:\d{4,5}/json\b|/devtools/(page|browser)|\bkeys\.dat|\.sdv\b|browser-profile|/v1/(settings|answer|events|keys|brains|open|download|undo|skills|teach|talk|live|google|report|setup|phone|update)|\bSEADIVE_(HOME|AUTONOMY|VAULT\w*|MODE)\b|\bseadive(\.exe)?['\x22]?\s+(--\S+\s+\S+\s+)*(vault|config|serve|ui|daemon|run|act|listen|skills|undo|update|signin|teach)\b)",
         )
         .unwrap()
     });

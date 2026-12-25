@@ -37,7 +37,11 @@ fn read() -> Result<BTreeMap<String, String>> {
 }
 
 fn write(m: &BTreeMap<String, String>) -> Result<()> {
-    let p = path();
+    write_private(&path(), &crate::vault::protect(&serde_json::to_vec(m)?)?).context("saving the key")
+}
+
+/// A file only you can read, never half written.
+pub fn write_private(p: &std::path::Path, data: &[u8]) -> Result<()> {
     std::fs::create_dir_all(Config::data_dir())?;
     let tmp = p.with_extension("new");
     let _ = std::fs::remove_file(&tmp);
@@ -49,8 +53,8 @@ fn write(m: &BTreeMap<String, String>) -> Result<()> {
         o.mode(0o600);
     }
     use std::io::Write;
-    o.open(&tmp)?.write_all(&crate::vault::protect(&serde_json::to_vec(m)?)?)?;
-    std::fs::rename(&tmp, &p).context("saving the key")
+    o.open(&tmp)?.write_all(data)?;
+    Ok(std::fs::rename(&tmp, p)?)
 }
 
 /// The environment wins, then a key saved in the app.

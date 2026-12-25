@@ -885,7 +885,7 @@ impl Engine {
                 | Cmd::ReadText { .. }
                 | Cmd::ClipboardGet
                 | Cmd::Windows
-        );
+        ) || matches!(cmd, Cmd::Google { what, .. } if !matches!(what.as_str(), "gmail_draft" | "calendar_add"));
         // SeaDive's own vault, keys and settings are not the model's business.
         let own = match cmd {
             Cmd::Shell { command } => crate::privacy::command_touches_own(command, cfg),
@@ -992,6 +992,7 @@ impl Engine {
                 Cmd::MakeDir { path: p } => tools::make_dir(&path(&p)),
                 Cmd::Delete { path: p } => tools::trash(&path(&p)),
                 Cmd::MoveFile { from, to } => tools::move_path(&path(&from), &path(&to)),
+                Cmd::Google { what, args } => crate::google::run(&what, &args).await,
                 Cmd::BrowserOpen { url } => self.with_browser(cfg, async move |b| b.open(&url).await).await,
                 Cmd::BrowserRead { part } => self.with_browser(cfg, async move |b| b.read(part, 5000).await).await,
                 Cmd::BrowserFind { text } => self.with_browser(cfg, async move |b| b.search(&text).await).await,

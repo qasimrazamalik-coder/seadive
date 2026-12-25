@@ -1,5 +1,5 @@
 ; The Windows installer: one file, no admin rights, installed for you only.
-;   makensis -DVERSION=0.9.0 -DEXE=path\to\seadive.exe -DOUT=SeaDive-Setup.exe packaging\windows.nsi
+;   makensis -DVERSION=0.9.0 -DEXE=path\to\seadive.exe -DAPP=path\to\seadive-app.exe -DOUT=SeaDive-Setup.exe packaging\windows.nsi
 ; It uses the same folder as install.ps1, so either one can update the other.
 Unicode true
 Target amd64-unicode
@@ -82,6 +82,10 @@ Section
     ${EndIf}
   ${EndIf}
   File "/oname=seadive.exe" "${EXE}"
+  ; It may be running; then the old one stays, it only starts the program next to it.
+  SetOverwrite try
+  File "/oname=seadive-app.exe" "${APP}"
+  SetOverwrite on
   ClearErrors
   Delete "$INSTDIR\bin\seadive.exe.old"
   ${If} ${Errors}
@@ -109,8 +113,8 @@ Section
     SendMessage ${HWND_BROADCAST} ${WM_WININICHANGE} 0 "STR:Environment" /TIMEOUT=2000
   ${EndIf}
 
-  CreateShortcut "$SMPROGRAMS\SeaDive.lnk" "$INSTDIR\bin\seadive.exe" "ui" "$INSTDIR\seadive.ico" 0 SW_SHOWMINIMIZED "" "Open SeaDive"
-  CreateShortcut "$DESKTOP\SeaDive.lnk" "$INSTDIR\bin\seadive.exe" "ui" "$INSTDIR\seadive.ico" 0 SW_SHOWMINIMIZED "" "Open SeaDive"
+  CreateShortcut "$SMPROGRAMS\SeaDive.lnk" "$INSTDIR\bin\seadive-app.exe" "" "$INSTDIR\seadive.ico" 0 SW_SHOWNORMAL "" "Open SeaDive"
+  CreateShortcut "$DESKTOP\SeaDive.lnk" "$INSTDIR\bin\seadive-app.exe" "" "$INSTDIR\seadive.ico" 0 SW_SHOWNORMAL "" "Open SeaDive"
   !insertmacro PATH_EDIT "$$p+=$$b"
 
   WriteUninstaller "$INSTDIR\uninstall.exe"
@@ -130,6 +134,7 @@ Section "Uninstall"
   ClearErrors
   Delete "$INSTDIR\bin\seadive.exe.old"
   Delete "$INSTDIR\bin\seadive.exe"
+  Delete "$INSTDIR\bin\seadive-app.exe"
   ${If} ${Errors}
     MessageBox MB_ICONEXCLAMATION|MB_OK "SeaDive is still open. Close it and uninstall again." /SD IDOK
     Abort

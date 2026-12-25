@@ -13,7 +13,7 @@ pub fn positions(space: CoordSpace, img_w: u32, img_h: u32) -> String {
 
 /// Which language to answer in. Spoken Urdu is written in its own script, because
 /// voices pronounce that right and read Latin letters as English.
-fn language(cfg: &Config, spoken: bool) -> String {
+pub fn language(cfg: &Config, spoken: bool) -> String {
     let l = cfg.reply_language.trim();
     let auto = l.is_empty() || l.eq_ignore_ascii_case("auto");
     let mut s = if auto {
@@ -130,7 +130,7 @@ RULES
 - Write say, answer and ask text in {lang}.
 "#,
         lang = language(cfg, spoken)
-    )
+    ) + if crate::google::connected() { crate::google::COMMANDS } else { "" }
 }
 
 /// Where things are on the picture, for the list of controls.

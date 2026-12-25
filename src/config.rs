@@ -41,6 +41,10 @@ pub struct Config {
     /// Where shell commands run and relative paths start. Defaults to your home folder.
     pub workdir: Option<PathBuf>,
     pub shell_timeout_s: u64,
+    /// Show the plan first, so you can change the steps before a job starts.
+    pub plan_first: bool,
+    /// The day's report at this time, e.g. "20:00", in the app and on your phone.
+    pub report_at: Option<String>,
     /// Browser control. 0 is a private line that no other program can use; a number opens
     /// that port instead. Then: headless or visible, and the browser to start.
     pub browser_port: u16,
@@ -113,6 +117,9 @@ pub struct Config {
     pub voice_tone: String,
     /// The accent, e.g. "Pakistani" or "British". Empty = the voice's own.
     pub voice_accent: String,
+    /// Real-time voice: the Gemini Live model and its voice (Kore, Puck, Charon, Aoede...).
+    pub live_model: String,
+    pub live_voice: String,
     /// 1.0 is normal speed.
     pub voice_speed: f32,
     /// Speech to text as `vendor:model`, e.g. `compat:whisper-1@http://127.0.0.1:8000/v1`.
@@ -170,6 +177,8 @@ impl Default for Config {
             model_retries: 2,
             workdir: None,
             shell_timeout_s: 120,
+            plan_first: false,
+            report_at: None,
             browser_port: 0,
             browser_headless: false,
             browser_path: None,
@@ -207,6 +216,8 @@ impl Default for Config {
             tts_urdu: None,
             voice_tone: "auto".into(),
             voice_accent: String::new(),
+            live_model: "gemini-3.8-live".into(),
+            live_voice: "Kore".into(),
             voice_speed: 1.0,
             stt: None,
             reply_language: "auto".into(),

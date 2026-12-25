@@ -73,6 +73,10 @@ pub struct RunOpts {
     pub parent: Option<String>,
     /// Steps the person showed, repeated without any AI as far as they go.
     pub replay: Option<Vec<crate::skills::Step>>,
+    /// The skill those steps belong to; it learns when a button has moved.
+    pub skill: Option<String>,
+    /// Show the plan and wait for the person before starting.
+    pub plan: bool,
 }
 
 struct TaskScope<'a>(&'a Engine);
@@ -219,8 +223,17 @@ async fn run_inner(
     let mut history: Vec<String> = Vec::new();
     if let Some(steps) = &opts.replay {
         emit(tx, Event::Status { text: format!("repeating the {} steps you showed, no AI needed", steps.len()) });
-        let (n, why) = crate::teach::replay(engine, steps, tx).await;
+        let mut fixed = Vec::new();
+        let (n, why) = crate::teach::replay(engine, steps, planners, &mut fixed, tx).await;
         let Some(why) = why else {
+            // Only a job that went through to the end proves that the new button was the right one.
+            if let Some(id) = opts.skill.as_ref().filter(|_| !fixed.is_empty()) {
+                if crate::skills::repair(id, &fixed).is_ok() {
+                    let now: Vec<String> = fixed.iter().map(|f| f.1.in_words()).collect();
+                    let text = format!("did all {n} steps; learned what changed: {}", now.join("; "));
+                    return finish(State::Done, text, 0, answers);
+                }
+            }
             return finish(State::Done, format!("did all {n} steps the way you showed"), 0, answers);
         };
         if engine.guard.is_stopped() {
@@ -272,6 +285,27 @@ async fn run_inner(
     let mut screen_used = false;
     let mut stuck = 0u32;
     let mut limited = false;
+
+    if (opts.plan || cfg.plan_first && engine.prompts.has_ui() && !opts.alongside && opts.parent.is_none())
+        && opts.replay.is_none()
+    {
+        match make_plan(&cfg, planners, task).await {
+            Ok(plan) => {
+                let _pause = engine.guard.suspend();
+                match engine.prompts.plan(&plan).await {
+                    Some(p) => {
+                        emit(tx, Event::Status { text: format!("the plan:\n{p}") });
+                        notes.push(format!(
+                            "the user approved this plan; follow it, and say so when a step cannot be done:\n{}",
+                            crate::tools::clip(&p, 2000)
+                        ));
+                    }
+                    None => return finish(State::Stopped, "you did not start the plan".into(), 0, answers),
+                }
+            }
+            Err(e) => emit(tx, Event::Status { text: format!("no plan ({e:#}); starting without one") }),
+        }
+    }
 
     while step < max_steps {
         match engine.guard.check() {
@@ -475,6 +509,28 @@ async fn run_inner(
         }
     }
     finish(State::OutOfSteps, format!("stopped after {limit} steps without finishing"), step, answers)
+}
+
+/// A few short steps in the person's own language, before anything is touched.
+async fn make_plan(cfg: &crate::config::Config, planners: &[Provider], task: &str) -> anyhow::Result<String> {
+    let p = planners.iter().find(|p| !p.resting()).ok_or_else(|| anyhow::anyhow!("no AI is free"))?;
+    let system = format!(
+        "You plan a job on the user's {} computer before it starts. Write 2 to 8 short numbered steps, each one thing somebody can check. Put what cannot be undone (sending, paying, deleting) in its own step. Write in {}. Only the numbered steps, nothing else.",
+        std::env::consts::OS,
+        prompts::language(cfg, false)
+    );
+    let r = p.complete(&Request { system: &system, text: &format!("TASK: {task}"), jpeg: None }).await?;
+    let r = crate::provider::no_thoughts(&r);
+    let steps: Vec<&str> = r
+        .lines()
+        .map(|l| l.trim().trim_start_matches(['*', '-', '•', ' ']))
+        .filter(|l| l.chars().next().is_some_and(|c| c.is_numeric()))
+        .take(10)
+        .collect();
+    if steps.is_empty() {
+        anyhow::bail!("the AI wrote none");
+    }
+    Ok(steps.join("\n"))
 }
 
 /// "find me a flight in the background" runs next to the other task. Returns the

@@ -182,6 +182,11 @@ pub enum Cmd {
         text: String,
     },
     BrowserTabs,
+    /// Gmail, Calendar and Drive, by the names in `google.rs`.
+    Google {
+        what: String,
+        args: Vec<String>,
+    },
     /// `which`: a number from browser_tabs, `new` or `close`.
     BrowserTab {
         which: String,
@@ -271,6 +276,7 @@ impl Cmd {
                 | Cmd::BrowserWait { .. }
                 | Cmd::BrowserTabs
                 | Cmd::BrowserTab { .. }
+                | Cmd::Google { .. }
                 | Cmd::Windows
                 | Cmd::Window { .. }
         )
@@ -295,6 +301,7 @@ impl Cmd {
                 | Cmd::BrowserWait { .. }
                 | Cmd::BrowserTabs
                 | Cmd::BrowserTab { .. }
+                | Cmd::Google { .. }
                 | Cmd::BrowserType { enter: true, .. }
         )
     }
@@ -421,6 +428,10 @@ impl fmt::Display for Cmd {
             Cmd::MakeDir { path } => write!(f, "mkdir {}", quote(path)),
             Cmd::Delete { path } => write!(f, "delete {}", quote(path)),
             Cmd::MoveFile { from, to } => write!(f, "move_file {} {}", quote(from), quote(to)),
+            Cmd::Google { what, args } => {
+                write!(f, "{what}")?;
+                args.iter().try_for_each(|a| write!(f, " {}", quote(a)))
+            }
             Cmd::BrowserOpen { url } => write!(f, "browser_open {}", quote(url)),
             Cmd::BrowserRead { part: 1 } => write!(f, "browser_read"),
             Cmd::BrowserRead { part } => write!(f, "browser_read {part}"),
@@ -741,6 +752,27 @@ pub fn parse_line(raw: &str) -> Result<Option<Cmd>> {
             let from = path_arg(&a.need_str("from")?);
             let to = path_arg(&a.need_str("to")?);
             Cmd::MoveFile { from, to }
+        }
+        "gmail_search" | "gmail_read" | "gmail_draft" | "calendar_list" | "calendar_add" | "drive_search"
+        | "drive_read" => {
+            let least = match verb.as_str() {
+                "calendar_list" => 0,
+                "gmail_draft" => 3,
+                "calendar_add" => 2,
+                _ => 1,
+            };
+            let mut args = Vec::new();
+            while let (Some(t), true) = (a.toks.get(a.i).cloned(), args.len() < 3) {
+                a.i += 1;
+                args.push(match t {
+                    Tok::Str(s) => unescape(&s),
+                    Tok::Word(w) => w,
+                });
+            }
+            if args.len() < least {
+                bail!("{verb} needs {least} value(s), each in quotes");
+            }
+            Cmd::Google { what: verb.clone(), args }
         }
         "browser_open" | "browser_goto" | "browse" => Cmd::BrowserOpen { url: a.path()? },
         "browser_read" | "read_page" => Cmd::BrowserRead { part: a.number().map(|n| n.max(1.0) as u32).unwrap_or(1) },

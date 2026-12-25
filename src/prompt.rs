@@ -81,6 +81,15 @@ pub enum UiEvent {
     Update {
         version: String,
     },
+    /// What was done today.
+    Report {
+        text: String,
+    },
+    /// The live voice: what was heard, said or changed.
+    Live {
+        what: &'static str,
+        text: String,
+    },
     /// A download started in the app: a local model or a voice.
     Download {
         name: String,
@@ -208,7 +217,8 @@ impl PromptHub {
         let (tx, rx) = oneshot::channel();
         self.pending.lock().unwrap().insert(id.clone(), (kind, text.to_string(), tx));
         self.emit(UiEvent::Prompt { id: id.clone(), kind, text: text.to_string() });
-        let r = self.unless_stopped(tokio::time::timeout(Duration::from_secs(180), rx)).await;
+        let wait = Duration::from_secs(if kind == "plan" { 90 } else { 180 });
+        let r = self.unless_stopped(tokio::time::timeout(wait, rx)).await;
         self.pending.lock().unwrap().remove(&id);
         self.emit(UiEvent::PromptClosed { id });
         match r {
@@ -216,6 +226,8 @@ impl PromptHub {
             _ => Some(match kind {
                 "secret" => Answer::Secret(None),
                 "text" => Answer::Text(None),
+                // Nobody looked at the plan: the job was asked for, so it goes on.
+                "plan" => Answer::Text(Some(text.to_string())),
                 _ => Answer::Confirm(false),
             }),
         }
@@ -261,6 +273,34 @@ impl PromptHub {
             let mut s = String::new();
             std::io::stdin().read_line(&mut s).ok()?;
             Some(s.trim().to_string()).filter(|s| !s.is_empty())
+        });
+        self.unless_stopped(local).await?.ok().flatten()
+    }
+
+    /// Shows the plan before a job starts. Gives it back as the person left it, or
+    /// `None` when they said no. With nobody there the job goes on with the plan as it is.
+    pub async fn plan(&self, plan: &str) -> Option<String> {
+        let _one = self.unless_stopped(self.one.lock()).await?;
+        if self.has_ui() {
+            return match self.via_ui("plan", plan).await {
+                Some(Answer::Text(Some(t))) => Some(t.trim().to_string()).filter(|t| !t.is_empty()),
+                _ => None,
+            };
+        }
+        if self.fallback != Confirmer::Terminal || !std::io::stdin().is_terminal() {
+            return Some(plan.to_string());
+        }
+        let p = plan.to_string();
+        let local = tokio::task::spawn_blocking(move || {
+            eprint!("\n\x1b[1;36mThe plan\x1b[0m\n{p}\nEnter starts it, no stops it, or write what to change: ");
+            let _ = std::io::stderr().flush();
+            let mut s = String::new();
+            std::io::stdin().read_line(&mut s).ok()?;
+            match s.trim() {
+                "" | "yes" | "y" | "haan" | "ok" => Some(p),
+                "no" | "n" | "nahi" | "stop" => None,
+                change => Some(format!("{p}\nThe user changed this: {change}")),
+            }
         });
         self.unless_stopped(local).await?.ok().flatten()
     }
