@@ -19,6 +19,13 @@ Faster and more exact:
 - **It remembers how your apps behave,** for example which ones start slowly.
 - **Screen pictures on Windows come from the graphics card:** 8 ms instead of 42 ms on one laptop at 1920x1200.
 
+Safer:
+
+- A job with a step that may need your yes, such as sending, paying or deleting, is never repeated without the AI and its questions.
+- The bar offers **Yes** only for a question you can read as a whole, and only to your own click.
+- Text for a password field is not shown in steps or films.
+- Connecting another program keeps a copy of its settings and their access rights, and leaves a file it cannot read alone.
+
 
 ## 0.10.0 (beta)
 
