@@ -16,17 +16,22 @@ Browser  browser_open "url" | browser_read [part] | browser_find "words" | brows
          browser_wait "text" | browser_tabs | browser_tab 2 | browser_tab new | browser_tab close
 Windows  windows | focus_window "title" | maximize_window | minimize_window | restore_window | close_window
 See      read_text [X Y W H] | clipboard_get | clipboard_set "text"
+Google   gmail_search "words" [N] | gmail_read "id" | gmail_draft "to" "subject" "text" | calendar_list [days] | calendar_add "title" "2026-12-31 15:00" [minutes]
+         drive_search "words" | drive_read "id"      (only when Google is connected; nothing is sent or deleted)
 Files    run "command" | write_file "path" "content" | read_file | list | mkdir | move_file | delete
 Talk     say "…" | answer "…" | ask "…" | note "a fact to keep for this task" | done "…"
 ```
 
-Some requests need no model at all and run in a fraction of a millisecond. Examples: "scroll down", "new tab", "zoom in", "go back", "open github.com", `press ctrl+t`, and Roman Urdu like "neeche scroll karo".
+Some requests need no model at all and run in a fraction of a millisecond. Examples: "scroll down", "new tab", "zoom in", "go back", "open github.com", `press ctrl+t`, Roman Urdu like "neeche scroll karo" and Urdu like "نیا ٹیب کھولو".
 
 ## Commands you run
 
 | Command | What it does |
 |---|---|
+| `seadive app` | Opens the app in its own window; on Windows with an icon next to the clock |
 | `seadive ui` | Opens the app in your browser |
+| `seadive setup` | Tries the AIs that are ready here and chooses the best one that can see |
+| `seadive report [day]` | What was done, how long it took and where the time goes |
 | `seadive run "…"` | Does one task |
 | `seadive stop` | Stops every running task |
 | `seadive doctor` | Checks capture, input, model and voice |

@@ -17,6 +17,9 @@ Run `seadive doctor` first. It checks capture, input, your model and voice, and 
 | No model found | Start Ollama, or set your API key and open a new terminal. |
 | It clicks the wrong place | Try a larger model. If clicks are off by a steady amount, set `coords = "norm-1000"` for models that use a 0-1000 grid. |
 | "does not fit in this computer's free memory" | Close programs and browser tabs. On Windows, also keep some gigabytes free on drive C: its memory file lives there. Or use `ollama:qwen3-vl:4b`. |
+| "locked space for commands: off" on Linux | Install `bubblewrap` (`sudo apt install bubblewrap`), then run `seadive doctor` again. |
+| "another SeaDive program is using the signed-in browser" | Close the other SeaDive, or give the task to that one. |
+| The app opens no window | Run `seadive app` in a terminal; it says why. |
 | Buttons have no numbers | Numbers need the app's accessibility support. On macOS, allow **Accessibility** for your terminal. |
 | Black or empty screenshot on Mac | Allow **Screen Recording** for your terminal, then restart it. |
 | It cannot click on Mac | Allow **Accessibility** for your terminal. |

@@ -25,7 +25,7 @@ struct Cli {
     /// Use the built-in simulated app instead of the real screen.
     #[arg(long, global = true)]
     fake: bool,
-    /// What to control: desktop, android or android:<serial>. Overrides the config.
+    /// What to control: desktop, phone (helper app, Wi-Fi), android or android:<serial> (cable). Overrides the config.
     #[arg(long, global = true)]
     device: Option<String>,
     #[command(subcommand)]
@@ -583,13 +583,15 @@ fn start_desk(device: &str) -> Result<DeskHandle> {
     let device = device.trim().to_string();
     if device == "fake" {
         DeskHandle::spawn(|| Ok(Box::new(Fake::default()) as Box<dyn Desktop>))
+    } else if device == "phone" {
+        DeskHandle::spawn(|| Ok(Box::new(seadive::phone::Phone::new()?) as Box<dyn Desktop>))
     } else if let Some(rest) = device.strip_prefix("android") {
         let serial = rest.strip_prefix(':').filter(|s| !s.is_empty()).map(String::from);
         DeskHandle::spawn(move || Ok(Box::new(seadive::android::Android::new(serial)?) as Box<dyn Desktop>))
     } else if device.is_empty() || device == "desktop" {
         DeskHandle::spawn(|| Ok(Box::new(Native::new()?) as Box<dyn Desktop>))
     } else {
-        bail!("unknown device {device:?}: use desktop, android or android:<serial>")
+        bail!("unknown device {device:?}: use desktop, phone, android or android:<serial>")
     }
 }
 
@@ -689,6 +691,20 @@ fn keep_handles_private() {
     for h in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
         // Failing only means the old behaviour.
         unsafe { SetHandleInformation(GetStdHandle(h), HANDLE_FLAG_INHERIT, 0) };
+    }
+}
+
+/// The app opens also when the phone it should work on is away: the way back to
+/// this computer is in its settings.
+fn app_engine(mut cfg: Config) -> Result<std::sync::Arc<Engine>> {
+    let phone = cfg.device == "phone";
+    match engine(cfg.clone(), Confirmer::Dialog, true) {
+        Err(e) if phone => {
+            eprintln!("{e:#}\nSeaDive works on this computer until the phone is back.");
+            cfg.device = "desktop".into();
+            engine(cfg, Confirmer::Dialog, true)
+        }
+        r => r,
     }
 }
 
@@ -949,7 +965,7 @@ async fn main() -> Result<()> {
                 let _ = seadive::desk::open_with_os(&url);
                 return Ok(());
             }
-            let e = engine(cfg, Confirmer::Dialog, true)?;
+            let e = app_engine(cfg)?;
             helpers(&e);
             tokio::spawn(seadive::suggest::run_forever(e.clone()));
             seadive::api::serve(e, &bind, token, phone, true).await?;
@@ -962,7 +978,7 @@ async fn main() -> Result<()> {
                 seadive::app::open_window(&url, browser.as_deref());
                 return Ok(());
             }
-            let e = engine(cfg, Confirmer::Dialog, true)?;
+            let e = app_engine(cfg)?;
             helpers(&e);
             tokio::spawn(seadive::suggest::run_forever(e.clone()));
             let port = bind.parse::<std::net::SocketAddr>()?.port();

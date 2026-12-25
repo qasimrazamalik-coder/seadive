@@ -18,6 +18,9 @@ SeaDive is an open-source computer-use agent: you give it a task in plain words 
 | **Split a big job** | Tick **Split between workers**. The model cuts the job into two to four parts that do not need each other, each runs in the background, and you get one result. Good for "compare these three shops", not for one long form. |
 | **Ready-made skills** | Ten jobs behind the squares button: summarise my email, draft a reply, make an invoice, find jobs, fill in an application, tidy a folder, research a question, compare prices, copy a list into a website, explain my screen. |
 | **Learn by watching** | Press **Show it a new job**, do it once, and check the list of steps. It repeats them without an AI. When a button has moved or changed, the AI takes over from there. Passwords are not recorded; it asks for them. Windows, macOS and Linux X11. On Linux, click into each field of a login page: when it cannot tell the fields apart, it treats the text as a password. |
+| **Repair taught jobs** | When a button has a new name or place, SeaDive finds it by its name, or asks the AI for that one step, and goes on without it. After the job went through to the end, the skill remembers. A name that is riskier than before ("Delete all" for "Delete") is never taken by itself. |
+| **Share skills** | **Save as a file to share** makes a small text file. **Add from a file or link** shows every step first and points out money, passwords, sending, deleting, commands and links. |
+| **Show the plan first** | Tick **Show me the plan first**. Change, remove or add steps and press Start. After 90 seconds it starts by itself. |
 | **Undo** | After a task, **Undo** puts back files that SeaDive's own file commands wrote, moved or deleted. A file you changed afterwards is left alone. What a shell command or an app did cannot be undone; the result says so. |
 | **Sign in with no hands** | An encrypted vault holds your passwords, PINs and authenticator keys. After one check (Windows Hello face or fingerprint, a Linux fingerprint reader, your own face or voice check, or a spoken passphrase) SeaDive types them and makes the 6-digit 2FA codes itself. It can also read codes texted to your Android phone, create strong passwords at sign-up and set up 2FA. Each value only goes to the site or app it belongs to, and the model never sees it. |
 | **Ask before what matters** | By default, payments and destructive commands ask "Are you sure?" (see [Safety](safety.md) for the levels). You can answer by voice ("yes" / "haan", "no" / "nahi"). |
@@ -31,6 +34,9 @@ SeaDive is an open-source computer-use agent: you give it a task in plain words 
 | **Work beside you** | With `background = true`, SeaDive works only in its own hidden browser, files and the shell, and never moves your mouse. You keep using the computer while it works. |
 | **Every screen** | `monitor = "all"` sees and uses every monitor as one desktop; a number picks one. |
 | **Remember and learn** | Notes about you (typed, or imported from ChatGPT, Claude and GitHub) and the steps of finished tasks make the next similar task faster. |
+| **Start by itself** | **Settings → Do it by itself:** at a time, when a new file comes into a folder (`~/Downloads *.pdf`), or when a new email fits a Gmail search. |
+| **Report** | **Settings → Daily report** shows what was done, what failed and how long it took. Choose a time and it comes to the app and your phone. |
+| **Gmail, Calendar, Drive** | Direct and exact, after a [five-minute setup](google.md). |
 | **Run on a timetable** | "Every morning at 9, check my email and summarise it". Runs in the background, starts with your computer. |
 | **Run anywhere** | Windows, macOS, Linux, and Android phones over ADB. The app works in your phone's browser over Wi-Fi and can be added to your home screen. |
 | **Plug into your AI** | Works with Claude Code, Codex, Claude Desktop, Cursor, Windsurf, Gemini CLI and VS Code over MCP, or as a skill. |
@@ -38,7 +44,8 @@ SeaDive is an open-source computer-use agent: you give it a task in plain words 
 ## On your phone
 
 - **Remote control your PC from your phone:** run `seadive ui --phone`, then open the printed `http://<your-pc>:8770/#token=…` link on your phone (same Wi-Fi), on Android or iPhone. Add it to the home screen and it opens like an app. You can watch the screen live, give tasks by voice, press Stop, and approve or type secrets.
-- **Control an Android phone:** turn on USB debugging (or pair it over Wi-Fi with `adb pair`), then:
+- **Control an Android phone without a cable:** with the [SeaDive Helper app](phone.md).
+- **Control an Android phone with ADB:** turn on USB debugging (or pair it over Wi-Fi with `adb pair`), then:
 
   ```sh
   seadive --device android run "open WhatsApp and read me the last message, bol ke batao"

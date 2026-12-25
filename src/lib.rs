@@ -40,6 +40,7 @@ pub mod memory;
 pub mod notify;
 pub mod ocr;
 pub mod overlay;
+pub mod phone;
 pub mod privacy;
 pub mod prompt;
 pub mod prompts;

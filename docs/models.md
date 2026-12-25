@@ -9,7 +9,7 @@ SeaDive works with any vision model that has an OpenAI-compatible, Anthropic or 
 
 ## The easy way: "Choose your AI"
 
-Open the app (`seadive ui`) and press ✨. There are four ways, and `seadive brains` shows which are ready.
+Open the app (`seadive app`) and press ✨. There are four ways, and `seadive brains` shows which are ready.
 
 | | Cost | Where your screen goes | What you do |
 |---|---|---|---|

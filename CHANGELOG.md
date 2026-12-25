@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.10.0 (beta)
+
+New:
+
+- **SeaDive is an app:** its own window, no black box, and on Windows an icon next to the clock to open it, stop everything or quit.
+- **The app in Urdu**, right to left. It follows your browser's language, or choose it in Settings.
+- **Real-time voice** with a free Gemini key: it answers while you talk, and you can cut in.
+- **Show me the plan first:** see the steps before a job starts and change them.
+- **Taught jobs repair themselves:** when a button has a new name or place, SeaDive finds it, goes on, and remembers.
+- **Start by itself:** a new file in a folder, or a new email, starts a job.
+- **Gmail, Calendar and Drive directly**, after a one-time setup. It reads, writes drafts and adds events; it cannot send or delete.
+- **Share skills** as a file. Before you add one, SeaDive shows every step and what to look at twice.
+- **Daily report:** what was done, what failed and how long it took, at the time you choose.
+- **One-minute setup:** it tries the AIs that are ready on your computer and picks the best one that can see (`seadive setup`).
+- **Android helper app:** use a phone over Wi-Fi without a cable.
+
+Safer:
+
+- **A locked space for commands.** What the AI runs in the shell cannot see saved passwords, keys, settings or the signed-in browser's files, however the command is written.
+- **The browser has a private line.** It no longer opens a port that other programs on the computer could use.
+- **Updates are signed.** The app refuses an update without SeaDive's signature for exactly that version.
+
+Better:
+
+- A page that crashes is loaded again instead of stopping the task. SeaDive could cause such crashes itself when it opened a page; that is fixed.
+- Background steps that only read text no longer take a picture. Anthropic models reuse the rules instead of reading them again every step.
+- `seadive report` shows where the time of a step goes.
+- More Urdu: short commands in Urdu script work at once, "ہاں" and "نہیں" answer questions, and about 60 more computer words are pronounced right.
+- Uses about 15 MB of memory while it waits (measured on Linux).
+
 ## 0.9.0 (beta) - 2026-12-25
 
 New:

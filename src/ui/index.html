@@ -532,6 +532,9 @@ body.closed main, body.closed header { opacity: .35; pointer-events: none; }
       <div id="gg-client"><small>Once only: Google wants a free "client ID". <a id="gg-help" href="https://github.com/qasimrazamalik-coder/seadive/blob/main/docs/google.md" target="_blank" rel="noopener">How to get it in 5 minutes</a></small>
         <input id="gg-id" aria-label="Client ID" placeholder="Client ID (ends with .apps.googleusercontent.com)"><input id="gg-secret" type="password" autocomplete="off" aria-label="Client secret" placeholder="Client secret" style="margin-top:6px"></div>
       <div class="row" style="margin:6px 0;justify-content:flex-start"><button class="btn" id="gg-go">Connect Google</button><button class="btn" id="gg-other" hidden>Use another client ID</button></div></div><small id="gg-trouble" role="status"></small></div>
+  <div class="field"><label>My phone</label><small>Use an Android phone over Wi-Fi, without a cable. Install SeaDive Helper on it and type what it shows.</small>
+    <div id="dv-pair"><input id="dv-at" aria-label="Address" placeholder="Address, like 192.168.1.7" style="margin-top:6px"><input id="dv-code" autocomplete="off" aria-label="Code" placeholder="Code from the phone" style="margin-top:6px"></div>
+    <div class="row" style="margin:6px 0;justify-content:flex-start;flex-wrap:wrap"><button class="btn" id="dv-go">Connect the phone</button><button class="btn" id="dv-use" hidden>Use the phone</button><button class="btn" id="dv-back" hidden>Use this computer</button><button class="btn" id="dv-no" hidden>Forget the phone</button></div></div>
   <div class="field"><label>Daily report</label><div class="row" style="justify-content:flex-start;margin-bottom:6px"><button class="btn" id="rp-open">Show today</button></div>
     <label style="text-transform:none" for="rp-at">Send it to me every day at</label><input id="rp-at" type="time" style="max-width:160px"><small>Empty means never. It comes here and, when alerts are on, to your phone.</small></div>
   <div class="field"><label>Memory</label>
@@ -1117,9 +1120,9 @@ const Sea = (() => {
   document.querySelectorAll('.seg button').forEach(b => b.onclick = () => { seg(b.parentElement.id, b.dataset.v); if (b.parentElement.id === 'seg-autonomy') $('autonomy-help').textContent = helpFor[b.dataset.v]; });
   const current = (id) => document.querySelector(`#${id} button.on`)?.dataset.v;
   function applySettings(s) {
-    $('chip-device').textContent = s.device === 'desktop' ? 'this computer' : s.device;
+    $('chip-device').textContent = ({ desktop: 'this computer', phone: 'my phone' })[s.device] || s.device;
     serverHears = s.stt; conf = s; $('f-strong').value = s.strong || ''; $('f-parallel').value = s.parallel; $('f-cheap').value = s.cheap || '';
-    $('plan').checked = !!s.plan_first; $('rp-at').value = s.report_at || ''; $('f-ui').value = store.get('seadive.ui', 'auto');
+    drawDevice(); $('plan').checked = !!s.plan_first; $('rp-at').value = s.report_at || ''; $('f-ui').value = store.get('seadive.ui', 'auto');
     drawPhone(s); $('up-auto').checked = s.check_updates;
     if (s.new_version) offerUpdate(s.new_version); $('teachbar').hidden = !s.teaching;
     const nice = { free: 'free AI', 'codex:default': 'ChatGPT plan' };
@@ -1403,6 +1406,13 @@ const Sea = (() => {
   $('rp-prev').onclick = () => { day.setDate(day.getDate() - 1); drawReport(); }; $('rp-next').onclick = () => { day.setDate(day.getDate() + 1); drawReport(); };
   $('rp-at').onchange = async () => { try { await post('/v1/settings', { report_at: $('rp-at').value }); toast('Saved'); } catch (e) { toast(e.message); } };
   $('plan').onchange = () => post('/v1/settings', { plan_first: $('plan').checked }).catch(e => toast(e.message));
+
+  // ---------- the phone as the screen SeaDive works on ----------
+  const drawDevice = () => { const has = conf.phone_paired, on = conf.device === 'phone'; $('dv-pair').hidden = $('dv-go').hidden = has; $('dv-use').hidden = !has || on; $('dv-back').hidden = !on; $('dv-no').hidden = !has || on; };
+  const device = (body, said) => async () => { try { const r = await post('/v1/device', body()); await loadSettings(); toast(said(r)); $('dv-code').value = ''; } catch (e) { toast(e.message); } };
+  once('dv-go', device(() => ({ do: 'pair', address: $('dv-at').value, code: $('dv-code').value }), r => 'Connected: ' + r.phone));
+  once('dv-use', device(() => ({ do: 'phone' }), () => 'Close and reopen SeaDive: it then works on your phone')); once('dv-back', device(() => ({ do: 'desktop' }), () => 'Close and reopen SeaDive: it then works on this computer'));
+  once('dv-no', device(() => ({ do: 'forget' }), () => 'The phone is forgotten'));
 
   // ---------- Google ----------
   let ggWait = null;

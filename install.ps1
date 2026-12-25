@@ -40,6 +40,8 @@ try {
         if (Test-Path $tmp) { Remove-Item -Recurse -Force $tmp }
         Expand-Archive $zip -DestinationPath $tmp -Force
         Copy-Item (Join-Path $tmp 'seadive.exe') $bin -Force
+        # It may be running; the old one does the same.
+        Copy-Item (Join-Path $tmp 'seadive-app.exe') $bin -Force -ErrorAction SilentlyContinue
         Copy-Item (Join-Path $tmp 'seadive.example.toml') $root -Force -ErrorAction SilentlyContinue
         $installed = $true
     }
@@ -78,6 +80,6 @@ if ($env:SEADIVE_CONNECT) {
 
 Write-Host ''
 Write-Host '  SeaDive is ready. Try:' -ForegroundColor Green
-Write-Host '    seadive ui                      # open the app'
+Write-Host '    seadive app                     # open the app'
 Write-Host '    seadive run "open notepad and write a poem about the sea"'
 Write-Host '    seadive connect claude-code --apply'

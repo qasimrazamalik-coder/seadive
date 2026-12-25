@@ -10,3 +10,8 @@
 .skipper/*
 !.skipper/receipts/
 website/out/
+!android/res/**
+/android/build/
+/android/*.apk
+*.p12
+*.pem

@@ -26,7 +26,7 @@ SeaDive is one program with no account. Pick your system below. It takes a few m
    ```
 
 3. Wait for "SeaDive is ready", then close PowerShell and open it again.
-4. Paste `seadive ui` and press **Enter**. The app opens in your browser.
+4. Paste `seadive app` and press **Enter**. The app opens in its own window.
 
 **Without installing**
 
@@ -46,7 +46,7 @@ The macOS version passes its automated tests on a real Mac, but it has not been 
    ```
 
 2. Open **System Settings > Privacy & Security** and allow your terminal under **Screen Recording** and **Accessibility**.
-3. Open a new Terminal window and paste `seadive ui`.
+3. Open a new Terminal window and paste `seadive app`.
 
 ## Linux
 
@@ -56,7 +56,7 @@ The macOS version passes its automated tests on a real Mac, but it has not been 
    curl -fsSL https://raw.githubusercontent.com/qasimrazamalik-coder/seadive/main/install.sh | sh
    ```
 
-2. Paste `seadive ui`.
+2. Paste `seadive app`.
 
 On GNOME or KDE, choose an **X11 / Xorg** session on the login screen. Wayland works on Sway and similar compositors and needs `grim`.
 
@@ -74,7 +74,7 @@ SeaDive needs one AI model that can see images.
 ```sh
 seadive doctor    # is everything ready?
 seadive demo      # watch a scripted task in a simulated app; it touches nothing
-seadive ui        # open the app
+seadive app        # open the app
 ```
 
 Then try something harmless: *"open notepad and write a haiku about the sea"*. To stop at any time, press **Esc** twice or the red **Stop** button.

@@ -14,11 +14,11 @@ REPO = "https://github.com/qasimrazamalik-coder/seadive"
 VERSION = re.search(r'^version = "(.+?)"', (ROOT / "Cargo.toml").read_text(encoding="utf-8"), re.M)[1]
 NAV = [
     ("Start", ["install", "faq", "troubleshooting", "feedback"]),
-    ("Use", ["features", "models", "voice", "vault", "mcp", "commands"]),
+    ("Use", ["features", "models", "voice", "vault", "google", "phone", "mcp", "commands"]),
     ("Understand", ["components", "safety", "privacy", "comparison", "limits"]),
 ]
 SHORT = dict(install="Install", faq="FAQ", troubleshooting="Troubleshooting", feedback="Feedback", features="Features",
-             models="Models", voice="Voice", vault="Vault", mcp="MCP and API", commands="Commands",
+             models="Models", voice="Voice", vault="Vault", google="Gmail, Calendar, Drive", phone="Android phone", mcp="MCP and API", commands="Commands",
              components="How it works", safety="Safety", privacy="Privacy", comparison="Comparison", limits="Limits and roadmap")
 AUTHOR = {"@type": "Person", "name": "Qasim Raza Malik", "url": "https://github.com/qasimrazamalik-coder"}
 

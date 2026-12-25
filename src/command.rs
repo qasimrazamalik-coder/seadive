@@ -905,7 +905,7 @@ fn from_urdu(r: &str) -> String {
         _ => {}
     }
     let known = |w: &&str| ["نیچے", "اوپر", "تھوڑا", "ذرا", "اسکرول", "سکرول", "کرو", "کریں", "جاؤ"].contains(w);
-    if words.iter().all(|w| known(&w)) {
+    if words.iter().all(known) {
         let few = if words.iter().any(|w| ["تھوڑا", "ذرا"].contains(w)) { " a little" } else { "" };
         match (words.contains(&"نیچے"), words.contains(&"اوپر")) {
             (true, false) => return format!("scroll down{few}"),

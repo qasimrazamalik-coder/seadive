@@ -35,7 +35,7 @@ pub fn language(cfg: &Config, spoken: bool) -> String {
 
 pub fn system(cfg: &Config, space: CoordSpace, img_w: u32, img_h: u32, has_elements: bool, spoken: bool) -> String {
     let coords = positions(space, img_w, img_h);
-    let android = cfg.device.starts_with("android");
+    let android = cfg.device.starts_with("android") || cfg.device == "phone";
     let mod_key = crate::command::platform_mod();
     let os = if android { "Android phone" } else { std::env::consts::OS };
     let shell = if cfg!(windows) { "PowerShell" } else { "sh" };

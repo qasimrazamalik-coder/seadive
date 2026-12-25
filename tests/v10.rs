@@ -166,7 +166,7 @@ async fn the_plan_is_shown_and_can_be_changed() {
         }
     });
     let o = || RunOpts { plan: true, ..Default::default() };
-    let (r, log) = run(&e, &[p.clone()], "get me a kettle", "p1", o()).await;
+    let (r, log) = run(&e, std::slice::from_ref(&p), "get me a kettle", "p1", o()).await;
     assert_eq!(r.state, State::Done, "{log}");
     let last = asked.lock().unwrap().last().unwrap()["messages"].to_string();
     assert!(last.contains("Only compare the prices") && !last.contains("Buy it"), "{last}");

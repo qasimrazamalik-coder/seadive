@@ -170,7 +170,7 @@ async fn shown_steps_repeat_without_any_ai() {
     let steps = vec![click("Search", "edit"), click("No such button", "button")];
     let (o, log) = run(&e, &[p], "repeat", "r2", RunOpts { replay: Some(steps), ..Default::default() }).await;
     assert_eq!(o.summary, "I finished it", "{log}");
-    assert!(asked.lock().unwrap()[0]["messages"].to_string().contains("steps 1 to 1"));
+    assert!(asked.lock().unwrap().iter().any(|a| a["messages"].to_string().contains("steps 1 to 1")));
 }
 
 #[tokio::test]

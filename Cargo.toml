@@ -1,6 +1,6 @@
 [package]
 name = "seadive"
-version = "0.9.0"
+version = "0.10.0"
 edition = "2021"
 rust-version = "1.85"
 default-run = "seadive"
@@ -50,6 +50,7 @@ hmac = "0.12"
 sha1 = "0.10"
 sha2 = "0.10"
 chacha20poly1305 = "0.10"
+aes-gcm = "0.10"
 argon2 = "0.5"
 getrandom = "0.2"
 ed25519-dalek = { version = "2", default-features = false, features = ["fast", "std"] }

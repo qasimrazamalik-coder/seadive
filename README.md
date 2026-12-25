@@ -14,7 +14,7 @@
 
 <p align="center"><img src="assets/demo.gif" alt="SeaDive carrying out a task: it asks for a detail, types it and finishes" width="92%"><br><sub>The real app with a scripted model and a simulated screen.</sub></p>
 
-> **Beta.** Best tested on Linux. The Windows version passes its automated tests on real Windows, but has not been used for daily work yet. The macOS version passes its automated tests on a real Mac, but nobody has used it for daily work yet. Android control has not run on a real phone. No success rate has been measured with a real model yet. See [Limits](docs/limits.md).
+> **Beta.** Best tested on Linux. The Windows version passes its automated tests on real Windows, but has not been used for daily work yet. The macOS version passes its automated tests on a real Mac, but nobody has used it for daily work yet. The Android helper app has not run on a real phone yet. No success rate has been measured with a real model yet. See [Limits](docs/limits.md).
 
 ## Install
 
@@ -30,17 +30,17 @@ irm https://raw.githubusercontent.com/qasimrazamalik-coder/seadive/main/install.
 curl -fsSL https://raw.githubusercontent.com/qasimrazamalik-coder/seadive/main/install.sh | sh
 ```
 
-After the line, open a new terminal and run `seadive ui`. The [install guide](docs/install.md) has every step, including picking a model, updating and uninstalling.
+After the line, open a new terminal and run `seadive app`. The [install guide](docs/install.md) has every step, including picking a model, updating and uninstalling.
 
 ## First five minutes
 
 ```sh
 seadive doctor    # checks that everything is ready
 seadive demo      # a scripted task in a simulated app; touches nothing
-seadive ui        # opens the app
+seadive app       # opens the app
 ```
 
-The app asks which AI it should think with. All four need only clicks:
+On the first start, SeaDive tries the AIs that are ready on your computer and picks one that works. If there is none, choose; all four need only clicks:
 
 | | Cost | How |
 |---|---|---|
@@ -61,13 +61,18 @@ To stop at any time, press **Esc** twice, press **Stop**, or run `seadive stop`.
 | **Drive your browser** | Reads and uses page elements in Chrome, Edge, Brave and Chromium: forms, uploads, tabs, pop-ups. |
 | **Work with files and code** | Runs commands, edits files, builds projects, uses git. Deleted files go to the Recycle Bin. |
 | **Sign in for you** | An encrypted vault types passwords, PINs and 2FA codes. The model never sees them. |
-| **Hold a conversation** | Press one button and just talk; it answers and does the work while you talk on. |
-| **Learn by watching** | Show it a job once and it repeats it. Ten ready-made skills are included. |
+| **Hold a conversation** | Press one button and just talk. With a free Gemini key it answers in real time, and you can cut in. |
+| **Learn by watching** | Show it a job once and it repeats it. When a button moves or gets a new name, it learns that too. Ten ready-made skills are included, and yours can be shared as a file. |
+| **Show its plan first** | See the steps before it starts, and change them. |
+| **Start by itself** | At a time, when a new file comes, or when a new email comes. |
+| **Gmail, Calendar and Drive** | Reads, drafts and adds events [directly](docs/google.md). It cannot send or delete. |
 | **Undo** | One click puts back the files a task changed. |
 | **Listen and talk** | English, Urdu, Roman Urdu and many more. Choose the voice, its mood and its accent; an offline Urdu voice is included. |
 | **Do several things at once** | Background tasks run side by side in hidden browsers while you or another task use the screen. A big job can be split between workers. |
 | **Keep going** | Fallback models, a task queue, and questions you can answer by voice or from your phone. |
-| **Remember and repeat** | Memory, learned steps, and tasks on a schedule. |
+| **Remember and report** | Memory, learned steps, and a daily report of what it did. |
+| **Speak your language** | The app itself is in English and Urdu, right to left. |
+| **Use your phone** | An Android phone over your Wi-Fi, [without a cable](docs/phone.md). |
 | **Help your AI tools** | An MCP server for Claude Code, Codex, Claude Desktop, Cursor, Windsurf, Gemini CLI and VS Code. |
 
 [All features](docs/features.md) · [Commands](docs/commands.md)
@@ -83,6 +88,7 @@ To stop at any time, press **Esc** twice, press **Stop**, or run `seadive stop`.
 ## Safety and privacy
 
 - Payments and destructive commands ask "Are you sure?" by default. You choose how often it asks.
+- Commands the AI runs live in a locked space: your saved passwords and SeaDive's own files are not there for them. Its browser has a private line that other programs cannot use, and updates must carry SeaDive's signature.
 - Moving your mouse pauses it. Every action is written to a local audit log.
 - There is no account and no telemetry. With a local model, your screen stays on your computer. With an API model, screenshots go to that provider.
 
@@ -103,6 +109,7 @@ seadive connect claude-code --apply    # or: codex, cursor, claude-desktop, wind
 | [Install](docs/install.md) | [Features](docs/features.md) | [How it works](docs/components.md) |
 | [FAQ](docs/faq.md) | [Models](docs/models.md) | [Safety](docs/safety.md) |
 | [Troubleshooting](docs/troubleshooting.md) | [Voice](docs/voice.md) | [Privacy](docs/privacy.md) |
+| [Google](docs/google.md) | [Phone](docs/phone.md) | [Commands](docs/commands.md) |
 | [Feedback](docs/feedback.md) | [Vault](docs/vault.md) | [Comparison](docs/comparison.md) |
 | [Changelog](CHANGELOG.md) | [MCP and API](docs/mcp.md) | [Limits and roadmap](docs/limits.md) |
 

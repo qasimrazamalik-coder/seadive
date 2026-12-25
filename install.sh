@@ -87,5 +87,5 @@ if [ "$os" = "Darwin" ]; then
 fi
 
 printf '\n  \033[32mSeaDive is ready.\033[0m Try:\n'
-echo '    seadive ui'
+echo '    seadive app'
 echo '    seadive run "open the browser and search for sea turtles"'

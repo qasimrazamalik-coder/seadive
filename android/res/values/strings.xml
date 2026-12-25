@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app">SeaDive Helper</string>
+    <string name="about">SeaDive on your computer sees this screen and taps and types for you, over your own Wi-Fi. Everything on the line is encrypted with the code below. Turn this off when you do not need it.</string>
+    <string name="intro">With this app, SeaDive on your computer can use this phone over Wi-Fi: no cable.</string>
+    <string name="step1">1. Turn on "SeaDive Helper" under Accessibility</string>
+    <string name="open">Open Accessibility</string>
+    <string name="step2">2. In SeaDive on the computer: Settings, My phone. Type this:</string>
+    <string name="address">Address</string>
+    <string name="code">Code</string>
+    <string name="fresh">Make a new code</string>
+    <string name="on">On. Waiting for your computer.</string>
+    <string name="off">Off</string>
+    <string name="busy">Your computer is connected</string>
+    <string name="nowifi">Connect to the same Wi-Fi as your computer</string>
+    <string name="warn">Whoever has the code can use this phone while it is on. Give it to nobody. If Android says "restricted setting": long-press this app, App info, the three dots, Allow restricted settings.</string>
+    <string name="using">SeaDive on your computer is using this phone</string>
+</resources>

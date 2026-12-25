@@ -7,6 +7,7 @@ SeaDive is a free, open-source computer-use agent. You type or say a task, and i
 | Windows 10 or 11 | `SeaDive-Setup.exe` (or `seadive-x86_64-pc-windows-msvc.zip` without an installer) |
 | Mac with Apple silicon | `seadive-aarch64-apple-darwin.tar.gz` |
 | Mac with Intel | `seadive-x86_64-apple-darwin.tar.gz` |
+| Android phone (helper for the computer) | `SeaDive-Helper.apk` ([how](https://github.com/qasimrazamalik-coder/seadive/blob/main/docs/phone.md)) |
 | Linux, 64-bit | `seadive-x86_64-unknown-linux-gnu.tar.gz` |
 
 [How to install, step by step](https://github.com/qasimrazamalik-coder/seadive/blob/main/docs/install.md). The files are not code-signed: Windows may say "Windows protected your PC"; choose **More info**, then **Run anyway**. You can check a file against `SHA256SUMS` first.

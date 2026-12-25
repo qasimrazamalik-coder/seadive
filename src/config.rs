@@ -27,7 +27,7 @@ pub struct Config {
     pub fallbacks: Vec<String>,
     /// Optional fast decider as `vendor:model`. It must return first-token logprobs.
     pub decider: Option<String>,
-    /// `desktop`, `android` or `android:<serial>`.
+    /// `desktop`, `phone` (the helper app, over Wi-Fi), `android` or `android:<serial>` (cable).
     pub device: String,
     pub mode: Mode,
     pub autonomy: Autonomy,

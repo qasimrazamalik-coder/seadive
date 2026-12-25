@@ -25,10 +25,17 @@ jobs:
       - name: Linux libraries
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libx11-dev libxtst-dev libxi-dev libasound2-dev libxkbcommon-dev
+      # Ubuntu 24.04 does not let normal programs make the locked space; the test needs it.
+      - name: Allow the locked space
+        if: runner.os == 'Linux'
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - run: cargo fmt --check
         if: runner.os == 'Linux'
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test --no-fail-fast
+        env:
+          # Here the locked space and the private browser line must work, not only be skipped.
+          SEADIVE_MUST_LOCK: "1"
       - run: cargo build --release
       # A real desktop of each system: does the program start, see and act?
       - run: cargo run --release -- demo

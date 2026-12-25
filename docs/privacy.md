@@ -19,6 +19,9 @@ Copies of files that tasks changed (for **Undo**, the last 20 tasks), jobs you s
 | You use a **free** online model or voice | The same, and the provider may use it to improve its products | Google, OpenRouter or Groq |
 | You use your ChatGPT plan | Screenshots, control names, task text and command output | OpenAI, through its Codex program |
 | You use a cloud voice or speech service | Text to speak, or your recorded speech | That service |
+| You use real-time voice | Your voice while the talk is open | Google |
+| You connect Google | Searches, drafts and events go to Google; what SeaDive reads there goes to your AI | Google, and the model provider you chose |
+| You use your phone | Its screen, over your own network, encrypted | Your computer |
 | You use the app's microphone | Your speech | Google or Groq when you saved their key; otherwise the browser's maker. Choose under Voice → Hearing |
 | You download a model or voice in the app | The download request | Ollama, GitHub or Hugging Face |
 | You turn on GitHub memory sync | Your SeaDive notes | Your own GitHub repository |

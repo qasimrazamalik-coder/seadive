@@ -132,7 +132,7 @@ const WILD: [char; 3] = ['*', '?', '['];
 /// Whether a command names a secret in SeaDive's data folder, written out or with wildcards.
 fn names_secret(command: &str) -> bool {
     let folder = Config::data_dir().file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
-    let secret = ["token", "keys.dat", "google.dat", "vault.sdv", "vault.key"];
+    let secret = ["token", "keys.dat", "google.dat", "phone.dat", "vault.sdv", "vault.key"];
     let ends = |c: char| c.is_whitespace() || ";|&\"'()=<>`".contains(c);
     command.replace('\\', "/").to_lowercase().split(ends).any(|w| {
         let parts: Vec<&str> = w.split('/').filter(|p| !p.is_empty()).collect();

@@ -1574,9 +1574,13 @@ impl Engine {
     async fn phone_code(&self, cfg: &Config) -> Result<String> {
         let serial = cfg.device.strip_prefix("android:").map(String::from);
         let read = move |s: Option<String>| async move {
-            tokio::task::spawn_blocking(move || crate::android::phone_texts(s.as_deref()))
-                .await
-                .map_err(|e| anyhow!("{e}"))?
+            // The helper app when a phone is connected with it, the cable otherwise.
+            tokio::task::spawn_blocking(move || match crate::phone::saved() {
+                Some(_) if s.is_none() => crate::phone::news().or_else(|_| crate::android::phone_texts(None)),
+                _ => crate::android::phone_texts(s.as_deref()),
+            })
+            .await
+            .map_err(|e| anyhow!("{e}"))?
         };
         let codes =
             |texts: Vec<String>| -> Vec<String> { texts.iter().filter_map(|t| vault::code_in_text(t)).collect() };

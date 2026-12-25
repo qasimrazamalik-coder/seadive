@@ -65,6 +65,31 @@ jobs:
           path: SeaDive-Setup.exe
           if-no-files-found: error
 
+  # The helper app for Android phones, signed with its own key so updates install over it.
+  phone:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - run: sudo apt-get update && sudo apt-get install -y openjdk-21-jdk-headless aapt dalvik-exchange apksigner zipalign libandroid-23-java android-framework-res
+      - env:
+          ANDROID_KEY: ${{ secrets.ANDROID_KEY }}
+          KEY: ${{ secrets.ANDROID_KEY_PASS }}
+        run: |
+          if [ -n "$ANDROID_KEY" ]; then
+            (umask 077; printf '%s' "$ANDROID_KEY" | base64 -d > key.p12)
+            KEY_PASS=env:KEY sh android/build.sh "$PWD/key.p12"
+            rm key.p12
+          elif [ "${{ github.ref_type }}" = tag ]; then
+            echo "the key of the phone app is missing"; exit 1
+          else
+            sh android/build.sh
+          fi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: seadive-helper
+          path: android/SeaDive-Helper.apk
+          if-no-files-found: error
+
   # The installer on a real Windows: install, start, remove.
   try-setup:
     needs: setup
@@ -79,6 +104,7 @@ jobs:
           $root = "$env:LOCALAPPDATA\SeaDive"
           & "$root\bin\seadive.exe" --version
           if ($LASTEXITCODE) { throw 'the installed program does not start' }
+          if (-not (Test-Path "$root\bin\seadive-app.exe")) { throw 'no app starter' }
           if (-not (Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\SeaDive.lnk")) { throw 'no Start menu entry' }
           if (([Environment]::GetEnvironmentVariable('Path', 'User') -split ';') -notcontains "$root\bin") { throw 'not in PATH' }
           Start-Process "$root\uninstall.exe" /S -Wait
@@ -88,7 +114,7 @@ jobs:
 
   # Only when every system built: people never see half a release.
   publish:
-    needs: [build, try-setup]
+    needs: [build, try-setup, phone]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:

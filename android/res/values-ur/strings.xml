@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app">SeaDive Helper</string>
+    <string name="about">آپ کے کمپیوٹر کا SeaDive آپ کے اپنے وائی فائی پر یہ اسکرین دیکھتا ہے اور آپ کے لیے دباتا اور لکھتا ہے۔ سب کچھ نیچے والے کوڈ سے خفیہ ہوتا ہے۔ ضرورت نہ ہو تو بند کر دیں۔</string>
+    <string name="intro">اس ایپ سے آپ کے کمپیوٹر کا SeaDive وائی فائی پر یہ فون چلا سکتا ہے: تار کے بغیر۔</string>
+    <string name="step1">1. Accessibility میں "SeaDive Helper" چالو کریں</string>
+    <string name="open">Accessibility کھولیں</string>
+    <string name="step2">2. کمپیوٹر پر SeaDive میں: ترتیبات، میرا فون۔ یہ لکھیں:</string>
+    <string name="address">پتہ</string>
+    <string name="code">کوڈ</string>
+    <string name="fresh">نیا کوڈ بنائیں</string>
+    <string name="on">چالو ہے۔ کمپیوٹر کا انتظار ہے۔</string>
+    <string name="off">بند ہے</string>
+    <string name="busy">آپ کا کمپیوٹر جڑا ہوا ہے</string>
+    <string name="nowifi">اسی وائی فائی سے جڑیں جس پر کمپیوٹر ہے</string>
+    <string name="warn">جس کے پاس یہ کوڈ ہو وہ چالو ہونے پر یہ فون چلا سکتا ہے۔ کسی کو نہ دیں۔ اگر Android "restricted setting" کہے: ایپ کو دبا کر رکھیں، App info، تین نقطے، Allow restricted settings۔</string>
+    <string name="using">آپ کے کمپیوٹر کا SeaDive یہ فون استعمال کر رہا ہے</string>
+</resources>

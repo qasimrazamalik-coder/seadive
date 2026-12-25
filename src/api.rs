@@ -326,6 +326,7 @@ fn settings_json(e: &Engine) -> Value {
         "stt": crate::voice::stt_spec(&c).is_some(),
         "strong": c.strong,
         "parallel": c.parallel,
+        "phone_paired": crate::phone::saved().is_some(),
         "live": crate::keys::get("GEMINI_API_KEY").is_some(),
         "cheap": c.cheap,
         "phone_alerts": c.phone_alerts,
@@ -1062,6 +1063,7 @@ pub fn router(engine: Arc<Engine>, token: String) -> Router {
         .route("/v1/skills/add", post(add_skill))
         .route("/v1/report", get(report))
         .route("/v1/quit", post(quit_app))
+        .route("/v1/device", post(device))
         .route("/v1/setup", post(setup))
         .route("/v1/google", get(google_state).post(google_do))
         .route("/v1/teach", post(teach))
@@ -1187,6 +1189,45 @@ pub fn lan_addresses() -> Vec<String> {
         }
     }
     out
+}
+
+#[derive(Deserialize)]
+struct DeviceBody {
+    #[serde(rename = "do")]
+    what: String,
+    #[serde(default)]
+    address: String,
+    #[serde(default)]
+    code: String,
+}
+
+/// `pair` tries a phone with the helper app and keeps it; `phone` and `desktop` choose
+/// what SeaDive uses from its next start; `forget` removes the phone.
+async fn device(
+    State(s): State<AppState>,
+    h: HeaderMap,
+    Query(q): Query<TokenQuery>,
+    Json(b): Json<DeviceBody>,
+) -> Response {
+    auth!(s, h, q);
+    let r = async {
+        let mut name = String::new();
+        match b.what.as_str() {
+            "pair" => name = tokio::task::spawn_blocking(move || crate::phone::pair(&b.address, &b.code)).await??,
+            "forget" => crate::phone::forget()?,
+            "phone" | "desktop" => {}
+            _ => bail!("use pair, phone, desktop or forget"),
+        }
+        let to = if matches!(b.what.as_str(), "pair" | "phone") { "phone" } else { "desktop" };
+        if b.what != "pair" {
+            let e = s.engine();
+            let mut c = e.cfg();
+            c.device = to.into();
+            c.save(&["device"])?;
+        }
+        Ok(json!({"phone": name, "next": to}))
+    };
+    answer_json(r.await)
 }
 
 /// Ends SeaDive tidily: tasks stop, browsers close, the vault is dropped.
