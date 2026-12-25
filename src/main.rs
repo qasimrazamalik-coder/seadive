@@ -732,8 +732,20 @@ fn app_engine(mut cfg: Config) -> Result<std::sync::Arc<Engine>> {
     }
 }
 
+fn main() -> Result<()> {
+    // Windows gives the first thread 1 MB of stack, which is too tight.
+    #[cfg(windows)]
+    return std::thread::Builder::new()
+        .stack_size(16 << 20)
+        .spawn(run)?
+        .join()
+        .unwrap_or_else(|_| std::process::exit(101));
+    #[cfg(not(windows))]
+    run()
+}
+
 #[tokio::main]
-async fn main() -> Result<()> {
+async fn run() -> Result<()> {
     #[cfg(windows)]
     keep_handles_private();
     let cli = Cli::parse();

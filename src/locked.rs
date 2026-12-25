@@ -158,6 +158,13 @@ async fn start(how: How, command: &str, cwd: &Path, hide: &[PathBuf], limit: Dur
                     p.push_str(&format!(" (subpath \"{h}\")"));
                 }
                 p.push(')');
+                // It goes by names: a folder above must not get another one.
+                p.push_str("(deny file-write-unlink");
+                for up in hide.iter().flat_map(|h| h.ancestors().skip(1)) {
+                    let up = up.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\"");
+                    p.push_str(&format!(" (literal \"{up}\")"));
+                }
+                p.push(')');
                 cmd = tokio::process::Command::new("/usr/bin/sandbox-exec");
                 cmd.args(["-p", &p, "sh", "-c", command]);
             }
