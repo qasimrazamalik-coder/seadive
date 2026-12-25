@@ -1,6 +1,8 @@
 //! New versions. SeaDive can look at its own GitHub releases once a day and offer
-//! the new one; nothing is installed until you say so. The download is checked
-//! against the published SHA256SUMS before it replaces the program.
+//! the new one; nothing is installed until you say so. The list of checksums must
+//! carry SeaDive's signature for exactly that version, and the download must match
+//! the list, before it replaces the program. Somebody who can change the release
+//! page still cannot make SeaDive install something else.
 
 use std::path::Path;
 use std::time::Duration;
@@ -24,6 +26,25 @@ fn target() -> Result<&'static str> {
         ("linux", "x86_64") => "x86_64-unknown-linux-gnu.tar.gz",
         _ => bail!("there is no ready-made program for this system; build it from source"),
     })
+}
+
+/// The public half of the key releases are signed with.
+fn key() -> String {
+    let test = std::env::var("SEADIVE_RELEASE_KEY").ok().filter(|_| cfg!(debug_assertions));
+    test.unwrap_or_else(|| include_str!("release.pub").into())
+}
+
+/// The version is part of what is signed, or an old release with a known hole
+/// could be offered again as a new one.
+fn signed(key: &str, version: &str, sums: &str, sig: &[u8]) -> bool {
+    use base64::Engine as _;
+    let check = || -> Option<bool> {
+        let key = base64::engine::general_purpose::STANDARD.decode(key.trim()).ok()?;
+        let key = ed25519_dalek::VerifyingKey::from_bytes(key.as_slice().try_into().ok()?).ok()?;
+        let sig = ed25519_dalek::Signature::from_slice(sig).ok()?;
+        Some(key.verify_strict(format!("SeaDive {version}\n{sums}").as_bytes(), &sig).is_ok())
+    };
+    check().unwrap_or(false)
 }
 
 fn numbers(v: &str) -> Vec<u64> {
@@ -85,6 +106,10 @@ pub async fn install(exe: &Path) -> Result<String> {
     let (name, url) = find(want).context("the release has no program for this system")?;
     let (_, sums) = find("SHA256SUMS").context("the release has no checksums, so it was not installed")?;
     let sums = String::from_utf8_lossy(&get(&sums).await?).into_owned();
+    let (_, sig) = find("SHA256SUMS.sig").context("the release is not signed, so it was not installed")?;
+    if !signed(&key(), &tag, &sums, &get(&sig).await?) {
+        bail!("the release does not carry SeaDive's signature, so it was not installed");
+    }
     let line = sums.lines().find(|l| l.split_whitespace().last().is_some_and(|n| n.trim_start_matches('*') == name));
     let sum = line.and_then(|l| l.split_whitespace().next()).context("the release has no checksum for this file")?;
     let data = get(&url).await?;

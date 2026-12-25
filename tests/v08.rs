@@ -155,7 +155,7 @@ async fn tasks_run_side_by_side_and_stop_one_by_one() {
     }
     let home = std::env::temp_dir().join(format!("seadive-v08-{}", std::process::id()));
     std::env::set_var("SEADIVE_HOME", &home);
-    let e = engine(Config { parallel: 2, browser_port: 9641, ..Config::default() });
+    let e = engine(Config { parallel: 2, ..Config::default() });
     let go = |script: &[&str], alongside| {
         let p = Provider::mock(script.iter().map(|s| s.to_string()).collect());
         let o = RunOpts { alongside, ..Default::default() };

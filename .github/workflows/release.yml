@@ -102,8 +102,18 @@ jobs:
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
+          SIGNING_KEY: ${{ secrets.RELEASE_KEY }}
         run: |
-          cd files && sha256sum * > SHA256SUMS && cat SHA256SUMS && cd ..
+          cd files && sha256sum * > ../SHA256SUMS && cat ../SHA256SUMS && cd ..
+          # The app installs an update only with this signature, over the version and the list.
+          (umask 077; printf '%s\n' "$SIGNING_KEY" > key.pem)
+          printf 'SeaDive %s\n' "${GITHUB_REF_NAME#v}" | cat - SHA256SUMS > message
+          openssl pkeyutl -sign -rawin -inkey key.pem -in message -out files/SHA256SUMS.sig
+          rm key.pem
+          mv SHA256SUMS files/
+          # Checked with the key inside the program, so a wrong secret stops the release here.
+          { printf '302a300506032b6570032100' | xxd -r -p; base64 -d src/release.pub; } > pub.der
+          openssl pkeyutl -verify -rawin -pubin -keyform DER -inkey pub.der -in message -sigfile files/SHA256SUMS.sig
           gh release create "$GITHUB_REF_NAME" files/* --title "SeaDive ${GITHUB_REF_NAME#v} (beta)" --notes-file .github/release-notes.md
 
   try-install:

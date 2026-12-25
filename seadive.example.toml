@@ -67,8 +67,9 @@ resume_after_idle_ms = 2500
 # workdir = "C:/Users/you/Projects"
 shell_timeout_s = 120
 
-# SeaDive starts Chrome, Edge, Brave or Chromium with its own profile on this port.
-browser_port = 9333
+# SeaDive starts Chrome, Edge, Brave or Chromium with its own profile, over a
+# private line that no other program can use. A number here opens that port instead.
+browser_port = 0
 browser_headless = false
 # browser_path = "C:/Program Files/Google/Chrome/Application/chrome.exe"
 

@@ -685,6 +685,12 @@ async fn main() -> Result<()> {
     #[cfg(windows)]
     keep_handles_private();
     let cli = Cli::parse();
+    if matches!(
+        cli.cmd,
+        Command::Mcp | Command::Ui { .. } | Command::Serve { .. } | Command::Daemon { .. } | Command::Listen { .. }
+    ) {
+        seadive::line::program_stays();
+    }
     let quiet = matches!(cli.cmd, Command::Mcp);
     tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
@@ -1045,6 +1051,9 @@ async fn doctor(cfg: Config) -> Result<()> {
         }
     };
     println!("{} desktop backend: {}", ok(true), e.desk.backend);
+    let lock = if cfg.locked_space { seadive::locked::how().await } else { seadive::locked::How::None };
+    let said = if cfg.locked_space { lock.describe() } else { "off in the settings" };
+    println!("{} locked space for commands: {said}", ok(lock != seadive::locked::How::None));
     let t = Instant::now();
     match e.observe(ObserveOpts { elements: true, marks: false }).await {
         Ok(o) => {

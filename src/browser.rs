@@ -9,26 +9,25 @@
 //! signed in.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, Context, Result};
-use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
-use tokio::net::TcpStream;
-use tokio_tungstenite::tungstenite::Message;
-use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
+use tokio::sync::mpsc::UnboundedReceiver;
 
-type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
+use crate::line::{self, Line};
 
 pub struct Browser {
     pub port: u16,
     pub headless: bool,
     pub exe: Option<String>,
     pub profile: PathBuf,
-    http: reqwest::Client,
-    ws: Option<Ws>,
-    next_id: u64,
-    child: Option<std::process::Child>,
+    line: Option<Arc<Line>>,
+    /// The attached tab: its session and the pop-ups it shows.
+    session: Option<(String, UnboundedReceiver<Value>)>,
+    /// The signed-in profile is in use by another SeaDive program.
+    apart: bool,
     /// The tab in use.
     tab: Option<String>,
     /// Hidden browsers are shared by all background tasks, so each keeps to the
@@ -144,7 +143,7 @@ static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 static IN_USE: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
 /// The empty page of a tab in use; the one a browser starts with has no name.
-const BLANK: &str = "about:blank%23seadive";
+const BLANK: &str = "about:blank#seadive";
 
 /// Decides whether a pop-up question of the page ("Leave site?", "Delete?") is accepted.
 pub type DialogRule = std::sync::Arc<dyn Fn(&str) -> bool + Send + Sync>;
@@ -156,10 +155,9 @@ impl Browser {
             headless,
             exe,
             profile,
-            http: reqwest::Client::builder().timeout(Duration::from_secs(5)).no_proxy().build().unwrap_or_default(),
-            ws: None,
-            next_id: 0,
-            child: None,
+            line: None,
+            session: None,
+            apart: false,
             tab: None,
             mine: Vec::new(),
             dialog_rule: std::sync::Arc::new(|_| false),
@@ -176,131 +174,102 @@ impl Browser {
         std::mem::take(&mut self.dialogs)
     }
 
-    fn base(&self) -> String {
-        format!("http://127.0.0.1:{}", self.port)
+    /// The line, when the browser is still there.
+    fn open_line(&self) -> Option<Arc<Line>> {
+        self.line.clone().filter(|l| l.alive()).or_else(|| line::open_line(&self.profile))
     }
 
-    async fn alive(&self) -> bool {
-        self.http
-            .get(format!("{}/json/version", self.base()))
-            .send()
-            .await
-            .map(|r| r.status().is_success())
-            .unwrap_or(false)
-    }
-
-    /// Starts a browser with remote debugging on our own profile, unless one is already listening.
-    async fn ensure_running(&mut self) -> Result<()> {
-        if self.alive().await {
-            return Ok(());
-        }
-        // A SeaDive browser may already be open on this profile on another port:
-        // Chrome writes the port it listens on into DevToolsActivePort. Use that
-        // one, since a second browser on the same profile would only hand off to it.
-        if let Ok(text) = std::fs::read_to_string(self.profile.join("DevToolsActivePort")) {
-            if let Some(port) = text.lines().next().and_then(|l| l.trim().parse::<u16>().ok()) {
-                let old = self.port;
-                self.port = port;
-                if self.alive().await {
-                    tracing::info!("using the SeaDive browser already open on port {port}");
-                    return Ok(());
-                }
-                self.port = old;
-            }
+    /// The line to the browser on our own profile, starting it when needed.
+    async fn ensure_running(&mut self) -> Result<Arc<Line>> {
+        if let Some(l) = self.line.clone().filter(|l| l.alive()) {
+            return Ok(l);
         }
         let exe = match &self.exe {
             Some(e) => e.clone(),
             None => find_browser()
                 .ok_or_else(|| anyhow!("no Chrome, Edge, Brave or Chromium found; set browser_path in the config"))?,
         };
-        std::fs::create_dir_all(&self.profile)?;
-        let mut cmd = std::process::Command::new(&exe);
-        cmd.arg(format!("--remote-debugging-port={}", self.port))
-            .arg(format!("--user-data-dir={}", self.profile.display()))
-            .args(["--no-first-run", "--no-default-browser-check", "--window-size=1280,900"])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null());
-        if self.headless {
-            cmd.arg("--headless=new");
+        let start = line::Start { exe: &exe, profile: &self.profile, headless: self.headless, port: self.port };
+        let (l, profile) = line::get(start).await?;
+        if profile != self.profile && !self.apart {
+            self.apart = true;
+            self.dialogs.push("another SeaDive program is using the signed-in browser, so this one is a separate browser and not signed in anywhere".into());
         }
-        #[cfg(target_os = "linux")]
-        if std::env::var("HOME").map(|h| h == "/root").unwrap_or(false) {
-            cmd.arg("--no-sandbox");
-        }
-        cmd.arg("about:blank");
-        self.child = Some(cmd.spawn().with_context(|| format!("starting {exe}"))?);
-        let t = Instant::now();
-        while t.elapsed() < Duration::from_secs(15) {
-            if self.alive().await {
-                return Ok(());
-            }
-            tokio::time::sleep(Duration::from_millis(150)).await;
-        }
-        bail!(
-            "the browser did not open its debugging port {}; if another browser window uses the profile {}, close it and try again",
-            self.port,
-            self.profile.display()
-        )
+        self.line = Some(l.clone());
+        Ok(l)
     }
 
-    /// The open tabs: id, title, address, debugger address.
-    async fn pages(&self) -> Result<Vec<(String, String, String, String)>> {
-        let list: Value = self.http.get(format!("{}/json/list", self.base())).send().await?.json().await?;
+    /// The open tabs: id, title, address.
+    async fn pages(&self) -> Result<Vec<(String, String, String)>> {
+        let l = self.open_line().ok_or_else(|| anyhow!("the browser was closed"))?;
+        let list = l.ask("Target.getTargets", json!({})).await?;
         let g = |t: &Value, k: &str| t[k].as_str().unwrap_or("").to_string();
-        Ok(list
+        let mut pages: Vec<_> = list["targetInfos"]
             .as_array()
             .into_iter()
             .flatten()
             .filter(|t| t["type"] == "page" && !g(t, "url").starts_with("devtools://"))
-            .map(|t| (g(t, "id"), g(t, "title"), g(t, "url"), g(t, "webSocketDebuggerUrl")))
+            .map(|t| (g(t, "targetId"), g(t, "title"), g(t, "url")))
             .filter(|p| !self.headless || self.mine.contains(&p.0))
-            .collect())
+            .collect();
+        // Those this task opened, in the order it opened them.
+        pages.sort_by_key(|p| self.mine.iter().position(|m| *m == p.0).map_or(0, |i| i + 1));
+        Ok(pages)
+    }
+
+    async fn new_tab(&mut self, l: &Line) -> Result<String> {
+        let t = l.ask("Target.createTarget", json!({"url": BLANK})).await?;
+        let id = t["targetId"].as_str().ok_or_else(|| anyhow!("the browser gave no page to attach to"))?.to_string();
+        self.mine.push(id.clone());
+        IN_USE.lock().unwrap().push(id.clone());
+        Ok(id)
     }
 
     async fn connect(&mut self) -> Result<()> {
-        if self.ws.is_some() {
+        if self.session.is_some() && self.line.as_ref().is_some_and(|l| l.alive()) {
             return Ok(());
         }
+        self.session = None;
         let _one = ONE.lock().await;
-        self.ensure_running().await?;
+        let l = self.ensure_running().await?;
         let pages = self.pages().await?;
-        let page = pages.iter().find(|p| Some(&p.0) == self.tab.as_ref()).or(pages.first()).cloned();
+        let page = pages.iter().find(|p| Some(&p.0) == self.tab.as_ref()).or(pages.first()).map(|p| p.0.clone());
         let page = match page {
             Some(p) => p,
-            None => {
-                let t: Value = self.http.put(format!("{}/json/new?{BLANK}", self.base())).send().await?.json().await?;
-                let g = |k: &str| t[k].as_str().unwrap_or("").to_string();
-                self.mine.push(g("id"));
-                IN_USE.lock().unwrap().push(g("id"));
-                (g("id"), g("title"), g("url"), g("webSocketDebuggerUrl"))
-            }
+            None => self.new_tab(&l).await?,
         };
-        if page.3.is_empty() {
-            bail!("the browser gave no page to attach to");
-        }
-        let (mut ws, _) = tokio_tungstenite::connect_async(&page.3).await.context("attaching to the browser tab")?;
+        let a = l.ask("Target.attachToTarget", json!({"targetId": page, "flatten": true})).await;
+        let a = a.context("attaching to the browser tab")?;
+        let session = a["sessionId"].as_str().ok_or_else(|| anyhow!("no session for the tab"))?.to_string();
+        let events = l.listen(&session);
         // Page events tell us about pop-ups, which would otherwise freeze every call.
-        ws.send(Message::Text(json!({"id": 0, "method": "Page.enable"}).to_string().into())).await?;
+        l.send(Some(&session), "Page.enable", json!({}))?;
         if self.headless {
             // Pages behave as if they were in front, whichever tab is.
-            let m = json!({"id": 0, "method": "Emulation.setFocusEmulationEnabled", "params": {"enabled": true}});
-            ws.send(Message::Text(m.to_string().into())).await?;
+            let on = l.send(Some(&session), "Emulation.setFocusEmulationEnabled", json!({"enabled": true}))?;
+            // Going to a page while this is still under way crashes the tab.
+            let _ = tokio::time::timeout(Duration::from_secs(5), on).await;
         }
-        self.ws = Some(ws);
-        self.tab = Some(page.0);
+        self.session = Some((session, events));
+        self.tab = Some(page);
         Ok(())
     }
 
+    /// Lets go of the tab; it stays open.
+    fn detach(&mut self) {
+        if let (Some(l), Some((s, _))) = (&self.line, self.session.take()) {
+            let _ = l.send(None, "Target.detachFromTarget", json!({"sessionId": s}));
+        }
+    }
+
     /// Answers an alert / confirm / prompt the page opened.
-    async fn on_dialog(&mut self, params: &Value) {
+    fn on_dialog(&mut self, params: &Value) {
         let text = params["message"].as_str().unwrap_or("").to_string();
         let kind = params["type"].as_str().unwrap_or("alert");
         // An alert only informs, and "leave this page?" follows from our own navigation.
         let accept = matches!(kind, "alert" | "beforeunload") || (kind == "confirm" && (self.dialog_rule)(&text));
-        if let Some(ws) = self.ws.as_mut() {
-            let m = json!({"id": 0, "method": "Page.handleJavaScriptDialog", "params": {"accept": accept}});
-            let _ = ws.send(Message::Text(m.to_string().into())).await;
+        if let (Some(l), Some((s, _))) = (&self.line, &self.session) {
+            let _ = l.send(Some(s), "Page.handleJavaScriptDialog", json!({"accept": accept}));
         }
         self.dialogs.push(format!(
             "the page showed a pop-up ({kind}): \"{}\"; it was {}",
@@ -310,42 +279,40 @@ impl Browser {
     }
 
     async fn call(&mut self, method: &str, params: Value) -> Result<Value> {
-        for attempt in 0..2 {
+        'again: for attempt in 0..3 {
             self.connect().await?;
-            self.next_id += 1;
-            let id = self.next_id;
-            let msg = json!({"id": id, "method": method, "params": params}).to_string();
-            let ws = self.ws.as_mut().unwrap();
-            if ws.send(Message::Text(msg.into())).await.is_err() {
-                self.ws = None;
+            let l = self.line.clone().ok_or_else(|| anyhow!("no browser"))?;
+            let session = self.session.as_ref().map(|s| s.0.clone()).unwrap_or_default();
+            let Ok(mut answer) = l.send(Some(&session), method, params.clone()) else {
+                self.session = None;
                 continue;
-            }
-            let deadline = Instant::now() + Duration::from_secs(30);
-            loop {
-                let left = deadline.saturating_duration_since(Instant::now());
-                let Some(ws) = self.ws.as_mut() else { break };
-                let next = tokio::time::timeout(left, ws.next()).await;
-                match next {
-                    Err(_) => bail!("the browser did not answer {method} in 30 s"),
-                    Ok(None) | Ok(Some(Err(_))) => {
-                        self.ws = None;
-                        break;
-                    }
-                    Ok(Some(Ok(Message::Text(t)))) => {
-                        let v: Value = serde_json::from_str(t.as_str()).unwrap_or(Value::Null);
-                        if v["method"] == "Page.javascriptDialogOpening" {
-                            let params = v["params"].clone();
-                            self.on_dialog(&params).await;
-                            continue;
-                        }
-                        if v["id"].as_u64() == Some(id) {
-                            if let Some(e) = v.get("error") {
-                                bail!("{method}: {}", e["message"].as_str().unwrap_or("error"));
+            };
+            let end = tokio::time::sleep(Duration::from_secs(30));
+            tokio::pin!(end);
+            while let Some((_, events)) = self.session.as_mut() {
+                tokio::select! {
+                    biased;
+                    a = &mut answer => match a {
+                        // The session went with its tab.
+                        Ok(v) if v["error"]["code"] == -32001 => { self.session = None; break }
+                        Ok(v) => return line::result(method, v),
+                        Err(_) => { self.session = None; break }
+                    },
+                    e = events.recv() => match e {
+                        // Browsers do crash. The tab stays and answers nothing until it loads again.
+                        Some(v) if v["method"] == "Inspector.targetCrashed" => {
+                            tracing::warn!("the page crashed; loading it again");
+                            let _ = l.send(Some(&session), "Page.reload", json!({}));
+                            tokio::time::sleep(Duration::from_millis(700)).await;
+                            if method != "Runtime.evaluate" || attempt == 2 {
+                                bail!("the page crashed and was loaded again; look at it before going on");
                             }
-                            return Ok(v["result"].clone());
+                            continue 'again;
                         }
-                    }
-                    Ok(Some(Ok(_))) => {}
+                        Some(v) => { let p = v["params"].clone(); self.on_dialog(&p) }
+                        None => { self.session = None; break }
+                    },
+                    _ = &mut end => bail!("the browser did not answer {method} in 30 s"),
                 }
             }
             if attempt == 0 {
@@ -496,7 +463,10 @@ impl Browser {
         // A link may open a new tab: follow it, as a person's eyes would.
         if self.headless {
             // In the shared browser only a tab that this one opened is ours.
-            let t = self.call("Target.getTargets", json!({})).await.unwrap_or(Value::Null);
+            let t = match self.open_line() {
+                Some(l) => l.ask("Target.getTargets", json!({})).await.unwrap_or(Value::Null),
+                None => Value::Null,
+            };
             for t in t["targetInfos"].as_array().into_iter().flatten().filter(|t| t["type"] == "page") {
                 let (id, from) = (t["targetId"].as_str().unwrap_or(""), t["openerId"].as_str().unwrap_or(""));
                 if self.mine.iter().any(|m| m == from) && !self.mine.iter().any(|m| m == id) {
@@ -516,9 +486,11 @@ impl Browser {
     }
 
     async fn attach(&mut self, tab: &str) -> Result<()> {
-        self.ws = None;
+        self.detach();
         self.tab = Some(tab.to_string());
-        self.http.get(format!("{}/json/activate/{tab}", self.base())).send().await.ok();
+        if let Some(l) = self.open_line() {
+            l.ask("Target.activateTarget", json!({"targetId": tab})).await.ok();
+        }
         self.connect().await
     }
 
@@ -538,9 +510,8 @@ impl Browser {
         self.connect().await?;
         match which {
             "new" => {
-                let t: Value = self.http.put(format!("{}/json/new?{BLANK}", self.base())).send().await?.json().await?;
-                let id = t["id"].as_str().unwrap_or("").to_string();
-                self.mine.push(id.clone());
+                let l = self.ensure_running().await?;
+                let id = self.new_tab(&l).await?;
                 self.attach(&id).await?;
             }
             "close" => {
@@ -548,7 +519,8 @@ impl Browser {
                 if self.pages().await?.len() < 2 {
                     bail!("this is the only tab");
                 }
-                self.http.get(format!("{}/json/close/{gone}", self.base())).send().await?;
+                let l = self.ensure_running().await?;
+                l.ask("Target.closeTarget", json!({"targetId": gone})).await?;
                 tokio::time::sleep(Duration::from_millis(150)).await;
                 let next = self.pages().await?.into_iter().map(|p| p.0).find(|id| *id != gone);
                 self.attach(&next.ok_or_else(|| anyhow!("no tab left"))?).await?;
@@ -802,78 +774,42 @@ impl Browser {
     }
 
     /// Whether another SeaDive program works in this browser: its tabs have someone attached.
-    async fn watched_by_others(&self) -> bool {
-        let look = async {
-            let v: Value =
-                self.http.get(format!("{}/json/version", self.base())).send().await.ok()?.json().await.ok()?;
-            let (mut ws, _) = tokio_tungstenite::connect_async(v["webSocketDebuggerUrl"].as_str()?).await.ok()?;
-            ws.send(Message::Text(json!({"id": 1, "method": "Target.getTargets"}).to_string().into())).await.ok()?;
-            while let Some(Ok(m)) = ws.next().await {
-                let v: Value = serde_json::from_str(m.to_text().ok()?).ok()?;
-                if v["id"] == 1 {
-                    let mut l = v["result"]["targetInfos"].as_array()?.iter();
-                    return Some(l.any(|t| {
-                        let id = t["targetId"].as_str().unwrap_or("");
-                        t["type"] == "page" && t["attached"] == true && !self.mine.iter().any(|m| m == id)
-                    }));
-                }
-            }
-            None
-        };
-        tokio::time::timeout(Duration::from_secs(3), look).await.ok().flatten().unwrap_or(false)
+    async fn watched_by_others(&self, l: &Line) -> bool {
+        if l.private {
+            return false;
+        }
+        let v = l.ask("Target.getTargets", json!({})).await.unwrap_or(Value::Null);
+        v["targetInfos"].as_array().into_iter().flatten().any(|t| {
+            let id = t["targetId"].as_str().unwrap_or("");
+            t["type"] == "page" && t["attached"] == true && !self.mine.iter().any(|m| m == id)
+        })
     }
 
     /// Closes the tabs this task opened, and the hidden browser itself when no
     /// other task uses it.
     pub async fn leave(&mut self) {
-        self.ws = None;
+        self.detach();
         let _one = ONE.lock().await;
-        if !self.alive().await {
-            return;
-        }
-        let list = |v: Value| -> Vec<(String, String, String)> {
-            let g = |t: &Value, k: &str| t[k].as_str().unwrap_or("").to_string();
-            let l = v.as_array().into_iter().flatten().filter(|t| t["type"] == "page");
-            l.map(|t| (g(t, "id"), g(t, "url"), g(t, "webSocketDebuggerUrl"))).collect()
-        };
-        let all = async || -> Result<Value> {
-            Ok(self.http.get(format!("{}/json/list", self.base())).send().await?.json().await?)
-        };
-        let pages = list(all().await.unwrap_or(Value::Null));
+        // One that a closed SeaDive left behind is not in our hands yet.
+        let Some(l) = self.open_line() else { return };
+        let all = l.ask("Target.getTargets", json!({})).await.unwrap_or(Value::Null);
+        let open = |id: &str| all["targetInfos"].as_array().into_iter().flatten().any(|t| t["targetId"] == id);
         let others = {
             let mut used = IN_USE.lock().unwrap();
-            used.retain(|id| !self.mine.contains(id) && pages.iter().any(|p| p.0 == *id));
-            !used.is_empty()
-        } || self.watched_by_others().await;
-        if others || !self.was_hidden().await {
+            // Tabs of other browsers on this computer count for those browsers only.
+            used.retain(|id| !self.mine.contains(id));
+            used.iter().any(|id| open(id))
+        } || self.watched_by_others(&l).await;
+        if others || !hidden(&l).await {
             for id in &self.mine {
-                self.http.get(format!("{}/json/close/{id}", self.base())).send().await.ok();
+                l.ask("Target.closeTarget", json!({"targetId": id})).await.ok();
             }
-        } else if let Some(p) = pages.first() {
-            if let Ok((mut ws, _)) = tokio_tungstenite::connect_async(&p.2).await {
-                let m = json!({"id": 1, "method": "Browser.close"}).to_string();
-                let _ = ws.send(Message::Text(m.into())).await;
-                // Wait for it, so sign-ins are written to disk.
-                let gone = async {
-                    while let Some(Ok(_)) = ws.next().await {}
-                    while self.alive().await {
-                        tokio::time::sleep(Duration::from_millis(50)).await;
-                    }
-                };
-                let _ = tokio::time::timeout(Duration::from_secs(5), gone).await;
-            }
+        } else {
+            l.close_browser().await;
         }
         self.mine.clear();
         self.tab = None;
-    }
-
-    /// The window for signing in uses the same profile; that one stays open.
-    async fn was_hidden(&self) -> bool {
-        let v = self.http.get(format!("{}/json/version", self.base())).send().await;
-        let Ok(v) = v else { return false };
-        let v: Value = v.json().await.unwrap_or(Value::Null);
-        v["User-Agent"].as_str().unwrap_or("").contains("Headless")
-            || v["Browser"].as_str().unwrap_or("").contains("Headless")
+        self.line = None;
     }
 
     pub fn is_headless(&self) -> bool {
@@ -889,18 +825,23 @@ impl Browser {
     }
 }
 
+/// The window for signing in uses the same profile; that one stays open.
+async fn hidden(l: &Line) -> bool {
+    let v = l.ask("Browser.getVersion", json!({})).await.unwrap_or(Value::Null);
+    ["userAgent", "product"].iter().any(|k| v[k].as_str().unwrap_or("").contains("Headless"))
+}
+
 /// Opens the hidden browser's profile in a normal window, so you can sign in to
 /// sites for background tasks. Close the window when you are done.
 pub async fn sign_in(port: u16, exe: Option<String>, profile: PathBuf, url: &str) -> Result<()> {
     let mut b = Browser::new(port, false, exe, profile);
-    if b.alive().await && b.was_hidden().await {
-        let busy = !IN_USE.lock().unwrap().is_empty();
-        if busy || b.watched_by_others().await {
-            bail!("a background task is using that browser; try again when it has finished");
+    if let Some(l) = b.open_line() {
+        if hidden(&l).await {
+            if !IN_USE.lock().unwrap().is_empty() || b.watched_by_others(&l).await {
+                bail!("a background task is using that browser; try again when it has finished");
+            }
+            l.close_browser().await;
         }
-        // Left over from a SeaDive that was closed in the middle of a task.
-        let mut old = Browser::new(port, true, None, b.profile.clone());
-        old.leave().await;
     }
     b.open(url).await.map(|_| ())
 }

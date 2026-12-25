@@ -79,32 +79,8 @@ pub fn is_protected(path: &Path) -> bool {
     SYSTEM.iter().any(|p| s == *p || (s.starts_with(p) && s[p.len()..].starts_with('/') && s.matches('/').count() <= 2))
 }
 
-pub async fn shell(command: &str, cwd: &Path, timeout_s: u64) -> Result<String> {
-    let mut cmd;
-    #[cfg(target_os = "windows")]
-    {
-        cmd = tokio::process::Command::new("powershell");
-        // Without this, Windows PowerShell answers in an old code page and Urdu turns into "????".
-        let command = format!("[Console]::OutputEncoding = New-Object Text.UTF8Encoding $false; {command}");
-        cmd.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &command]);
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        cmd = tokio::process::Command::new("sh");
-        cmd.args(["-c", command]);
-    }
-    // The model's commands do not need to know where SeaDive keeps its own data.
-    for (k, _) in std::env::vars_os() {
-        if k.to_string_lossy().to_uppercase().starts_with("SEADIVE_") {
-            cmd.env_remove(k);
-        }
-    }
-    cmd.current_dir(cwd).stdin(std::process::Stdio::null()).kill_on_drop(true);
-    let fut = cmd.output();
-    let out = match tokio::time::timeout(Duration::from_secs(timeout_s.max(1)), fut).await {
-        Ok(r) => r.with_context(|| format!("could not start the shell for {command:?}"))?,
-        Err(_) => bail!("timed out after {timeout_s} s (the command was stopped)"),
-    };
+pub async fn shell(command: &str, cwd: &Path, own: &[PathBuf], timeout_s: u64) -> Result<String> {
+    let out = crate::locked::run(command, cwd, own, Duration::from_secs(timeout_s.max(1))).await?;
     let mut text = String::new();
     let so = String::from_utf8_lossy(&out.stdout);
     let se = String::from_utf8_lossy(&out.stderr);
@@ -118,7 +94,7 @@ pub async fn shell(command: &str, cwd: &Path, timeout_s: u64) -> Result<String> 
         text.push_str("[stderr] ");
         text.push_str(se.trim_end());
     }
-    let code = out.status.code().map(|c| c.to_string()).unwrap_or_else(|| "killed".into());
+    let code = out.code.map(|c| c.to_string()).unwrap_or_else(|| "killed".into());
     Ok(format!("exit {code}{}{}", if text.is_empty() { "" } else { "\n" }, clip(&text, MAX_OUTPUT)))
 }
 
@@ -376,10 +352,10 @@ mod tests {
             "echo 'hello سلام' && echo oops 1>&2"
         };
         // The first PowerShell on a busy computer can take many seconds.
-        let out = shell(both, &tmp, 90).await.unwrap();
+        let out = shell(both, &tmp, &[], 90).await.unwrap();
         assert!(out.starts_with("exit 0") && out.contains("hello سلام") && out.contains("[stderr] oops"), "{out}");
-        let out = shell("exit 3", &tmp, 90).await.unwrap();
+        let out = shell("exit 3", &tmp, &[], 90).await.unwrap();
         assert!(out.starts_with("exit 3"), "{out}");
-        assert!(shell("sleep 5", &tmp, 1).await.unwrap_err().to_string().contains("timed out"));
+        assert!(shell("sleep 5", &tmp, &[], 1).await.unwrap_err().to_string().contains("timed out"));
     }
 }

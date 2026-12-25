@@ -41,7 +41,8 @@ pub struct Config {
     /// Where shell commands run and relative paths start. Defaults to your home folder.
     pub workdir: Option<PathBuf>,
     pub shell_timeout_s: u64,
-    /// Browser control: DevTools port, headless or visible, and the browser to start.
+    /// Browser control. 0 is a private line that no other program can use; a number opens
+    /// that port instead. Then: headless or visible, and the browser to start.
     pub browser_port: u16,
     pub browser_headless: bool,
     pub browser_path: Option<String>,
@@ -69,6 +70,8 @@ pub struct Config {
     pub max_width: u32,
     pub jpeg_quality: u8,
     pub coords: CoordSpace,
+    /// Run the model's shell commands where SeaDive's own folder does not exist.
+    pub locked_space: bool,
     /// Before clicking a small target by position, look at it again in close-up.
     pub zoom: bool,
     /// Check with a fresh screenshot that the task is really finished.
@@ -167,7 +170,7 @@ impl Default for Config {
             model_retries: 2,
             workdir: None,
             shell_timeout_s: 120,
-            browser_port: 9333,
+            browser_port: 0,
             browser_headless: false,
             browser_path: None,
             ocr_languages: String::new(),
@@ -182,6 +185,7 @@ impl Default for Config {
             jpeg_quality: 70,
             coords: CoordSpace::Auto,
             zoom: true,
+            locked_space: true,
             verify: true,
             strong: None,
             cheap: None,

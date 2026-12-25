@@ -4,6 +4,7 @@
 
 use std::io::{IsTerminal, Write};
 use std::str::FromStr;
+use std::sync::LazyLock;
 
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -84,6 +85,17 @@ fn re(p: &'static str) -> &'static Regex {
 /// Rates one command. `label` is the name of what it targets: the control's
 /// accessible name, the model's own label, the located browser element, or
 /// `"exists"` for a file that would be overwritten.
+/// Commands that make another program run something: it would not be in the locked space.
+fn acts_outside(command: &str) -> bool {
+    static RE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"(?i)(^|[\s;&|(`$/\\])(systemd-run|busctl|crontab|batch|machinectl|pkexec|launchctl|schtasks|wmic|psexec\w*|at\s+(now\b|\d\d?:|midnight|noon|-))(\.exe)?\b|(register|start|new)-scheduledtask|win32_process|invoke-wmimethod|invoke-cimmethod|schedule\.service|new-service\b|\bsc(\.exe)?\s+create\b|authorized_keys",
+        )
+        .unwrap()
+    });
+    RE.is_match(command)
+}
+
 pub fn assess(cmd: &Cmd, label: Option<&str>) -> Risk {
     // Money moves: critical wherever they appear.
     let money = re(
@@ -171,6 +183,8 @@ pub fn assess(cmd: &Cmd, label: Option<&str>) -> Risk {
         Cmd::Shell { command } => {
             if shell_critical.is_match(command) || wipes(command) {
                 Risk::Critical(format!("runs a destructive command: {command}"))
+            } else if acts_outside(command) {
+                Risk::Critical(format!("starts something outside the locked space: {command}"))
             } else if shell_risky.is_match(command) {
                 Risk::Risky(format!("runs {command}"))
             } else {
@@ -454,6 +468,18 @@ mod tests {
         assert!(matches!(sh("Remove-Item C:\\ -Recurse"), Risk::Critical(_)));
         assert!(matches!(sh("rm -rf /tmp/build"), Risk::Risky(_)));
         assert!(matches!(sh("Remove-Item -Recurse -Force C:\\"), Risk::Critical(_)));
+        for c in [
+            "systemd-run --user cat x",
+            "schtasks /create /tn x",
+            "echo 'x' | at now",
+            "(crontab -l) | crontab -",
+            "Invoke-CimMethod Win32_Process Create",
+        ] {
+            assert!(matches!(sh(c), Risk::Critical(_)), "{c}");
+        }
+        for c in ["cat notes.txt", "echo look at 5 files", "git log --batch", "echo sc created"] {
+            assert!(!matches!(sh(c), Risk::Critical(_)), "{c}");
+        }
         assert!(matches!(sh("format D:"), Risk::Critical(_)));
         assert!(matches!(sh("git push --force origin main"), Risk::Critical(_)));
         assert!(matches!(sh("rm -rf build"), Risk::Risky(_)));

@@ -211,7 +211,7 @@ async fn a_big_job_is_split_and_put_together() {
         return;
     }
     let _one = HIDDEN.lock().await;
-    let e = engine(Config { parallel: 2, browser_port: 9701, ..Config::default() });
+    let e = engine(Config { parallel: 2, ..Config::default() });
     let (p, _) = model(|q| {
         if q.contains("You split a job") {
             "part: count the blue shops\npart: count the red shops\npart: count the green shops".into()
@@ -267,7 +267,7 @@ async fn background_tasks_share_a_sign_in_but_not_tabs() {
     }
     let url = serve(Router::new().route("/", get(page)).route("/x", get(page))).await;
     let _one = HIDDEN.lock().await;
-    let e = engine(Config { parallel: 2, browser_port: 9721, ..Config::default() });
+    let e = engine(Config { parallel: 2, ..Config::default() });
     let go = |script: Vec<String>| {
         let p = Provider::mock(script);
         seadive::mcp::spawn_task(
@@ -339,7 +339,7 @@ async fn typing_into_a_page_never_only_pretends() {
     }
     let html = "<label>Day <input type=date id=d></label><label>Level <input type=range min=1 max=10 id=r></label><label>City <select id=c><option>Lahore<option>Karachi</select></label><label>Fixed <input readonly id=f></label><label>Name <input id=n></label>";
     let url = serve(Router::new().route("/", get(move || async move { axum::response::Html(html) }))).await;
-    let mut b = seadive::browser::Browser::new(9761, true, None, home().join("type-profile"));
+    let mut b = seadive::browser::Browser::new(0, true, None, home().join("type-profile"));
     b.open(&url).await.unwrap();
     let mut put = async |field: &str, text: &str| {
         let at = b.locate(field).await.unwrap();
@@ -369,7 +369,7 @@ async fn a_field_that_takes_no_text_says_so_and_changes_nothing() {
         <div style=position:relative><label>Under <input id=u></label><div style='position:absolute;inset:0;background:red'></div></div>
         <input id=k1 maxlength=1 aria-label='Code 1' oninput='k2.focus()'><input id=k2 maxlength=1 aria-label='Code 2'>";
     let url = serve(Router::new().route("/", get(move || async move { axum::response::Html(html) }))).await;
-    let mut b = seadive::browser::Browser::new(9781, true, None, home().join("honest-profile"));
+    let mut b = seadive::browser::Browser::new(0, true, None, home().join("honest-profile"));
     b.open(&url).await.unwrap();
     let at = b.locate("First").await.unwrap();
     b.type_into(&at, "one", false).await.unwrap();
@@ -487,6 +487,7 @@ async fn a_dead_link_is_not_the_end_of_a_task() {
     }
     let _one = HIDDEN.lock().await;
     let url = serve(Router::new().route("/", get(|| async { axum::response::Html("<p>alive</p>") }))).await;
+    // This one over a port, as the setting still allows.
     let e = engine(Config { browser_port: 9791, ..Config::default() });
     let p = mock(&["browser_open \"http://127.0.0.1:1/\"", &format!("browser_open \"{url}\""), "done \"ok\""]);
     let id = seadive::mcp::spawn_task(
@@ -630,22 +631,51 @@ async fn an_update_is_checked_before_it_replaces_anything() {
     let good: String = sha2::Sha256::digest(&data).iter().map(|b| format!("{b:02x}")).collect();
     let sum = Arc::new(Mutex::new("0".repeat(64)));
     let s2 = sum.clone();
+    use ed25519_dalek::Signer;
+    let key = ed25519_dalek::SigningKey::from_bytes(&[7; 32]);
+    use base64::Engine as _;
+    std::env::set_var(
+        "SEADIVE_RELEASE_KEY",
+        base64::engine::general_purpose::STANDARD.encode(key.verifying_key().as_bytes()),
+    );
+    let sign = |version: &str, sum: &str| -> Vec<u8> {
+        key.sign(format!("SeaDive {version}\n{sum}  {name}\n").as_bytes()).to_bytes().to_vec()
+    };
+    let sig = Arc::new(Mutex::new(Vec::new()));
+    let g2 = sig.clone();
     let app = Router::new()
         .route("/f", get(move || async move { data }))
-        .route("/s", get(move || async move { format!("{}  {name}\n", s2.lock().unwrap()) }));
+        .route("/s", get(move || async move { format!("{}  {name}\n", s2.lock().unwrap()) }))
+        .route("/g", get(move || async move { g2.lock().unwrap().clone() }));
     let url = serve(app).await;
     let rel = json!({"tag_name": "v99.0.0", "assets": [
         {"name": name, "browser_download_url": format!("{url}/f")},
-        {"name": "SHA256SUMS", "browser_download_url": format!("{url}/s")}]});
+        {"name": "SHA256SUMS", "browser_download_url": format!("{url}/s")},
+        {"name": "SHA256SUMS.sig", "browser_download_url": format!("{url}/g")}]});
     let api = serve(Router::new().route("/", get(move || async move { Json(rel) }))).await;
     std::env::set_var("SEADIVE_RELEASES", api);
     assert_eq!(seadive::update::check().await.unwrap().as_deref(), Some("99.0.0"));
     let exe = home().join("prog/seadive");
     std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
     std::fs::write(&exe, "old program").unwrap();
+    // No signature, one for another version, one for another list, one by somebody else.
+    let other = ed25519_dalek::SigningKey::from_bytes(&[8; 32]);
+    let theirs = other.sign(format!("SeaDive 99.0.0\n{good}  {name}\n").as_bytes()).to_bytes().to_vec();
+    for (s, bad) in
+        [(&good, vec![]), (&good, sign("98.0.0", &good)), (&good, sign("99.0.0", &"0".repeat(64))), (&good, theirs)]
+    {
+        *sum.lock().unwrap() = s.clone();
+        *sig.lock().unwrap() = bad;
+        let err = seadive::update::install(&exe).await.unwrap_err().to_string();
+        assert!(err.contains("signature"), "{err}");
+    }
+    // Signed, but the file is another one.
+    *sum.lock().unwrap() = "0".repeat(64);
+    *sig.lock().unwrap() = sign("99.0.0", &"0".repeat(64));
     let err = seadive::update::install(&exe).await.unwrap_err().to_string();
     assert!(err.contains("does not match"), "{err}");
     assert_eq!(std::fs::read_to_string(&exe).unwrap(), "old program");
+    *sig.lock().unwrap() = sign("99.0.0", &good);
     *sum.lock().unwrap() = good;
     assert_eq!(seadive::update::install(&exe).await.unwrap(), "99.0.0");
     assert_eq!(std::fs::read_to_string(&exe).unwrap(), "new program");

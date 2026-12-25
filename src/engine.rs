@@ -279,7 +279,13 @@ impl Engine {
             bail!("write the website's address, such as mail.google.com");
         }
         let profile = Config::data_dir().join(HIDDEN_PROFILE);
-        crate::browser::sign_in(cfg.browser_port.saturating_add(1), cfg.browser_path, profile, &full).await
+        crate::browser::sign_in(
+            cfg.browser_port + u16::from((1..u16::MAX).contains(&cfg.browser_port)),
+            cfg.browser_path,
+            profile,
+            &full,
+        )
+        .await
     }
 
     /// Closes the hidden browser, if this engine opened one. A visible one stays for the person.
@@ -835,7 +841,7 @@ impl Engine {
             let hidden = cfg.browser_headless || cfg.background;
             let profile = Config::data_dir().join(if hidden { HIDDEN_PROFILE } else { "browser-profile" });
             *guard = Some(Browser::new(
-                if hidden { cfg.browser_port.saturating_add(1) } else { cfg.browser_port },
+                cfg.browser_port + u16::from(hidden && (1..u16::MAX).contains(&cfg.browser_port)),
                 hidden,
                 cfg.browser_path.clone(),
                 profile,
@@ -975,7 +981,11 @@ impl Engine {
         };
         let res: Result<String> =
             match cmd.clone() {
-                Cmd::Shell { command } => tools::shell(&command, &base, cfg.shell_timeout_s).await,
+                Cmd::Shell { command } => {
+                    // The folder with the vault, the keys and the settings is not there for it.
+                    let own = if cfg.locked_space { crate::privacy::hidden_paths(cfg) } else { Vec::new() };
+                    tools::shell(&command, &base, &own, cfg.shell_timeout_s).await
+                }
                 Cmd::WriteFile { path: p, content } => tools::write_file(&path(&p), &content),
                 Cmd::ReadFile { path: p } => tools::read_file(&path(&p)),
                 Cmd::ListDir { path: p } => tools::list_dir(&path(&p)),

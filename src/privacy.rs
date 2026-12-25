@@ -57,6 +57,13 @@ fn own_paths(cfg: &Config) -> Vec<PathBuf> {
     ]
 }
 
+/// What does not exist for the model's shell commands: the whole data folder too.
+pub fn hidden_paths(cfg: &Config) -> Vec<PathBuf> {
+    let mut v = own_paths(cfg);
+    v.push(Config::data_dir());
+    v
+}
+
 /// Whether the agent must keep its hands off this path. With `whole`, a folder
 /// that contains such a path counts too (moving or deleting it takes them along).
 pub fn is_own(path: &Path, cfg: &Config, whole: bool) -> bool {
