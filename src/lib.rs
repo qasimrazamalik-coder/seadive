@@ -19,6 +19,8 @@ pub mod android;
 pub mod api;
 pub mod app;
 pub mod audit;
+// The Mac has no bar yet, so most of it waits there unused.
+#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
 pub mod bar;
 pub mod brains;
 pub mod browser;

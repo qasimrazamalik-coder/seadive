@@ -54,9 +54,10 @@ mod win {
 
     const ICO: &[u8] = include_bytes!("../packaging/seadive.ico");
     const CLICKED: u32 = WM_APP + 1;
+    type Act = Box<dyn Fn(Do)>;
 
     thread_local! {
-        static ACT: RefCell<Option<Box<dyn Fn(Do)>>> = const { RefCell::new(None) };
+        static ACT: RefCell<Option<Act>> = const { RefCell::new(None) };
         static AGAIN: RefCell<u32> = const { RefCell::new(0) };
         static ICON: RefCell<HICON> = const { RefCell::new(std::ptr::null_mut()) };
     }

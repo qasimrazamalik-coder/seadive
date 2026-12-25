@@ -401,6 +401,7 @@ pub async fn serve_stdio(engine: Arc<Engine>) -> Result<()> {
     let server = Arc::new(Server { engine });
     let stdout = Arc::new(Mutex::new(tokio::io::stdout()));
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
+    let mut open = tokio::task::JoinSet::new();
     while let Some(line) = lines.next_line().await? {
         if line.trim().is_empty() {
             continue;
@@ -417,7 +418,8 @@ pub async fn serve_stdio(engine: Arc<Engine>) -> Result<()> {
         };
         // Each request runs on its own, so `stop` can arrive while an action runs.
         let (s, o) = (server.clone(), stdout.clone());
-        tokio::spawn(async move {
+        while open.try_join_next().is_some() {}
+        open.spawn(async move {
             if let Some(resp) = s.handle(&msg).await {
                 let mut out = o.lock().await;
                 let _ = out.write_all(format!("{resp}\n").as_bytes()).await;
@@ -425,5 +427,9 @@ pub async fn serve_stdio(engine: Arc<Engine>) -> Result<()> {
             }
         });
     }
+    // Whoever asked and closed the line at once still gets the answers.
+    let _ =
+        tokio::time::timeout(std::time::Duration::from_secs(5), async { while open.join_next().await.is_some() {} })
+            .await;
     Ok(())
 }

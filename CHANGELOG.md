@@ -16,6 +16,7 @@ Faster and more exact:
 
 - **A job it has done before is repeated without the AI.** The AI only checks the result. If the screen looks different, the AI takes over.
 - **A click that changed nothing gets one second try**, on controls where that is safe.
+- **Fixed: an AI program that asked SeaDive something and closed the line at once could miss the answer.**
 - **It remembers how your apps behave,** for example which ones start slowly.
 - **Screen pictures on Windows come from the graphics card:** 8 ms instead of 42 ms on one laptop at 1920x1200.
 
