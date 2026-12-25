@@ -15,7 +15,7 @@ mod sys;
 mod sys {
     pub struct Window;
     impl Window {
-        pub fn open(_: (u32, u32), _: Option<[f32; 2]>, _: &str) -> anyhow::Result<Self> {
+        pub fn open(_: (u32, u32), _: Option<[f32; 2]>, _: &str, _: bool) -> anyhow::Result<Self> {
             anyhow::bail!("the floating bar is not there for this system yet; use the app window")
         }
     }
@@ -267,6 +267,11 @@ impl Bar {
         }
     }
 
+    /// At rest for a few seconds only the creature is left, so it covers next to nothing.
+    pub fn tiny(&self) -> bool {
+        self.mode == Mode::Rest && !self.hover && self.quiet > 4.0
+    }
+
     /// The pill as x, y, width, height.
     pub fn pill(&self) -> (f32, f32, f32, f32) {
         let y = TOP - self.away.at * if self.drop > 4.0 { 6.0 } else { self.h.at + TOP + 6.0 };
@@ -495,6 +500,18 @@ impl Bar {
     }
 }
 
+/// The keys that really bring it out.
+static KEYS: Mutex<String> = Mutex::new(String::new());
+
+#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
+fn keys_are(k: Option<&str>) {
+    *KEYS.lock().unwrap() = k.unwrap_or("").into();
+}
+
+pub fn keys() -> String {
+    KEYS.lock().unwrap().clone()
+}
+
 fn look(cfg: &crate::config::Config) -> Look {
     let urdu = match cfg.ui_language.as_str() {
         "ur" => true,
@@ -545,7 +562,7 @@ fn live(
     _: tokio::runtime::Handle,
     _: Arc<impl Fn() + Send + Sync>,
 ) -> anyhow::Result<()> {
-    sys::Window::open((0, 0), None, "").map(|_| ())
+    sys::Window::open((0, 0), None, "", false).map(|_| ())
 }
 
 #[cfg(any(windows, target_os = "linux"))]
@@ -556,7 +573,7 @@ fn live(
     open: Arc<impl Fn() + Send + Sync + 'static>,
 ) -> anyhow::Result<()> {
     let cfg = engine.cfg();
-    let mut win = sys::Window::open((W as u32, H as u32), cfg.bar_at, &cfg.bar_shortcut)?;
+    let mut win = sys::Window::open((W as u32, H as u32), cfg.bar_at, &cfg.bar_shortcut, cfg.bar_in_pictures)?;
     let mut brush = paint::Brush::new()?;
     let mut bar = Bar::new(look(&cfg));
     bar.shy = !win.unseen();

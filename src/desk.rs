@@ -707,6 +707,11 @@ pub mod native {
         #[cfg(target_os = "windows")]
         mod quick {
             use super::super::super::Capture;
+            use windows::core::Interface;
+            use windows::Win32::Graphics::Direct3D::*;
+            use windows::Win32::Graphics::Direct3D11::*;
+            use windows::Win32::Graphics::Dxgi::Common::*;
+            use windows::Win32::Graphics::Dxgi::*;
             use windows_sys::Win32::Graphics::Gdi::*;
 
             #[derive(Default)]
@@ -715,11 +720,38 @@ pub mod native {
                 bits: usize,
                 bmp: usize,
                 size: (i32, i32),
+                card: Option<Card>,
+                misses: u32,
             }
 
             impl Quick {
+                /// From the graphics card when it can, otherwise the old way.
                 pub fn grab(&mut self, x: i32, y: i32, w: i32, h: i32) -> Option<Capture> {
-                    if w <= 0 || h <= 0 || std::env::var_os("SEADIVE_SLOW_CAPTURE").is_some() {
+                    if std::env::var_os("SEADIVE_SLOW_CAPTURE").is_some() {
+                        return None;
+                    }
+                    if self.misses < 3 {
+                        if self.card.is_none() {
+                            self.card = Card::open(x, y, w, h).ok();
+                        }
+                        match self.card.as_mut().map(|c| c.grab()) {
+                            Some(Ok(b)) => {
+                                self.misses = 0;
+                                let img = image::RgbaImage::from_raw(w as u32, h as u32, b)?;
+                                return Some(Capture { img, origin: (x, y) });
+                            }
+                            // Another resolution, a locked screen, a game: open it again next time.
+                            _ => {
+                                self.card = None;
+                                self.misses += 1;
+                            }
+                        }
+                    }
+                    self.copy(x, y, w, h)
+                }
+
+                fn copy(&mut self, x: i32, y: i32, w: i32, h: i32) -> Option<Capture> {
+                    if w <= 0 || h <= 0 {
                         return None;
                     }
                     unsafe {
@@ -767,7 +799,127 @@ pub mod native {
                             DeleteObject(self.bmp as HBITMAP as _);
                         }
                     }
-                    *self = Quick::default();
+                    // Not a new one in its place: dropping the old one would come back here for ever.
+                    (self.dc, self.bits, self.bmp, self.size) = (0, 0, 0, (0, 0));
+                }
+            }
+
+            /// The picture the graphics card already has of one screen. When nothing
+            /// changed it says so at once and the last picture is still right.
+            struct Card {
+                context: ID3D11DeviceContext,
+                copy: IDXGIOutputDuplication,
+                stage: ID3D11Texture2D,
+                size: (usize, usize),
+                last: Vec<u8>,
+            }
+
+            impl Card {
+                fn open(x: i32, y: i32, w: i32, h: i32) -> windows::core::Result<Self> {
+                    let no = || windows::core::Error::from(windows::Win32::Foundation::E_FAIL);
+                    unsafe {
+                        let f: IDXGIFactory1 = CreateDXGIFactory1()?;
+                        let mut found = None;
+                        // Laptops with two graphics cards: the one this screen hangs on.
+                        'all: for a in 0.. {
+                            let Ok(card) = f.EnumAdapters1(a) else { break };
+                            for o in 0.. {
+                                let Ok(out) = card.EnumOutputs(o) else { break };
+                                let r = out.GetDesc()?.DesktopCoordinates;
+                                if (r.left, r.top, r.right - r.left, r.bottom - r.top) == (x, y, w, h) {
+                                    found = Some((card, out));
+                                    break 'all;
+                                }
+                            }
+                        }
+                        let (card, out) = found.ok_or_else(no)?;
+                        let (mut device, mut context) = (None, None);
+                        D3D11CreateDevice(
+                            &card,
+                            D3D_DRIVER_TYPE_UNKNOWN,
+                            Default::default(),
+                            D3D11_CREATE_DEVICE_FLAG(0),
+                            None,
+                            D3D11_SDK_VERSION,
+                            Some(&mut device),
+                            None,
+                            Some(&mut context),
+                        )?;
+                        let device: ID3D11Device = device.ok_or_else(no)?;
+                        let copy = out.cast::<IDXGIOutput1>()?.DuplicateOutput(&device)?;
+                        let d = copy.GetDesc();
+                        let straight = d.Rotation == DXGI_MODE_ROTATION_IDENTITY || d.Rotation.0 == 0;
+                        if !straight || d.ModeDesc.Format != DXGI_FORMAT_B8G8R8A8_UNORM {
+                            return Err(no());
+                        }
+                        let t = D3D11_TEXTURE2D_DESC {
+                            Width: w as u32,
+                            Height: h as u32,
+                            MipLevels: 1,
+                            ArraySize: 1,
+                            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                            Usage: D3D11_USAGE_STAGING,
+                            BindFlags: 0,
+                            CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+                            MiscFlags: 0,
+                        };
+                        let mut stage = None;
+                        device.CreateTexture2D(&t, None, Some(&mut stage))?;
+                        Ok(Card {
+                            context: context.ok_or_else(no)?,
+                            copy,
+                            stage: stage.ok_or_else(no)?,
+                            size: (w as usize, h as usize),
+                            last: vec![],
+                        })
+                    }
+                }
+
+                fn grab(&mut self) -> windows::core::Result<Vec<u8>> {
+                    let no = || windows::core::Error::from(windows::Win32::Foundation::E_FAIL);
+                    unsafe {
+                        let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
+                        let mut r = None;
+                        let wait = if self.last.is_empty() { 250 } else { 0 };
+                        match self.copy.AcquireNextFrame(wait, &mut info, &mut r) {
+                            Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT && !self.last.is_empty() => {
+                                return Ok(self.last.clone())
+                            }
+                            Err(e) => return Err(e),
+                            Ok(()) => {}
+                        }
+                        // Only the pointer moved.
+                        if info.LastPresentTime == 0 && !self.last.is_empty() {
+                            self.copy.ReleaseFrame()?;
+                            return Ok(self.last.clone());
+                        }
+                        let taken: windows::core::Result<()> = (|| {
+                            let t: ID3D11Texture2D = r.ok_or_else(no)?.cast()?;
+                            self.context.CopyResource(&self.stage, &t);
+                            let mut m = D3D11_MAPPED_SUBRESOURCE::default();
+                            self.context.Map(&self.stage, 0, D3D11_MAP_READ, 0, Some(&mut m))?;
+                            let (w, h) = self.size;
+                            self.last.resize(w * h * 4, 0);
+                            for (y, row) in self.last.chunks_exact_mut(w * 4).enumerate() {
+                                let from = (m.pData as *const u8).add(y * m.RowPitch as usize) as *const u32;
+                                for (d, p) in row.chunks_exact_mut(4).zip(std::slice::from_raw_parts(from, w)) {
+                                    let q = 0xff00_0000 | (p & 0xff00) | (p & 0xff) << 16 | (p >> 16 & 0xff);
+                                    d.copy_from_slice(&q.to_le_bytes());
+                                }
+                            }
+                            self.context.Unmap(&self.stage, 0);
+                            Ok(())
+                        })();
+                        self.copy.ReleaseFrame()?;
+                        taken?;
+                        // An all black first picture is one that is not ready yet.
+                        if self.last.chunks_exact(4).step_by(97).all(|p| p[..3] == [0, 0, 0]) {
+                            self.last.clear();
+                            return Err(no());
+                        }
+                        Ok(self.last.clone())
+                    }
                 }
             }
 

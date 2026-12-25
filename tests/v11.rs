@@ -104,8 +104,7 @@ async fn a_known_job_that_broke_goes_back_to_the_ai() {
     e.learn("press it", vec!["click #9".into()], vec![step]).await;
     let (o, log) = run(&e, &["click #2", "done \"ok\""], "press it").await;
     assert!(o.state == State::Done && log.contains("is different today"), "{log}");
-    let now = format!("{:?}", e.known("press it").await);
-    assert!(!now.contains("Gone") && now.contains("Search"), "it learns the new way: {now}");
+    assert!(e.known("press it").await.is_none(), "the old way is forgotten");
 }
 
 #[tokio::test]
@@ -143,7 +142,7 @@ fn it_learns_what_buttons_do() {
 async fn one_change_can_be_put_back_alone() {
     let _one = ONE.lock().await;
     home();
-    let d = home().join("timeline");
+    let d = std::env::temp_dir().join(format!("seadive-timeline-{}", std::process::id()));
     std::fs::create_dir_all(&d).unwrap();
     let e = engine("timeline");
     let (a, b) = (d.join("a.txt"), d.join("b.txt"));
@@ -152,7 +151,7 @@ async fn one_change_can_be_put_back_alone() {
     let (o, log) = run(&e, &[&script.replace('\\', "/")], "write two notes").await;
     assert_eq!(o.state, State::Done, "{log}");
     let t = seadive::undo::timeline();
-    let t = t.iter().find(|t| t["id"] == "t").unwrap();
+    let t = t.iter().find(|t| t["id"] == "t").unwrap_or_else(|| panic!("{t:?} {log}"));
     let c = t["changes"].as_array().unwrap();
     assert_eq!((c[0]["what"].as_str(), c[1]["what"].as_str()), (Some("made"), Some("changed")), "{c:?}");
     seadive::undo::undo_one("t", c[1]["n"].as_u64().unwrap() as usize).unwrap();

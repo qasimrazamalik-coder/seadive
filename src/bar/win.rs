@@ -18,6 +18,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 use super::{Bar, Ev};
 
 const KEY: i32 = 7;
+const ZERO: POINT = POINT { x: 0, y: 0 };
+const NONE: RECT = RECT { left: 0, top: 0, right: 0, bottom: 0 };
 
 #[derive(Default)]
 struct Hands {
@@ -44,13 +46,14 @@ pub struct Window {
 }
 
 fn real() -> bool {
-    let mut s = INPUT_MESSAGE_SOURCE::default();
+    let mut s = INPUT_MESSAGE_SOURCE { deviceType: 0, originId: 0 };
     // Clicks that a program made are marked by Windows itself.
     unsafe { GetCurrentInputMessageSource(&mut s) == 0 || s.originId != IMO_INJECTED }
 }
 
 fn screen() -> RECT {
-    let mut m = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+    let mut m =
+        MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, rcMonitor: NONE, rcWork: NONE, dwFlags: 0 };
     unsafe { GetMonitorInfoW(MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY), &mut m) };
     m.rcMonitor
 }
@@ -61,7 +64,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
     let k = HANDS.with_borrow(|x| x.k.max(0.5));
     match m {
         WM_LBUTTONDOWN => {
-            let (mut p, mut r) = (POINT::default(), RECT::default());
+            let (mut p, mut r) = (ZERO, NONE);
             GetCursorPos(&mut p);
             GetWindowRect(h, &mut r);
             SetCapture(h);
@@ -70,7 +73,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             return 0;
         }
         WM_MOUSEMOVE => {
-            let mut p = POINT::default();
+            let mut p = ZERO;
             GetCursorPos(&mut p);
             let to = HANDS.with_borrow_mut(|x| {
                 let (a, w, moved) = x.drag.as_mut()?;
@@ -79,7 +82,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 moved.then_some((w.x + dx, w.y + dy))
             });
             if let Some((x, y)) = to {
-                let (s, mut r) = (screen(), RECT::default());
+                let (s, mut r) = (screen(), NONE);
                 GetWindowRect(h, &mut r);
                 let half = (r.right - r.left) / 2;
                 let x = x.clamp(s.left - half + 80, s.right - half - 80);
@@ -92,7 +95,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             ReleaseCapture();
             let moved = HANDS.with_borrow_mut(|x| x.drag.take()).is_some_and(|d| d.2);
             if moved {
-                let (s, mut r) = (screen(), RECT::default());
+                let (s, mut r) = (screen(), NONE);
                 GetWindowRect(h, &mut r);
                 let x = ((r.left + r.right) / 2 - s.left) as f32 / (s.right - s.left).max(1) as f32;
                 push(Ev::Moved([x, (r.top - s.top) as f32 / (s.bottom - s.top).max(1) as f32]));
@@ -159,7 +162,7 @@ fn chord(s: &str) -> Option<(u32, u32)> {
 }
 
 impl Window {
-    pub fn open(size: (u32, u32), at: Option<[f32; 2]>, keys: &str) -> Result<Self> {
+    pub fn open(size: (u32, u32), at: Option<[f32; 2]>, keys: &str, seen: bool) -> Result<Self> {
         unsafe {
             SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
             let s = screen();
@@ -203,12 +206,12 @@ impl Window {
                 bail!("no window for the bar");
             }
             // Not in screenshots, not in shared screens, not in what the AI sees.
-            let unseen = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE) != 0;
-            if let Some((m, key)) = chord(keys) {
-                if RegisterHotKey(hwnd, KEY, m, key) == 0 {
-                    tracing::warn!("another program uses {keys}; choose other keys for the bar");
-                }
-            }
+            let unseen = !seen && SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE) != 0;
+            // Another program may have taken the keys already.
+            let free = [keys, "Ctrl+Shift+Space", "Ctrl+Alt+D", "Ctrl+Alt+F9"]
+                .into_iter()
+                .find(|k| chord(k).is_some_and(|(m, key)| RegisterHotKey(hwnd, KEY, m, key) != 0));
+            super::keys_are(free.filter(|_| !keys.is_empty()));
             let dc = CreateCompatibleDC(null_mut());
             let info = BITMAPINFO {
                 bmiHeader: BITMAPINFOHEADER {
@@ -218,7 +221,7 @@ impl Window {
                     biPlanes: 1,
                     biBitCount: 32,
                     biCompression: BI_RGB,
-                    ..Default::default()
+                    ..std::mem::zeroed()
                 },
                 ..std::mem::zeroed()
             };
@@ -248,7 +251,7 @@ impl Window {
     }
 
     pub fn mouse(&self) -> (f32, f32) {
-        let (mut p, mut r) = (POINT::default(), RECT::default());
+        let (mut p, mut r) = (ZERO, NONE);
         unsafe {
             GetCursorPos(&mut p);
             GetWindowRect(self.h, &mut r);
@@ -257,7 +260,7 @@ impl Window {
     }
 
     pub fn drop(&self) -> f32 {
-        let mut r = RECT::default();
+        let mut r = NONE;
         unsafe { GetWindowRect(self.h, &mut r) };
         (r.top - screen().top) as f32 / self.k
     }
@@ -273,8 +276,8 @@ impl Window {
     /// Whether a film, a game or a presentation fills the screen.
     pub fn filled(&self) -> bool {
         let mut s = 0;
-        unsafe { SHQueryUserNotificationState(&mut s) >= 0 }
-        &&matches!(s, QUNS_BUSY | QUNS_RUNNING_D3D_FULL_SCREEN | QUNS_PRESENTATION_MODE)
+        let ok = unsafe { SHQueryUserNotificationState(&mut s) } >= 0;
+        ok && matches!(s, QUNS_BUSY | QUNS_RUNNING_D3D_FULL_SCREEN | QUNS_PRESENTATION_MODE)
     }
 
     pub fn keyboard(&mut self, on: bool) {

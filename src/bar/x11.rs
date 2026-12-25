@@ -63,7 +63,7 @@ fn letter(sym: u32) -> Option<char> {
 }
 
 impl Window {
-    pub fn open(size: (u32, u32), at: Option<[f32; 2]>, keys: &str) -> Result<Self> {
+    pub fn open(size: (u32, u32), at: Option<[f32; 2]>, keys: &str, _seen: bool) -> Result<Self> {
         let (c, n) = x11rb::connect(None)?;
         let s = c.setup().roots[n].clone();
         let root = s.root;
@@ -134,6 +134,7 @@ impl Window {
                     me.c.grab_key(true, root, (m | extra).into(), code, GrabMode::ASYNC, GrabMode::ASYNC)?;
                 }
                 me.shortcut = Some((m, code));
+                super::keys_are(Some(keys));
             }
         }
         me.c.flush()?;

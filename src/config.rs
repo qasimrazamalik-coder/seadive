@@ -68,6 +68,8 @@ pub struct Config {
     pub bar_hide_s: u64,
     /// The keys that bring it out from anywhere. Once to write, twice to speak.
     pub bar_shortcut: String,
+    /// Let the bar be seen in screenshots, videos and shared screens (Windows). While SeaDive works it then steps aside.
+    pub bar_in_pictures: bool,
     /// Where it is, as shares of the screen. Dragging it changes this.
     pub bar_at: Option<[f32; 2]>,
     /// Listen for "Hey SeaDive" while the app is open. The microphone stays on.
@@ -203,6 +205,7 @@ impl Default for Config {
             bar: true,
             bar_hide_s: 30,
             bar_shortcut: "Ctrl+Alt+Space".into(),
+            bar_in_pictures: false,
             bar_at: None,
             wake_word: false,
             ui_language: "auto".into(),

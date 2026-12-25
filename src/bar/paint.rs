@@ -126,6 +126,7 @@ impl Brush {
         let n = &bar.now;
         let ask = n.ask.as_ref().map(|a| a.2.trim().to_string()).unwrap_or_default();
         match bar.mode {
+            Mode::Rest if bar.tiny() => (String::new(), String::new(), 0),
             Mode::Rest => ("SeaDive".into(), String::new(), 0),
             Mode::Type => (bar.input.clone(), String::new(), 0),
             Mode::Listen => (bar.tr("Listening", "سن رہا ہوں").into(), String::new(), 0),
@@ -165,6 +166,9 @@ impl Brush {
     /// How big the pill wants to be.
     pub fn size(&mut self, bar: &Bar) -> (f32, f32) {
         let (a, b, lines) = Self::words(bar);
+        if bar.tiny() {
+            return (40.0, 38.0);
+        }
         let buttons = bar.buttons().len() as f32 * 32.0;
         let (_, aw, _) = self.text(&a, 13.5, true, 900.0, 1);
         let first = 40.0 + aw + 14.0 + if bar.mode == Mode::Ask { 0.0 } else { buttons };

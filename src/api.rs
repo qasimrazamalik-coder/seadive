@@ -340,7 +340,7 @@ fn settings_json(e: &Engine) -> Value {
         "report_at": c.report_at,
         "bar": c.bar,
         "bar_hide_s": c.bar_hide_s,
-        "bar_shortcut": c.bar_shortcut,
+        "bar_shortcut": crate::bar::keys(),
         "wake_word": c.wake_word,
         "repeat_known": c.repeat_known,
         "new_version": *e.new_version.lock().unwrap(),
