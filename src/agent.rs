@@ -293,10 +293,15 @@ async fn run_inner(
             Ok(plan) => {
                 let _pause = engine.guard.suspend();
                 match engine.prompts.plan(&plan).await {
-                    Some(p) => {
+                    Some((p, agreed)) => {
                         emit(tx, Event::Status { text: format!("the plan:\n{p}") });
+                        let whose = if agreed {
+                            "the user approved this plan"
+                        } else {
+                            "this plan was made before the start; nobody has looked at it"
+                        };
                         notes.push(format!(
-                            "the user approved this plan; follow it, and say so when a step cannot be done:\n{}",
+                            "{whose}; follow it, and say so when a step cannot be done:\n{}",
                             crate::tools::clip(&p, 2000)
                         ));
                     }
@@ -519,24 +524,33 @@ async fn run_inner(
 
 /// A few short steps in the person's own language, before anything is touched.
 async fn make_plan(cfg: &crate::config::Config, planners: &[Provider], task: &str) -> anyhow::Result<String> {
-    let p = planners.iter().find(|p| !p.resting()).ok_or_else(|| anyhow::anyhow!("no AI is free"))?;
     let system = format!(
         "You plan a job on the user's {} computer before it starts. Write 2 to 8 short numbered steps, each one thing somebody can check. Put what cannot be undone (sending, paying, deleting) in its own step. Write in {}. Only the numbered steps, nothing else.",
         std::env::consts::OS,
         prompts::language(cfg, false)
     );
-    let r = p.complete(&Request { system: &system, text: &format!("TASK: {task}"), jpeg: None }).await?;
-    let r = crate::provider::no_thoughts(&r);
+    let mut why = anyhow::anyhow!("no AI is free");
+    for p in planners.iter().filter(|p| !p.resting()) {
+        match p.complete(&Request { system: &system, text: &format!("TASK: {task}"), jpeg: None }).await {
+            Ok(r) => match plan_steps(&r) {
+                s if s.is_empty() => why = anyhow::anyhow!("the AI wrote none"),
+                s => return Ok(s),
+            },
+            Err(e) => why = e,
+        }
+    }
+    Err(why)
+}
+
+fn plan_steps(r: &str) -> String {
+    let r = crate::provider::no_thoughts(r);
     let steps: Vec<&str> = r
         .lines()
         .map(|l| l.trim().trim_start_matches(['*', '-', '•', ' ']))
         .filter(|l| l.chars().next().is_some_and(|c| c.is_numeric()))
         .take(10)
         .collect();
-    if steps.is_empty() {
-        anyhow::bail!("the AI wrote none");
-    }
-    Ok(steps.join("\n"))
+    steps.join("\n")
 }
 
 /// "find me a flight in the background" runs next to the other task. Returns the

@@ -13,7 +13,7 @@ New:
 - **Gmail, Calendar and Drive directly**, after a one-time setup. It reads, writes drafts and adds events; it cannot send or delete.
 - **Share skills** as a file. Before you add one, SeaDive shows every step and what to look at twice.
 - **Daily report:** what was done, what failed and how long it took, at the time you choose.
-- **One-minute setup:** it tries the AIs that are ready on your computer and picks the best one that can see (`seadive setup`).
+- **One-minute setup:** it tries the AIs that are ready on your computer and takes the first one that works and can see (`seadive setup`).
 - **Android helper app:** use a phone over Wi-Fi without a cable.
 
 Safer:
@@ -21,6 +21,13 @@ Safer:
 - **A locked space for commands.** What the AI runs in the shell cannot see saved passwords, keys, settings or the signed-in browser's files, however the command is written.
 - **The browser has a private line.** It no longer opens a port that other programs on the computer could use.
 - **Updates are signed.** The app refuses an update without SeaDive's signature for exactly that version.
+
+Fixed:
+
+- **The Stop button in the app and Esc twice in its window did nothing in 0.9.** Now they stop everything. (`seadive stop`, and Esc twice anywhere else, did work.)
+- Questions could open behind another panel.
+- A command that took too long left its helpers running (Linux and macOS), and endless output filled the memory.
+- Settings from 0.9 that still hold `browser_port = 9333` no longer open that port.
 
 Better:
 

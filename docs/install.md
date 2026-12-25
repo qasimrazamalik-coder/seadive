@@ -14,7 +14,7 @@ SeaDive is one program with no account. Pick your system below. It takes a few m
 1. Open the [latest release](https://github.com/qasimrazamalik-coder/seadive/releases) and download `SeaDive-Setup.exe`.
 2. Open it. Windows may show "Windows protected your PC" because the program is not signed yet: choose **More info**, then **Run anyway**. You can check the file against `SHA256SUMS` on the release page first.
 3. Choose a folder and press **Install**. If drive C is nearly full, pick another drive.
-4. SeaDive opens in your browser. Later, open it from the Start menu. Close its small black window to quit.
+4. SeaDive opens in its own window. Later, open it from the Start menu. Closing the window leaves it running, so your schedules go on. To quit, right-click its icon next to the clock and choose **Quit**, or press **Settings → Close SeaDive**.
 
 **One line**
 
@@ -33,7 +33,7 @@ SeaDive is one program with no account. Pick your system below. It takes a few m
 1. Open the [latest release](https://github.com/qasimrazamalik-coder/seadive/releases) and download `seadive-x86_64-pc-windows-msvc.zip`.
 2. Right-click the file and choose **Extract All**.
 3. Open the extracted folder, click the address bar, type `powershell` and press **Enter**.
-4. Paste `.\seadive.exe ui` and press **Enter**.
+4. Paste `.\seadive.exe app` and press **Enter**.
 
 ## macOS
 
@@ -46,7 +46,7 @@ The macOS version passes its automated tests on a real Mac, but it has not been 
    ```
 
 2. Open **System Settings > Privacy & Security** and allow your terminal under **Screen Recording** and **Accessibility**.
-3. Open a new Terminal window and paste `seadive app`.
+3. Open a new Terminal window and paste `seadive app`. If it says *command not found*, paste `~/.local/bin/seadive app`.
 
 ## Linux
 
@@ -56,7 +56,7 @@ The macOS version passes its automated tests on a real Mac, but it has not been 
    curl -fsSL https://raw.githubusercontent.com/qasimrazamalik-coder/seadive/main/install.sh | sh
    ```
 
-2. Paste `seadive app`.
+2. Open a new terminal and paste `seadive app`. If it says *command not found*, paste `~/.local/bin/seadive app`.
 
 On GNOME or KDE, choose an **X11 / Xorg** session on the login screen. Wayland works on Sway and similar compositors and needs `grim`.
 

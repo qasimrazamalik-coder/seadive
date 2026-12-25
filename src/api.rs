@@ -256,14 +256,10 @@ struct StopBody {
     task_id: Option<String>,
 }
 
-async fn stop(
-    State(s): State<AppState>,
-    h: HeaderMap,
-    Query(q): Query<TokenQuery>,
-    b: Option<Json<StopBody>>,
-) -> Response {
+async fn stop(State(s): State<AppState>, h: HeaderMap, Query(q): Query<TokenQuery>, b: axum::body::Bytes) -> Response {
     auth!(s, h, q);
-    if let Some(id) = b.and_then(|b| b.0.task_id) {
+    // Whatever else is wrong with the request: a stop is a stop.
+    if let Some(id) = serde_json::from_slice::<StopBody>(&b).ok().and_then(|b| b.task_id) {
         return Json(json!({"ok": s.engine().stop_task(&id)})).into_response();
     }
     s.engine().guard.request_stop();
@@ -277,6 +273,9 @@ struct AnswerBody {
     id: String,
     ok: Option<bool>,
     secret: Option<String>,
+    /// Somebody is changing the plan: wait for them.
+    #[serde(default)]
+    hold: bool,
 }
 
 async fn answer(
@@ -286,6 +285,10 @@ async fn answer(
     Json(b): Json<AnswerBody>,
 ) -> Response {
     auth!(s, h, q);
+    if b.hold {
+        s.engine().prompts.hold(&b.id);
+        return Json(json!({"ok": true})).into_response();
+    }
     let a = match (b.secret, b.ok, b.text) {
         (Some(sec), _, _) => Answer::Secret(Some(sec)),
         (None, _, Some(t)) => Answer::Text(Some(t)),
@@ -304,7 +307,7 @@ fn settings_json(e: &Engine) -> Value {
         v.sort_by_key(|r| std::cmp::Reverse(r.started_ms));
         v.into_iter()
             .take(20)
-            .map(|r| json!({"id": r.id, "task": r.task, "state": r.state, "result": r.result, "steps": r.steps, "alongside": r.alongside, "job": r.job, "parent": r.parent, "undo": crate::undo::count(&r.id)}))
+            .map(|r| json!({"id": r.id, "task": r.task, "state": r.state, "result": r.result, "steps": r.steps, "alongside": r.alongside, "job": r.job, "parent": r.parent, "undo": crate::undo::count(&r.id), "started_ms": r.started_ms}))
             .collect()
     };
     json!({
@@ -326,6 +329,7 @@ fn settings_json(e: &Engine) -> Value {
         "stt": crate::voice::stt_spec(&c).is_some(),
         "strong": c.strong,
         "parallel": c.parallel,
+        "phone_away": crate::phone::AWAY.load(std::sync::atomic::Ordering::SeqCst),
         "phone_paired": crate::phone::saved().is_some(),
         "live": crate::keys::get("GEMINI_API_KEY").is_some(),
         "cheap": c.cheap,
@@ -461,7 +465,10 @@ async fn set_settings(
             c.plan_first = v;
         }
         if let Some(v) = b.report_at {
-            c.report_at = some(v).filter(|t| chrono::NaiveTime::parse_from_str(t, "%H:%M").is_ok());
+            // Something that is no time leaves the old one alone.
+            if v.trim().is_empty() || chrono::NaiveTime::parse_from_str(v.trim(), "%H:%M").is_ok() {
+                c.report_at = some(v);
+            }
         }
         if let Some(v) = b.hearing {
             c.stt = some(v);
@@ -1062,7 +1069,10 @@ pub fn router(engine: Arc<Engine>, token: String) -> Router {
         .route("/v1/skills/{id}/file", get(skill_file))
         .route("/v1/skills/add", post(add_skill))
         .route("/v1/report", get(report))
+        .route("/v1/code", post(code))
+        .route("/v1/enter", post(enter))
         .route("/v1/quit", post(quit_app))
+        .route("/v1/restart", post(restart))
         .route("/v1/device", post(device))
         .route("/v1/setup", post(setup))
         .route("/v1/google", get(google_state).post(google_do))
@@ -1249,6 +1259,32 @@ async fn quit_app(State(s): State<AppState>, h: HeaderMap, Query(q): Query<Token
     Json(json!({"ok": true})).into_response()
 }
 
+/// Starts SeaDive again: after an update, or to work on the phone. The new one waits
+/// for this one to let go of its address, and opens no second window.
+async fn restart(State(s): State<AppState>, h: HeaderMap, Query(q): Query<TokenQuery>) -> Response {
+    auth!(s, h, q);
+    let r = (|| {
+        let exe = std::env::current_exe()?;
+        // An update has renamed the program that is running.
+        let name = exe.display().to_string();
+        let name = name.trim_end_matches(" (deleted)").trim_end_matches(".old");
+        let mut c = std::process::Command::new(name);
+        c.args(std::env::args_os().skip(1)).env("SEADIVE_RESTART", "1");
+        c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+        crate::brains::hide_window(&mut c);
+        c.spawn()?;
+        Ok(json!({"ok": true}))
+    })();
+    if r.is_ok() {
+        let e = s.engine().clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            quit(&e).await
+        });
+    }
+    answer_json(r)
+}
+
 fn proof(token: &str, ask: &str) -> String {
     use sha2::Digest;
     let h = sha2::Sha256::digest(format!("seadive {token} {ask}"));
@@ -1256,6 +1292,41 @@ fn proof(token: &str, ask: &str) -> String {
 }
 
 /// The address of a SeaDive of yours that already runs there.
+/// Words that open the app once, within a minute. A window is started with these and
+/// not with the token: everybody on the computer can read how a program was started.
+static CODES: std::sync::Mutex<Vec<(String, std::time::Instant)>> = std::sync::Mutex::new(Vec::new());
+
+pub fn one_time() -> String {
+    let c = uuid::Uuid::new_v4().simple().to_string();
+    let mut l = CODES.lock().unwrap();
+    l.retain(|x| x.1.elapsed().as_secs() < 60);
+    l.push((c.clone(), std::time::Instant::now()));
+    c
+}
+
+async fn code(State(s): State<AppState>, h: HeaderMap, Query(q): Query<TokenQuery>) -> Response {
+    auth!(s, h, q);
+    Json(json!({"code": one_time()})).into_response()
+}
+
+#[derive(Deserialize)]
+struct Enter {
+    code: String,
+}
+
+/// The window swaps its code for the token.
+async fn enter(State(s): State<AppState>, Json(b): Json<Enter>) -> Response {
+    let mut l = CODES.lock().unwrap();
+    l.retain(|x| x.1.elapsed().as_secs() < 60);
+    match l.iter().position(|x| x.0 == b.code) {
+        Some(i) => {
+            l.remove(i);
+            Json(json!({"token": *s.token})).into_response()
+        }
+        None => (StatusCode::UNAUTHORIZED, Json(json!({"error": "open SeaDive again"}))).into_response(),
+    }
+}
+
 pub async fn already_open(bind: &str, token: &str) -> Option<String> {
     let port = bind.parse::<SocketAddr>().ok()?.port();
     let http = reqwest::Client::builder().no_proxy().timeout(std::time::Duration::from_secs(3)).build().ok()?;
@@ -1263,7 +1334,14 @@ pub async fn already_open(bind: &str, token: &str) -> Option<String> {
     // It has to show that it knows the token before it is given one.
     let ask = uuid::Uuid::new_v4().simple().to_string();
     let r: Value = http.get(format!("{at}/v1/health?ask={ask}")).send().await.ok()?.json().await.ok()?;
-    (r["proof"] == proof(token, &ask)).then(|| format!("{at}/#token={token}"))
+    if r["proof"] != proof(token, &ask) {
+        return None;
+    }
+    let r: Value = http.post(format!("{at}/v1/code")).bearer_auth(token).send().await.ok()?.json().await.ok()?;
+    Some(match r["code"].as_str() {
+        Some(c) => format!("{at}/#code={c}"),
+        None => format!("{at}/"),
+    })
 }
 
 pub async fn serve(
@@ -1290,6 +1368,7 @@ pub async fn serve(
         }
     }
     if open_browser {
+        let local = format!("http://127.0.0.1:{port}/#code={}", one_time());
         // `seadive app` has a window of its own, `seadive ui` a tab in your browser.
         if std::env::args().nth(1).is_some_and(|a| a == "app") {
             crate::app::open_window(&local, engine.cfg().browser_path.as_deref());

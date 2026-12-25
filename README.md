@@ -59,7 +59,7 @@ To stop at any time, press **Esc** twice, press **Stop**, or run `seadive stop`.
 |---|---|
 | **Use any app** | Clicks, typing, drags, shortcuts, scrolling and window control. Buttons get numbers, so the model picks `#7` instead of guessing pixels. |
 | **Drive your browser** | Reads and uses page elements in Chrome, Edge, Brave and Chromium: forms, uploads, tabs, pop-ups. |
-| **Work with files and code** | Runs commands, edits files, builds projects, uses git. Deleted files go to the Recycle Bin. |
+| **Work with files and code** | Runs commands, edits files, builds projects, uses git. Its delete command uses the Recycle Bin; shell commands do not. |
 | **Sign in for you** | An encrypted vault types passwords, PINs and 2FA codes. The model never sees them. |
 | **Hold a conversation** | Press one button and just talk. With a free Gemini key it answers in real time, and you can cut in. |
 | **Learn by watching** | Show it a job once and it repeats it. When a button moves or gets a new name, it learns that too. Ten ready-made skills are included, and yours can be shared as a file. |
@@ -88,7 +88,7 @@ To stop at any time, press **Esc** twice, press **Stop**, or run `seadive stop`.
 ## Safety and privacy
 
 - Payments and destructive commands ask "Are you sure?" by default. You choose how often it asks.
-- Commands the AI runs live in a locked space: your saved passwords and SeaDive's own files are not there for them. Its browser has a private line that other programs cannot use, and updates must carry SeaDive's signature.
+- Commands the AI runs live in a locked space: your saved passwords and SeaDive's own files are not there for them, where your system allows that ([limits](docs/limits.md)). Its browser has a private line that other programs cannot use, and updates must carry SeaDive's signature.
 - Moving your mouse pauses it. Every action is written to a local audit log.
 - There is no account and no telemetry. With a local model, your screen stays on your computer. With an API model, screenshots go to that provider.
 

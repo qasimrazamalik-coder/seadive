@@ -31,7 +31,7 @@ Not with a local model. With an API model, screenshots and task text go to the p
 
 ## Which systems does it run on?
 
-Windows, macOS and Linux, and it can control Android phones over ADB. Linux is the most tested. Windows and macOS pass their automated tests on real machines, and Android has not been tested on a real phone yet.
+Windows, macOS and Linux, and it can control Android phones over Wi-Fi or a cable. Linux is the most tested. Windows and macOS pass their automated tests on real machines, and Android has not been tested on a real phone yet.
 
 ## Which AI models work with SeaDive?
 

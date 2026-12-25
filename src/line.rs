@@ -200,6 +200,12 @@ pub async fn get(s: Start<'_>) -> Result<(Arc<Line>, PathBuf)> {
         std::fs::create_dir_all(&profile)?;
         // Held by another SeaDive with a private line: that one cannot be shared.
         let Some(lock) = lock(&profile.join("seadive.lock")) else { continue };
+        // A window that an earlier command left open on this one.
+        if n > 1 {
+            if let Some(l) = attach(&profile, s.port).await {
+                return Ok((keep(&profile, l), profile));
+            }
+        }
         let args = |c: &mut Command| {
             c.arg(format!("--user-data-dir={}", profile.display()))
                 .args(["--no-first-run", "--no-default-browser-check", "--window-size=1280,900"])

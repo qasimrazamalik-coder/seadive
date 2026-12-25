@@ -70,7 +70,10 @@ fi
 
 case ":$PATH:" in
   *":$bin:"*) ;;
-  *) say "Add $bin to your PATH, e.g.: echo 'export PATH=\"$bin:\$PATH\"' >> ~/.profile" ;;
+  *)
+    # The file the terminal of this system reads when it opens.
+    case "$os" in Darwin) rc="$HOME/.zprofile" ;; *) rc="$HOME/.profile" ;; esac
+    say "Add $bin to your PATH by pasting: echo 'export PATH=\"$bin:\$PATH\"' >> $rc   (then open a new terminal)" ;;
 esac
 
 "$bin/seadive" doctor || true

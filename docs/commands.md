@@ -30,7 +30,7 @@ Some requests need no model at all and run in a fraction of a millisecond. Examp
 |---|---|
 | `seadive app` | Opens the app in its own window; on Windows with an icon next to the clock |
 | `seadive ui` | Opens the app in your browser |
-| `seadive setup` | Tries the AIs that are ready here and chooses the best one that can see |
+| `seadive setup` | Tries the AIs that are ready here and chooses the first good one that can see |
 | `seadive report [day]` | What was done, how long it took and where the time goes |
 | `seadive run "…"` | Does one task |
 | `seadive stop` | Stops every running task |

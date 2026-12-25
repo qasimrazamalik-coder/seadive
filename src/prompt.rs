@@ -102,6 +102,8 @@ pub enum Answer {
     Confirm(bool),
     Secret(Option<String>),
     Text(Option<String>),
+    /// The time was up.
+    Nobody,
 }
 
 /// An open question: its kind, its text and who waits for the answer.
@@ -118,6 +120,8 @@ pub struct PromptHub {
     guard: Option<Arc<Guard>>,
     /// Tasks run side by side, but you get one question at a time.
     one: tokio::sync::Mutex<()>,
+    /// The open plan that somebody is changing.
+    held: Mutex<String>,
 }
 
 pub struct UiClient<'a>(&'a PromptHub);
@@ -138,6 +142,7 @@ impl PromptHub {
             phone: AtomicUsize::new(0),
             guard: None,
             one: Default::default(),
+            held: Default::default(),
         }
     }
 
@@ -206,6 +211,11 @@ impl PromptHub {
         }
     }
 
+    /// Somebody started to change the open plan: it waits for them, up to half an hour.
+    pub fn hold(&self, id: &str) {
+        *self.held.lock().unwrap() = id.to_string();
+    }
+
     async fn via_ui(&self, kind: &'static str, text: &str) -> Option<Answer> {
         let phone = self.phone.load(Ordering::SeqCst) > 0 && matches!(kind, "confirm" | "text");
         if !self.has_ui() && !phone {
@@ -217,17 +227,37 @@ impl PromptHub {
         let (tx, rx) = oneshot::channel();
         self.pending.lock().unwrap().insert(id.clone(), (kind, text.to_string(), tx));
         self.emit(UiEvent::Prompt { id: id.clone(), kind, text: text.to_string() });
-        let wait = Duration::from_secs(if kind == "plan" { 90 } else { 180 });
-        let r = self.unless_stopped(tokio::time::timeout(wait, rx)).await;
+        let t = std::time::Instant::now();
+        let end = async {
+            loop {
+                let wait = match kind {
+                    "plan" if *self.held.lock().unwrap() == id => 1800,
+                    "plan" => 90,
+                    _ => 180,
+                };
+                if t.elapsed() >= Duration::from_secs(wait) {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+        };
+        let answer = async {
+            tokio::select! {
+                a = rx => a.ok(),
+                _ = end => None,
+            }
+        };
+        let r = self.unless_stopped(answer).await;
+        let stopped = r.is_none();
         self.pending.lock().unwrap().remove(&id);
         self.emit(UiEvent::PromptClosed { id });
         match r {
-            Some(Ok(Ok(a))) => Some(a),
+            Some(Some(a)) => Some(a),
+            _ if stopped && kind == "plan" => Some(Answer::Text(None)),
             _ => Some(match kind {
                 "secret" => Answer::Secret(None),
                 "text" => Answer::Text(None),
-                // Nobody looked at the plan: the job was asked for, so it goes on.
-                "plan" => Answer::Text(Some(text.to_string())),
+                "plan" => Answer::Nobody,
                 _ => Answer::Confirm(false),
             }),
         }
@@ -278,29 +308,32 @@ impl PromptHub {
     }
 
     /// Shows the plan before a job starts. Gives it back as the person left it, or
-    /// `None` when they said no. With nobody there the job goes on with the plan as it is.
-    pub async fn plan(&self, plan: &str) -> Option<String> {
+    /// `None` when they said no. With nobody there the job goes on with the plan as it is,
+    /// and the second part is `false`: it was asked for, but nobody said yes to the plan.
+    pub async fn plan(&self, plan: &str) -> Option<(String, bool)> {
         let _one = self.unless_stopped(self.one.lock()).await?;
+        self.held.lock().unwrap().clear();
         if self.has_ui() {
             return match self.via_ui("plan", plan).await {
-                Some(Answer::Text(Some(t))) => Some(t.trim().to_string()).filter(|t| !t.is_empty()),
+                Some(Answer::Text(Some(t))) => Some((t.trim().to_string(), true)).filter(|t| !t.0.is_empty()),
+                // Somebody was changing it and left: it was not right yet.
+                Some(Answer::Nobody) if self.held.lock().unwrap().is_empty() => Some((plan.to_string(), false)),
                 _ => None,
             };
         }
         if self.fallback != Confirmer::Terminal || !std::io::stdin().is_terminal() {
-            return Some(plan.to_string());
+            return Some((plan.to_string(), false));
         }
         let p = plan.to_string();
         let local = tokio::task::spawn_blocking(move || {
             eprint!("\n\x1b[1;36mThe plan\x1b[0m\n{p}\nEnter starts it, no stops it, or write what to change: ");
             let _ = std::io::stderr().flush();
             let mut s = String::new();
-            std::io::stdin().read_line(&mut s).ok()?;
-            match s.trim() {
-                "" | "yes" | "y" | "haan" | "ok" => Some(p),
-                "no" | "n" | "nahi" | "stop" => None,
-                change => Some(format!("{p}\nThe user changed this: {change}")),
+            // The end of the input is no answer, so nothing starts.
+            if std::io::stdin().read_line(&mut s).ok()? == 0 {
+                return None;
             }
+            plan_answer(&p, &s).map(|p| (p, true))
         });
         self.unless_stopped(local).await?.ok().flatten()
     }
@@ -370,6 +403,28 @@ if ($f.ShowDialog() -eq 'OK') { [Console]::Out.Write($t.Text) }"#;
         let _ = text;
         (out.status.success() && !s.is_empty()).then_some(s)
     }
+}
+
+/// What was typed under a plan: go, stop, or what to change.
+fn plan_answer(plan: &str, said: &str) -> Option<String> {
+    let low = said.trim().trim_end_matches(['.', '!', '۔']).to_lowercase();
+    match low.as_str() {
+        "" | "yes" | "y" | "haan" | "han" | "ok" | "okay" | "start" | "ہاں" | "جی" | "ٹھیک ہے" => {
+            Some(plan.to_string())
+        }
+        "no" | "n" | "nope" | "nah" | "nahi" | "nahin" | "na" | "stop" | "cancel" | "quit" | "exit" | "ruko"
+        | "نہیں" | "نہ" | "رکو" | "منسوخ" | "بند کرو" => None,
+        _ => Some(format!("{plan}\nThe user changed this: {}", said.trim())),
+    }
+}
+
+#[test]
+fn a_no_stops_the_plan() {
+    for no in ["No", "NO\n", "nope", "Cancel.", "نہیں", "نہ۔", "stop"] {
+        assert!(plan_answer("1. x", no).is_none(), "{no}");
+    }
+    assert_eq!(plan_answer("1. x", "\n").as_deref(), Some("1. x"));
+    assert!(plan_answer("1. x", "no sugar in step 1").unwrap().contains("no sugar"));
 }
 
 #[cfg(test)]

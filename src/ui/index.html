@@ -158,6 +158,8 @@ pre { margin: 6px 0 0; padding: 10px; max-height: 260px; overflow: auto; border-
 /* modal and drawer */
 .scrim { position: fixed; inset: 0; background: rgba(2, 8, 16, .66); backdrop-filter: blur(4px); display: none; align-items: center; justify-content: center; z-index: 20; padding: 18px; }
 .scrim.show { display: flex; }
+/* A question always lies on top of whatever is open. */
+#prompt { z-index: 28; }
 .modal { width: min(440px, 100%); padding: 22px; border-radius: 20px; background: linear-gradient(180deg, #0a3354, #061f36); border: 1px solid rgba(95, 242, 223, .3); box-shadow: 0 30px 80px rgba(0, 0, 0, .55); }
 .modal h2 { margin: 0 0 6px; font-size: 19px; color: var(--foam); display: flex; align-items: center; gap: 10px; }
 .modal p { margin: 0 0 14px; color: var(--text); white-space: pre-wrap; word-break: break-word; }
@@ -185,8 +187,8 @@ pre { margin: 6px 0 0; padding: 10px; max-height: 260px; overflow: auto; border-
 .recent li { font-size: 13px; padding: 8px 0; border-bottom: 1px solid var(--line); color: var(--text); cursor: pointer; }
 .recent li span { color: var(--muted); font-size: 11px; margin-inline-start: 6px; }
 
-.toast { position: fixed; left: 50%; top: 74px; transform: translateX(-50%) translateY(-160px); background: #0a3354; border: 1px solid var(--line); padding: 10px 16px; border-radius: 12px; transition: transform .25s; z-index: 30; max-width: 90vw; }
-.toast.show { transform: translateX(-50%); }
+.toast { position: fixed; left: 50%; top: 74px; transform: translateX(-50%) translateY(calc(-100% - 90px)); visibility: hidden; background: #0a3354; border: 1px solid var(--line); padding: 10px 16px; border-radius: 12px; transition: transform .25s, visibility 0s .25s; z-index: 30; width: max-content; max-width: min(90vw, 520px); }
+.toast.show { transform: translateX(-50%); visibility: visible; transition: transform .25s; }
 
 /* choose your AI, and voices */
 .wide { width: min(760px, 100%); max-height: min(86vh, 860px); overflow-y: auto; }
@@ -302,12 +304,15 @@ input[type=checkbox] { width: 18px; height: 18px; accent-color: var(--teal); ver
 [dir=rtl] body, [dir=rtl] button, [dir=rtl] input, [dir=rtl] select, [dir=rtl] textarea { font-family: "Noto Naskh Arabic", "Segoe UI", "Geeza Pro", Tahoma, "Noto Sans Arabic", sans-serif; line-height: 1.7; letter-spacing: 0; }
 [dir=rtl] .field > label, [dir=rtl] .chip, [dir=rtl] .pill { text-transform: none; letter-spacing: 0; }
 [dir=rtl] .drawer:not(.show) { transform: translateX(-102%); }
+[dir=rtl] #input:placeholder-shown { direction: rtl; }
+[dir=rtl] .you div { border-radius: 16px 16px 16px 4px; }
 [dir=rtl] #btn-send svg { transform: scaleX(-1); }
 .drawer a, .modal a { color: var(--aqua); }
 #rp-sum { margin-top: 12px; }
 [dir=rtl] .steps li, [dir=rtl] .meta { unicode-bidi: plaintext; text-align: start; }
 [dir=rtl] .cmd, [dir=rtl] .steps code { direction: ltr; text-align: end; }
-body.closed main, body.closed header { opacity: .35; pointer-events: none; }
+.bye { position: fixed; inset: 0; display: grid; place-items: center; text-align: center; padding: 24px; color: var(--foam); }
+.bye h1 { font-size: 22px; }
 </style>
 </head>
 <body>
@@ -392,12 +397,12 @@ body.closed main, body.closed header { opacity: .35; pointer-events: none; }
   </aside>
 </main>
 
-<div class="scrim" id="prompt"><div class="modal" role="dialog" aria-modal="true" aria-labelledby="prompt-title">
-  <h2 id="prompt-title">Are you sure?</h2>
+<div class="scrim" id="prompt"><div class="modal" role="dialog" aria-modal="true" aria-labelledby="prompt-title" aria-describedby="prompt-text prompt-note">
+  <h2 id="prompt-title" tabindex="-1">Are you sure?</h2>
   <div class="timer"><i id="prompt-timer"></i></div>
   <p id="prompt-text"></p>
   <textarea id="prompt-plan" dir="auto" rows="8" aria-label="The steps" hidden></textarea>
-  <input id="prompt-secret" type="password" autocomplete="off" placeholder="Type it here">
+  <input id="prompt-secret" aria-labelledby="prompt-text" type="password" autocomplete="off" placeholder="Type it here">
   <p class="note" id="prompt-note"></p>
   <div class="row"><button class="btn" id="prompt-mic" title="Answer by voice">🎤 Say it</button><button class="btn" id="prompt-no">Cancel</button><button class="btn primary" id="prompt-yes">Allow</button></div>
 </div></div>
@@ -414,11 +419,12 @@ body.closed main, body.closed header { opacity: .35; pointer-events: none; }
 <div class="scrim" id="brains"><div class="modal wide" role="dialog" aria-modal="true" aria-labelledby="ai-title">
   <h2 id="ai-title">Choose your AI<div class="spacer"></div><button class="icon-btn" id="ai-close" aria-label="Close">✕</button></h2>
   <p>SeaDive needs an AI to think with. Pick one; you can change it any time.</p>
+  <div class="row" style="justify-content:flex-start;align-items:center;margin-bottom:12px;flex-wrap:wrap"><button class="btn small primary" id="ai-find">Find the best AI for me</button><button class="btn small" id="ai-test">Test the chosen AI</button><span class="note" id="ai-said" role="status"></span></div>
   <div class="ais">
     <div class="ai" id="ai-free"><h3>🆓 Free online<em></em></h3>
       <p>Google's Gemini free tier, then other free models when a daily limit is used up. Screenshots go to these companies, and on free tiers they may use them to improve their products.</p>
       <select id="key-name" aria-label="Which key"><option value="GEMINI_API_KEY">Gemini key</option><option value="OPENROUTER_API_KEY">OpenRouter key</option><option value="GROQ_API_KEY">Groq key (hearing only)</option></select>
-      <input id="key-value" aria-label="Key" type="password" autocomplete="off" placeholder="Paste the key here">
+      <input id="key-value" dir="ltr" aria-label="Key" type="password" autocomplete="off" placeholder="Paste the key here">
       <div class="row"><button class="btn small" id="key-get">Get a free key</button><button class="btn small" id="key-save">Save key</button><button class="btn small primary" data-use="free">Use this</button></div></div>
     <div class="ai" id="ai-local"><h3>💻 On this computer<em></em></h3>
       <p>Free, private and offline: nothing leaves your computer. Needs Ollama and a graphics card with about 8 GB.</p>
@@ -431,7 +437,6 @@ body.closed main, body.closed header { opacity: .35; pointer-events: none; }
       <p>Claude Pro and Max work the other way round: Claude Code opens in its own window, signed in with your plan, and uses SeaDive as its hands and eyes. You type the task there.</p>
       <div class="row"><button class="btn small primary" id="claude-open">Open Claude Code</button></div></div>
   </div>
-  <div class="row" style="justify-content:flex-start;align-items:center"><button class="btn small primary" id="ai-find">Find the best AI for me</button><button class="btn small" id="ai-test">Test the chosen AI</button><span class="note" id="ai-said" role="status"></span></div>
   <p class="note" id="ai-note">For paid API keys and exact model names, see Settings.</p>
 </div></div>
 
@@ -451,7 +456,7 @@ body.closed main, body.closed header { opacity: .35; pointer-events: none; }
     <p class="note" id="sk-how" hidden><b>Repeat it exactly</b> presses the same buttons, fast and without an AI. <b>Let the AI do it</b> is slower, and copes when things look different.</p></div>
   <div id="sk-got" class="form" hidden>
     <div id="sk-from"><p>Choose a skill file, or paste a link to one.</p><div class="row" style="justify-content:flex-start"><button class="btn primary" id="sk-pick">Choose a file</button></div>
-      <label for="sk-url">Link</label><input id="sk-url" placeholder="https://…"><div class="row"><button class="btn" id="sk-back2">Back</button><button class="btn primary" id="sk-look">Look at it</button></div></div>
+      <label for="sk-url">Link</label><input id="sk-url" dir="ltr" placeholder="https://…"><div class="row"><button class="btn" id="sk-back2">Back</button><button class="btn primary" id="sk-look">Look at it</button></div></div>
     <div id="sk-see" hidden><h3 id="sk-got-name" dir="auto"></h3><p id="sk-got-about" dir="auto"></p><div class="warn" id="sk-warn"></div><p><b>This is what it will do:</b></p><pre id="sk-got-does" dir="auto"></pre>
       <p class="note">Somebody else wrote this. Add it only when you agree with every line.</p>
       <div class="row"><button class="btn" id="sk-no">Do not add</button><button class="btn primary" id="sk-yes">Add it</button></div></div></div>
@@ -484,28 +489,28 @@ body.closed main, body.closed header { opacity: .35; pointer-events: none; }
 <div class="scrim" id="connect"><div class="modal" role="dialog" aria-modal="true" aria-label="Connect">
   <h2>Connect to SeaDive</h2>
   <p>Paste the token that <code>seadive ui</code> printed in the terminal.</p>
-  <input id="token-input" aria-label="Token" type="password" placeholder="Token">
+  <input id="token-input" dir="ltr" aria-label="Token" type="password" placeholder="Token">
   <div class="row"><button class="btn primary" id="token-save">Connect</button></div>
 </div></div>
 
-<aside class="drawer" id="drawer" aria-label="Settings">
+<aside class="drawer" id="drawer" role="dialog" aria-label="Settings">
   <h2>Settings<div class="spacer"></div><button class="icon-btn" id="drawer-close" aria-label="Close">✕</button></h2>
   <div class="field"><label for="f-planner">Model</label><button class="btn" id="open-ai" style="margin-bottom:8px">Choose your AI</button>
-    <input id="f-planner" list="models" placeholder="ollama:qwen3-vl:8b">
+    <input id="f-planner" dir="ltr" list="models" placeholder="ollama:qwen3-vl:8b">
     <datalist id="models">
       <option value="ollama:qwen3-vl:8b"><option value="ollama:qwen3-vl:4b"><option value="llamacpp:local">
       <option value="free"><option value="codex:default"><option value="gemini:gemini-3.8-flash"><option value="anthropic:claude-sonnet-5-6"><option value="openai:gpt-5">
       <option value="xai:grok-4"><option value="openrouter:qwen/qwen3-vl-235b-a22b-instruct">
     </datalist>
     <small>vendor:model. Local models run on your GPU through Ollama, llama.cpp or vLLM.</small></div>
-  <div class="field"><label for="f-fallbacks">Fallbacks</label><input id="f-fallbacks" placeholder="anthropic:claude-haiku-5-5, openai:gpt-5-mini"><small>Tried in order when the model fails.</small></div>
-  <div class="field"><label for="f-strong">Helper for hard moments</label><input id="f-strong" list="models" placeholder="none"><small>A stronger model that takes over for a few steps when the usual one is stuck.</small></div>
-  <div class="field"><label for="f-cheap">Quick AI for easy steps</label><input id="f-cheap" list="models" placeholder="none"><small>Used when a step only reads files, pages or command output.</small></div>
+  <div class="field"><label for="f-fallbacks">Fallbacks</label><input id="f-fallbacks" dir="ltr" placeholder="anthropic:claude-haiku-5-5, openai:gpt-5-mini"><small>Tried in order when the model fails.</small></div>
+  <div class="field"><label for="f-strong">Helper for hard moments</label><input id="f-strong" dir="ltr" list="models" placeholder="none"><small>A stronger model that takes over for a few steps when the usual one is stuck.</small></div>
+  <div class="field"><label for="f-cheap">Quick AI for easy steps</label><input id="f-cheap" dir="ltr" list="models" placeholder="none"><small>Used when a step only reads files, pages or command output.</small></div>
   <div class="field"><label for="f-parallel">Tasks in the background at once</label><select id="f-parallel"><option>1</option><option>2</option><option>3</option><option>4</option></select></div>
-  <div class="field"><label>Autonomy</label><div class="seg" id="seg-autonomy">
+  <div class="field"><label>Autonomy</label><div class="seg" id="seg-autonomy" role="group" aria-label="Autonomy">
     <button data-v="careful">Careful</button><button data-v="balanced">Balanced</button><button data-v="full">Full</button><button data-v="unrestricted">Unrestricted</button></div>
     <small id="autonomy-help"></small></div>
-  <div class="field"><label>Mode</label><div class="seg" id="seg-mode">
+  <div class="field"><label>Mode</label><div class="seg" id="seg-mode" role="group" aria-label="Mode">
     <button data-v="drive">Drive</button><button data-v="guide">Guide</button><button data-v="dry-run">Dry run</button></div></div>
   <div class="field"><label for="f-ui">Language of this app</label><select id="f-ui"><option value="auto">Automatic</option><option value="en">English</option><option value="ur">اردو</option></select></div>
   <div class="field"><label for="f-lang">Reply language</label><input id="f-lang" placeholder="auto"><small>auto answers in the language you use. Or write one: English, Urdu, Roman Urdu…</small></div>
@@ -515,9 +520,9 @@ body.closed main, body.closed header { opacity: .35; pointer-events: none; }
   <div class="row" style="margin: 6px 0 24px"><button class="btn primary" id="save">Save</button></div>
   <div class="field"><label><input type="checkbox" id="f-wake" style="width:auto;margin-inline-end:8px">Always listening: "Hey SeaDive…"</label><small>While this page is open, say "Hey SeaDive" and then your task. Talking while it speaks cuts it off.</small></div>
   <div class="field"><label for="si-url">Sign in for background tasks</label>
-    <input id="si-url" placeholder="mail.google.com"><div class="row" style="margin:6px 0"><button class="btn" id="si-go">Open the sign-in window</button></div>
+    <input id="si-url" dir="ltr" placeholder="mail.google.com"><div class="row" style="margin:6px 0"><button class="btn" id="si-go">Open the sign-in window</button></div>
     <small>Sign in there once and close the window. All background tasks then stay signed in.</small></div>
-  <div class="field"><label>Alerts on your phone</label><div id="ph-on" hidden><small>1. Install the free <b>ntfy</b> app. 2. Tap + there and paste this secret name. Keep it to yourself: whoever knows it can read your alerts.</small><input id="ph-topic" readonly aria-label="Your secret name"><button class="btn small" id="ph-copy" style="margin-top:6px">Copy it</button>
+  <div class="field"><label>Alerts on your phone</label><div id="ph-on" hidden><small>1. Install the free <b>ntfy</b> app. 2. Tap + there and paste this secret name. Keep it to yourself: whoever knows it can read your alerts.</small><input id="ph-topic" dir="ltr" readonly aria-label="Your secret name"><button class="btn small" id="ph-copy" style="margin-top:6px">Copy it</button>
       <label style="text-transform:none;margin-top:8px"><input type="checkbox" id="ph-answers" style="width:auto;margin-inline-end:8px">Let me answer questions from the phone</label><small>Whoever knows the secret name could answer too. Payments, wipes and passwords can only be answered here.</small>
       <div class="row" style="margin:6px 0"><button class="btn" id="ph-off">Turn off</button><button class="btn" id="ph-test">Send a test</button></div></div>
     <div id="ph-none"><div class="row" style="margin:0 0 6px;justify-content:flex-start"><button class="btn" id="ph-new">Turn on</button></div><small>Get a message when a long task ends or needs you. Alerts go through ntfy.sh.</small></div></div>
@@ -530,10 +535,10 @@ body.closed main, body.closed header { opacity: .35; pointer-events: none; }
   <div class="field"><label>Google: Gmail, Calendar, Drive</label><div id="gg-on" hidden><small id="gg-who"></small><div class="row" style="margin:6px 0"><button class="btn" id="gg-off">Disconnect</button></div></div>
     <div id="gg-none"><small>SeaDive reads mail and files, writes drafts and adds events directly. It cannot send or delete.</small>
       <div id="gg-client"><small>Once only: Google wants a free "client ID". <a id="gg-help" href="https://github.com/qasimrazamalik-coder/seadive/blob/main/docs/google.md" target="_blank" rel="noopener">How to get it in 5 minutes</a></small>
-        <input id="gg-id" aria-label="Client ID" placeholder="Client ID (ends with .apps.googleusercontent.com)"><input id="gg-secret" type="password" autocomplete="off" aria-label="Client secret" placeholder="Client secret" style="margin-top:6px"></div>
+        <input id="gg-id" dir="ltr" aria-label="Client ID" placeholder="Client ID (ends with .apps.googleusercontent.com)"><input id="gg-secret" dir="ltr" type="password" autocomplete="off" aria-label="Client secret" placeholder="Client secret" style="margin-top:6px"></div>
       <div class="row" style="margin:6px 0;justify-content:flex-start"><button class="btn" id="gg-go">Connect Google</button><button class="btn" id="gg-other" hidden>Use another client ID</button></div></div><small id="gg-trouble" role="status"></small></div>
   <div class="field"><label>My phone</label><small>Use an Android phone over Wi-Fi, without a cable. Install SeaDive Helper on it and type what it shows.</small>
-    <div id="dv-pair"><input id="dv-at" aria-label="Address" placeholder="Address, like 192.168.1.7" style="margin-top:6px"><input id="dv-code" autocomplete="off" aria-label="Code" placeholder="Code from the phone" style="margin-top:6px"></div>
+    <div id="dv-pair"><input id="dv-at" dir="ltr" aria-label="Address" placeholder="Address, like 192.168.1.7" style="margin-top:6px"><input id="dv-code" dir="ltr" autocomplete="off" aria-label="Code" placeholder="Code from the phone" style="margin-top:6px"></div>
     <div class="row" style="margin:6px 0;justify-content:flex-start;flex-wrap:wrap"><button class="btn" id="dv-go">Connect the phone</button><button class="btn" id="dv-use" hidden>Use the phone</button><button class="btn" id="dv-back" hidden>Use this computer</button><button class="btn" id="dv-no" hidden>Forget the phone</button></div></div>
   <div class="field"><label>Daily report</label><div class="row" style="justify-content:flex-start;margin-bottom:6px"><button class="btn" id="rp-open">Show today</button></div>
     <label style="text-transform:none" for="rp-at">Send it to me every day at</label><input id="rp-at" type="time" style="max-width:160px"><small>Empty means never. It comes here and, when alerts are on, to your phone.</small></div>
@@ -545,7 +550,7 @@ body.closed main, body.closed header { opacity: .35; pointer-events: none; }
   <div class="field"><label>Updates</label><div class="row" style="justify-content:flex-start;margin-bottom:6px"><button class="btn" id="up-check">Look for a new version</button></div>
     <label style="text-transform:none"><input type="checkbox" id="up-auto" style="width:auto;margin-inline-end:8px">Look once a day</label><small>It asks GitHub. Nothing is installed until you press the button.</small></div>
   <div class="field"><label>Undo</label><button class="btn" id="undo-last">Undo the last task's file changes</button></div>
-  <div class="field"><label>This device</label><small id="about"></small><div class="row" style="justify-content:flex-start;margin-top:8px"><button class="btn" id="quit">Close SeaDive</button></div></div>
+  <div class="field"><label>This device</label><small id="about"></small><div class="row" style="justify-content:flex-start;margin-top:8px"><button class="btn" id="again">Restart SeaDive</button><button class="btn" id="quit">Close SeaDive</button></div></div>
 </aside>
 
 <div class="toast" id="toast" role="status"></div>
@@ -638,6 +643,10 @@ const Sea = (() => {
   // Token: from #token=… (seadive ui opens that), then kept in this browser only.
   let token = store.get('seadive.token', '');
   const m = location.hash.match(/token=([^&]+)/);
+  const code = location.hash.match(/code=([0-9a-f]+)/);
+  if (code) history.replaceState(null, '', location.pathname);
+  // The window was opened with a word that works once; it is swapped for the token.
+  const entered = code ? fetch('/v1/enter', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code: code[1] }) }).then(r => r.ok ? r.json() : null).then(j => { if (j) { token = j.token; store.set('seadive.token', token); } }, () => {}) : null;
   if (m) { token = decodeURIComponent(m[1]); store.set('seadive.token', token); history.replaceState(null, '', location.pathname); }
 
   const api = async (path, opts = {}) => {
@@ -658,7 +667,7 @@ const Sea = (() => {
   const announce = (text) => { $('heard').textContent = ''; setTimeout(() => { $('heard').textContent = text; }, 60); };
   // A second press while the first one works does nothing.
   const once = (id, f) => { const b = $(id); b.onclick = async () => { if (b.disabled) return; b.disabled = true; try { await f(); } finally { b.disabled = false; } }; };
-  const toast = (msg) => { const t = $('toast'); t.textContent = plain(msg); t.classList.add('show'); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('show'), 3200); };
+  const toast = (msg) => { const t = $('toast'); t.textContent = plain(msg); t.classList.add('show'); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('show'), Math.max(3200, Math.min(10000, t.textContent.length * 85))); };
 
   // ---------- voice out ----------
   let speakOn = store.get('seadive.speak', '0') === '1';
@@ -884,7 +893,7 @@ const Sea = (() => {
       const wantsVoice = /bol ke|bol kar|sunao|بول کر|سناؤ|out loud|aloud|speak/i.test(text);
       if (wantsVoice && !speakOn) setSpeak(true);
       const r = await api('/v1/tasks', { method: 'POST', body: JSON.stringify({ task: text, speak: false, alongside: $('beside').checked, split: $('split').checked, plan: $('plan').checked && !$('split').checked, read_aloud: speakOn }) });
-      $('beside').checked = $('split').checked = false; group(r.task_id, text, r.alongside);
+      if ($('plan').checked && $('split').checked) toast('Split jobs start without a plan'); $('beside').checked = $('split').checked = false; group(r.task_id, text, r.alongside);
     } catch (err) { toast('Could not start: ' + err.message); input.value = text; }
   }
 
@@ -898,7 +907,7 @@ const Sea = (() => {
     head.append(pill, meta); run.appendChild(head);
     const list = el('ul', 'steps'); run.appendChild(list); box.appendChild(run);
     if (up) { // a worker's steps fold away inside its job
-      const d = el('details', 'part'); d.append(el('summary', null, text), run); up.run.appendChild(d);
+      const d = el('details', 'part'); const sm = el('summary'); sm.appendChild(el('bdi', null, text)); d.append(sm, run); up.run.appendChild(d);
     } else timeline.appendChild(box);
     scroll();
     const g = { parent: !!up, box, run, pill, meta, list, last: null, status: null, t0: Date.now(), text, alongside: !!alongside, note: '' };
@@ -917,7 +926,7 @@ const Sea = (() => {
       let c = [...box.children].find(x => x.dataset.id === id);
       if (!c) {
         c = el('div', 'card lane'); c.dataset.id = id;
-        const mid = el('div'); mid.append(el('b', null, g.text), el('small'), el('div', 'bar')); mid.lastChild.appendChild(el('i'));
+        const mid = el('div'); mid.append(el('bdi', null, g.text), el('small'), el('div', 'bar')); mid.lastChild.appendChild(el('i'));
         const x = el('button', null, '✕'); x.title = 'Stop this task'; x.setAttribute('aria-label', 'Stop this task');
         x.onclick = async () => { try { await api('/v1/stop', { method: 'POST', body: JSON.stringify({ task_id: id }) }); toast('Stopping that task'); } catch (err) { toast(err.message); } };
         c.append(el('div', 'shot', g.alongside ? '🌐' : '🖥️'), mid, x); box.appendChild(c);
@@ -949,10 +958,12 @@ const Sea = (() => {
       g.run.appendChild(b); scroll();
     } catch {}
   }
-  const nowText = (t) => { $('now').textContent = t; };
+  // SeaDive's own words in a place where the AI's words stand too.
+  const sys = (t) => { const x = el('span', null, t); x.dataset.ui = '1'; $('live-it').replaceChildren(x); };
+  const nowText = (t) => { const own = /^› /.test(t); $('now').replaceChildren(own ? el('bdi', null, t) : t); };
 
   function onAgent(id, ev) {
-    const g = tasks.get(id) || group(id, '(task)');
+    const known = (conf.tasks || []).find(t => t.id === id), g = tasks.get(id) || group(id, known ? known.task : '…', known?.alongside); if (known && !g.state) { g.state = 'running'; g.t0 = startedAt = known.started_ms; }
     if (ev.type === 'status') {
       g.note = ev.text; drawLanes(); nowText(ev.text); if (/thinking/.test(ev.text)) Sea.think(true);
       if (g.status && g.status.classList.contains('thinking')) g.status.remove();
@@ -996,7 +1007,7 @@ const Sea = (() => {
         const job = !!g.run.querySelector('.part'), summary = job ? e.result : e.result.split('\n').pop();
         if (summary) { const part = e.result.match(/\((\d+) of \d+ parts finished\)/); if (part && +part[1]) { g.pill.className = 'pill partly'; g.pill.textContent = 'partly done'; }
           const told = e.state === 'done' ? (answered ? '✓ ' + summary : summary) : plain(e.result);
-          const f = el('div', 'final', told); f.dir = 'auto'; f.style.whiteSpace = 'pre-wrap'; g.run.appendChild(f); if (!g.parent) announce((e.state === 'done' ? '' : 'Not finished: ') + told);
+          const f = el('div', 'final', told); f.dir = 'auto'; if (e.state !== 'done') f.dataset.ui = '1'; f.style.whiteSpace = 'pre-wrap'; g.run.appendChild(f); if (!g.parent) announce((e.state === 'done' ? '' : 'Not finished: ') + told);
           if (e.state !== 'done' && told !== e.result) { const d = el('details', 'raw'); d.append(el('summary', null, 'Details'), el('pre', null, e.result)); f.appendChild(d); } if (/✨/.test(e.result)) { const b = el('button', 'btn small', '✨ Choose your AI'); b.onclick = openAi; f.appendChild(el('br')); f.appendChild(b); } }
         if (!g.parent) { const spoken = e.state === 'done' ? summary : plain(e.result); if (!answered && !Live.on) say(spoken); if (!RT.on) Live.finished(g.text, e.state, spoken); }
       }
@@ -1016,7 +1027,7 @@ const Sea = (() => {
     promptId = p.id;
     pauseWake();
     const secret = p.kind === 'secret', open = p.kind === 'text', plan = p.kind === 'plan';
-    promptKind = p.kind; $('prompt-plan').hidden = !plan; $('prompt-mic').hidden = plan;
+    promptKind = p.kind; $('prompt-plan').hidden = !plan; $('prompt-yes').disabled = false; $('prompt-text').dir = open ? 'auto' : ''; $('prompt-mic').hidden = plan;
     $('prompt-secret').type = open ? 'text' : 'password';
     $('prompt-title').textContent = secret ? '🔐 SeaDive needs a secret' : plan ? '📋 This is my plan' : open ? '💬 SeaDive asks' : '⚠️ Are you sure?';
     const does = p.text.match(/^(write_file|run|delete|type|open) "((?:[^"\\]|\\.)*)"/), verb = { write_file: 'Write the file', run: 'Run the command', delete: 'Delete', type: 'Type', open: 'Open' };
@@ -1026,11 +1037,11 @@ const Sea = (() => {
     $('prompt-no').textContent = plan ? 'Do not start' : 'Cancel'; if (plan) $('prompt-plan').value = p.text;
     $('prompt-yes').textContent = plan ? 'Start' : secret ? 'Type it' : open ? 'Answer' : 'Yes, do it';
     $('prompt-yes').className = 'btn ' + (secret || open || plan ? 'primary' : 'danger');
-    $('prompt').classList.add('show');
-    (plan ? $('prompt-yes') : secret || open ? $('prompt-secret') : $('prompt-no')).focus();
-    const all = plan ? 90 : 180; let left = all; const bar = $('prompt-timer'); bar.style.width = '100%';
+    $('prompt').classList.add('show'); panels();
+    (plan ? $('prompt-title') : secret || open ? $('prompt-secret') : $('prompt-no')).focus();
+    const all = plan ? 90 : 180; let left = all; opened = Date.now(); held = false; if (plan) $('prompt-note').textContent = `It starts by itself in ${left} s, unless you change something.`; const bar = $('prompt-timer'); bar.style.width = '100%';
     clearInterval(promptTimer);
-    promptTimer = setInterval(() => { left--; bar.style.width = (left / all * 100) + '%'; if (left <= 0) closePrompt(); }, 1000);
+    promptTimer = setInterval(() => { if (held) return; left--; if (plan) $('prompt-note').textContent = `It starts by itself in ${Math.max(0, left)} s, unless you change something.`; bar.style.width = (left / all * 100) + '%'; if (left <= 0) closePrompt(); }, 1000);
     if (navigator.vibrate) navigator.vibrate(120);
     const myId = p.id;
     if (plan) { say('Here is my plan. Press Start, or change it.'); return; }
@@ -1055,7 +1066,7 @@ const Sea = (() => {
       say(secret ? 'I need your ' + p.text : open ? p.text : 'Please confirm: ' + p.text);
     }
   }
-  function closePrompt() { resumeWake(); $('prompt').classList.remove('show'); clearInterval(promptTimer); promptId = null; $('prompt-secret').value = ''; }
+  function closePrompt() { resumeWake(); $('prompt-yes').disabled = false; $('prompt').classList.remove('show'); clearInterval(promptTimer); promptId = null; $('prompt-secret').value = ''; }
   async function answer(yes) {
     if (!promptId) return;
     const secret = promptKind === 'secret';
@@ -1064,7 +1075,10 @@ const Sea = (() => {
     try { await api('/v1/answer', { method: 'POST', body: JSON.stringify(body) }); } catch (err) { toast(err.message); }
     void id;
   }
-  $('prompt-yes').onclick = () => answer(true);
+  let opened = 0, held = false;
+  // Changing the plan stops the clock. A key pressed for something else must not start it.
+  $('prompt-plan').addEventListener('input', () => { $('prompt-yes').disabled = !$('prompt-plan').value.trim(); if (held || !promptId) return; held = true; $('prompt-note').textContent = 'Take your time: it waits for you now.'; post('/v1/answer', { id: promptId, hold: true }).catch(() => {}); });
+  $('prompt-yes').onclick = (e) => { if (promptKind === 'plan' && !e.detail && Date.now() - opened < 800) return; answer(true); };
   $('prompt-mic').onclick = async () => {
     if (!promptId) return;
     const secret = $('prompt-secret').style.display !== 'none';
@@ -1098,7 +1112,7 @@ const Sea = (() => {
       else if (e.type === 'voice') Sea.levels(e.on, e.levels);
       else if (e.type === 'download') onDownload(e);
       else if (e.type === 'update') offerUpdate(e.version);
-      else if (e.type === 'report') openReport();
+      else if (e.type === 'report') offerReport();
       else if (e.type === 'live' && e.what === 'setup') $('ai-said').textContent = e.text;
     };
   }
@@ -1111,7 +1125,7 @@ const Sea = (() => {
   function refreshShot(fresh) { if (!token) return; img.src = `/v1/screen.jpg?token=${encodeURIComponent(token)}${fresh ? '&fresh=1' : ''}&n=${Date.now()}`; }
   $('btn-refresh').onclick = () => refreshShot(true);
   setInterval(() => {
-    if (running) { refreshShot(false); $('stat-time').textContent = ((Date.now() - startedAt) / 1000).toFixed(0) + ' s'; }
+    if (running) { refreshShot(false); $('stat-time').textContent = startedAt ? ((Date.now() - startedAt) / 1000).toFixed(0) + ' s' : ''; }
   }, 900);
 
   // ---------- settings ----------
@@ -1119,9 +1133,11 @@ const Sea = (() => {
   const seg = (id, value) => document.querySelectorAll(`#${id} button`).forEach(b => { b.classList.toggle('on', b.dataset.v === value); b.setAttribute('aria-pressed', b.dataset.v === value); });
   document.querySelectorAll('.seg button').forEach(b => b.onclick = () => { seg(b.parentElement.id, b.dataset.v); if (b.parentElement.id === 'seg-autonomy') $('autonomy-help').textContent = helpFor[b.dataset.v]; });
   const current = (id) => document.querySelector(`#${id} button.on`)?.dataset.v;
+  let awaySaid = false;
   function applySettings(s) {
     $('chip-device').textContent = ({ desktop: 'this computer', phone: 'my phone' })[s.device] || s.device;
     serverHears = s.stt; conf = s; $('f-strong').value = s.strong || ''; $('f-parallel').value = s.parallel; $('f-cheap').value = s.cheap || '';
+    if (s.phone_away && !awaySaid) { awaySaid = true; toast('Your phone did not answer, so SeaDive works on this computer. Open SeaDive Helper on the phone, then restart SeaDive.'); }
     drawDevice(); $('plan').checked = !!s.plan_first; $('rp-at').value = s.report_at || ''; $('f-ui').value = store.get('seadive.ui', 'auto');
     drawPhone(s); $('up-auto').checked = s.check_updates;
     if (s.new_version) offerUpdate(s.new_version); $('teachbar').hidden = !s.teaching;
@@ -1133,7 +1149,7 @@ const Sea = (() => {
     $('f-lang').value = s.reply_language; $('f-mic').value = store.get('seadive.mic', 'en-US'); $('f-handsfree').checked = handsFree(); $('f-wake').checked = store.get('seadive.wake', '0') === '1';
     $('about').textContent = `SeaDive ${s.version} · ${s.backend} · stop guard ${s.guard ? 'on' : 'off'} · speech-to-text server ${s.stt ? 'set' : 'not set'}`;
     const ul = $('recent'); ul.innerHTML = '';
-    for (const t of s.tasks || []) { const li = el('li'), go = el('button', null, t.task); go.appendChild(el('span', null, t.state)); li.appendChild(go); go.title = 'Use this task again'; go.onclick = () => { input.value = t.task; grow(); closeDrawer(); input.focus(); }; ul.appendChild(li); }
+    for (const t of s.tasks || []) { const li = el('li'), go = el('button'); go.appendChild(el('bdi', null, t.task)); go.appendChild(el('span', null, t.state)); li.appendChild(go); go.title = 'Use this task again'; go.onclick = () => { input.value = t.task; grow(); closeDrawer(); input.focus(); }; ul.appendChild(li); }
     running = (s.tasks || []).filter(t => t.state === 'running').length; $('btn-stop').disabled = !(s.tasks || []).some(t => t.state === 'running' || t.state === 'queued');
   }
   function drawPhone(s) { $('ph-on').hidden = !s.phone_alerts; $('ph-none').hidden = !!s.phone_alerts; $('ph-topic').value = (s.phone_alerts || '').split('/').pop(); $('ph-answers').checked = s.phone_answers; }
@@ -1147,7 +1163,7 @@ const Sea = (() => {
       const ul = $('sch-list'); ul.innerHTML = '';
       if (!schedules.length) ul.appendChild(el('li', null, 'Nothing scheduled yet.'));
       for (const sc of schedules) {
-        const li = el('li', null, `${sc.when} — ${sc.task}`);
+        const li = el('li'); li.appendChild(el('bdi', null, `${sc.when} — ${sc.task}`));
         li.appendChild(el('span', null, !sc.enabled ? 'off' : sc.next ? 'next ' + sc.next.slice(0, 16).replace('T', ' ') : 'watching')); if (/^not watching/.test(sc.last_result || '')) li.appendChild(el('span', 'bad', sc.last_result));
         const no = el('button', null, 'Remove'); no.style.color = '#ffb4b4'; twice(no, 'Press again to remove', async () => { await api('/v1/schedules/' + sc.id, { method: 'DELETE' }); loadSchedules(); }); li.appendChild(no);
         ul.appendChild(li);
@@ -1196,7 +1212,7 @@ const Sea = (() => {
   async function loadAi() {
     ai = await api('/v1/brains');
     const p = ai.planner, on = (id, y) => $(id).classList.toggle('on', y);
-    on('ai-free', p === 'free' || /^(gemini|openrouter|groq):/.test(p)); on('ai-local', /^(ollama|llamacpp|lmstudio|vllm):/.test(p)); on('ai-codex', /^codex:/.test(p));
+    on('ai-free', p === 'free' || /^(gemini|openrouter|groq):/.test(p)); on('ai-local', /^(ollama|llamacpp|lmstudio|vllm):/.test(p) && ai.local.state !== 'missing'); on('ai-codex', /^codex:/.test(p));
     const set = Object.entries(ai.keys).filter(([k, v]) => v.set && /GEMINI|OPENROUTER/.test(k)).length;
     badge('ai-free', set ? 'key saved' : 'needs a key', set);
     const l = ai.local; badge('ai-local', { ready: 'ready', empty: 'no model yet', stopped: 'Ollama is not running', missing: 'Ollama not installed' }[l.state], l.state === 'ready');
@@ -1221,11 +1237,14 @@ const Sea = (() => {
   const drawLocal = () => { const st = ai.local.state, have = ai.local.models.includes($('local-model').value); $('local-get').hidden = have; $('local-get').textContent = st === 'missing' ? 'Get Ollama' : 'Download the model'; $('local-use').disabled = !have; $('local-use').style.opacity = have ? 1 : .45; };
   $('local-model').onchange = drawLocal;
   // Tries what is there and takes the first AI that works and can see.
+  let newKey = false;
   once('ai-find', async () => {
+    const fresh = newKey; newKey = false;
     $('ai-said').textContent = 'Trying the AIs on this computer…';
     try {
       const r = await post('/v1/setup', {}), t = r.tried[r.tried.length - 1]; await loadSettings(); await loadAi();
       if (r.best) $('ai-said').textContent = `✓ ${t.ai} works and can see. It took ${(t.ms / 1000).toFixed(1)} s.`;
+      else if (fresh && t && t.why) $('ai-said').textContent = 'This key did not work: ' + plain(t.why);
       else if (r.next.do === 'pull') { $('ai-said').textContent = `Best for this computer: ${r.next.model} (${r.next.size}). Press Download the model.`; $('local-model').value = r.next.model; drawLocal(); $('local-get').focus(); }
       else { $('ai-said').textContent = 'The quickest way is a free key: press Get a free key, copy it, paste it here and press Save key.'; $('key-name').value = 'GEMINI_API_KEY'; $('key-get').focus(); }
     } catch (e) { $('ai-said').textContent = '✕ ' + e.message; }
@@ -1244,7 +1263,7 @@ const Sea = (() => {
   $('key-get').onclick = () => window.open(ai?.keys[$('key-name').value]?.url, '_blank', 'noopener');
   $('key-save').onclick = async () => {
     const value = $('key-value').value.trim(); if (!value) { toast('Paste the key first'); return; }
-    try { await post('/v1/keys', { name: $('key-name').value, value }); $('key-value').value = ''; toast('Key saved on this computer'); await loadAi(); await loadSettings(); if (!ai.ready || conf.planner !== 'free') $('ai-find').click(); } catch (e) { toast(e.message); }
+    try { await post('/v1/keys', { name: $('key-name').value, value }); $('key-value').value = ''; toast('Key saved on this computer'); await loadAi(); await loadSettings(); if (!ai.ready || conf.planner !== 'free') { newKey = true; $('ai-find').click(); } } catch (e) { toast(e.message); }
   };
   $('codex-do').onclick = async () => { try { await post('/v1/open', { name: ai.codex === 'missing' ? 'codex-install' : 'codex-login' }); toast('A window opened on your computer. Follow it, then come back.'); } catch (e) { toast(e.message); } };
   $('claude-open').onclick = async () => { if (ai.claude !== 'ready') { window.open('https://claude.com/claude-code', '_blank', 'noopener'); return; } try { await post('/v1/open', { name: 'claude' }); toast('Claude Code opened in its own window'); } catch (e) { toast(e.message); } };
@@ -1317,13 +1336,13 @@ const Sea = (() => {
     try {
       const { skills } = await api('/v1/skills'); const box = $('sk-list'); box.innerHTML = '';
       for (const s of skills) {
-        const b = el('button', 'skill'); const t = el('span'); t.append(el('b', null, s.name), el('small', null, s.about || (s.steps.length ? `${s.steps.length} steps you showed` : 'yours')));
+        const b = el('button', 'skill'); const t = el('span'); const own = (tag, x) => { const e = el(tag, null, x); if (s.own) e.dir = 'auto'; return e; }; t.append(own('b', s.name), s.about && !/^\d+ steps you showed$/.test(s.about) ? own('small', s.about) : el('small', null, s.steps.length ? `${s.steps.length} steps you showed` : 'yours'));
         b.append(el('i', null, s.icon), t); b.dataset.id = s.id; b.onclick = () => openSkill(s); box.appendChild(b);
       }
     } catch (e) { toast(e.message); }
   }
   function openSkill(s) {
-    skill = s; page('sk-form'); $('sk-about').replaceChildren(s.icon + ' ', el('b', null, s.name), el('br'), el('span', null, s.about)); const f = $('sk-fields'); f.innerHTML = '';
+    skill = s; page('sk-form'); $('sk-about').replaceChildren(s.icon + ' ', el(s.own ? 'bdi' : 'b', null, s.name), el('br'), el(s.own ? 'bdi' : 'span', null, s.about)); const f = $('sk-fields'); f.innerHTML = '';
     for (const x of s.fields) { const l = el('label', null, x.label), i = el('input'); i.value = store.get('seadive.skill.' + s.id + '.' + x.key, x.default); i.dataset.key = x.key; i.dir = 'auto'; l.appendChild(i); f.appendChild(l); i.addEventListener('keydown', (e) => { if (e.key === 'Enter') runSkill(false); }); }
     $('sk-delete').hidden = !s.own; $('sk-ai').hidden = $('sk-how').hidden = !s.steps.length; $('sk-run').textContent = s.steps.length ? 'Repeat it exactly' : 'Start'; (f.querySelector('input') || $('sk-run')).focus();
   }
@@ -1375,10 +1394,11 @@ const Sea = (() => {
       got = await post('/v1/skills/add', body); see(true);
       $('sk-got-name').textContent = `${got.skill.icon} ${got.skill.name}`; $('sk-got-about').textContent = got.skill.about;
       const w = $('sk-warn'); w.innerHTML = ''; w.hidden = !got.look.length; if (got.look.length) { w.append(el('b', null, 'Look twice:')); const ul = el('ul'); for (const x of got.look) ul.appendChild(el('li', null, x)); w.append(ul); }
-      $('sk-got-does').textContent = [got.skill.task, ...got.steps.map((x, i) => `${i + 1}. ${x}`)].filter(Boolean).join('\n'); $('sk-no').focus();
+      $('sk-got-does').textContent = [got.skill.task, ...got.steps.map((x, i) => `${i + 1}. ${x}`), ...got.skill.fields.map(f => `${f.label}: ${f.default || '…'}`)].filter(Boolean).join('\n'); $('sk-no').focus();
     } catch (e) { toast(e.message); }
   };
   $('sk-file').onchange = async () => { const f = $('sk-file').files[0]; $('sk-file').value = ''; if (f) lookAt({ text: await f.text() }); };
+  $('sk-url').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('sk-look').click(); });
   once('sk-look', async () => { if (!$('sk-url').value.trim()) { toast('Paste a link first'); return; } await lookAt({ url: $('sk-url').value }); });
   $('sk-no').onclick = () => { got = null; page('sk-home'); $('sk-add').focus(); };
   once('sk-yes', async () => { try { await post('/v1/skills/add', { text: got.text, install: true }); got = null; toast('Added to your skills'); page('sk-home'); await drawSkills(); $('sk-add').focus(); } catch (e) { toast(e.message); } });
@@ -1401,6 +1421,7 @@ const Sea = (() => {
       const v = r.speed; $('rp-speed').textContent = v ? `One step: looking ${v.look_ms} ms, AI ${v.first_token_ms + v.write_ms} ms, acting ${v.act_ms + v.settle_ms} ms.` : '';
     } catch (e) { toast(e.message); }
   }
+  function offerReport() { const t = $('toast'); t.innerHTML = ''; t.appendChild(el('span', null, 'Your daily report is ready.')); const b = el('button', 'btn small primary', 'Show it'); b.style.marginInlineStart = '10px'; b.onclick = () => { t.classList.remove('show'); openReport(); }; t.appendChild(b); t.classList.add('show'); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('show'), 20000); }
   function openReport() { closeDrawer(); day = new Date(); $('reportbox').classList.add('show'); drawReport(); }
   $('rp-open').onclick = openReport; $('rp-close').onclick = () => $('reportbox').classList.remove('show');
   $('rp-prev').onclick = () => { day.setDate(day.getDate() - 1); drawReport(); }; $('rp-next').onclick = () => { day.setDate(day.getDate() + 1); drawReport(); };
@@ -1409,9 +1430,9 @@ const Sea = (() => {
 
   // ---------- the phone as the screen SeaDive works on ----------
   const drawDevice = () => { const has = conf.phone_paired, on = conf.device === 'phone'; $('dv-pair').hidden = $('dv-go').hidden = has; $('dv-use').hidden = !has || on; $('dv-back').hidden = !on; $('dv-no').hidden = !has || on; };
-  const device = (body, said) => async () => { try { const r = await post('/v1/device', body()); await loadSettings(); toast(said(r)); $('dv-code').value = ''; } catch (e) { toast(e.message); } };
+  const device = (body, said) => async () => { try { const r = await post('/v1/device', body()); await loadSettings(); body().do === 'phone' || body().do === 'desktop' ? offerRestart(said(r)) : toast(said(r)); $('dv-code').value = ''; } catch (e) { toast(e.message); } };
   once('dv-go', device(() => ({ do: 'pair', address: $('dv-at').value, code: $('dv-code').value }), r => 'Connected: ' + r.phone));
-  once('dv-use', device(() => ({ do: 'phone' }), () => 'Close and reopen SeaDive: it then works on your phone')); once('dv-back', device(() => ({ do: 'desktop' }), () => 'Close and reopen SeaDive: it then works on this computer'));
+  once('dv-use', device(() => ({ do: 'phone' }), () => 'SeaDive works on your phone after a restart.')); once('dv-back', device(() => ({ do: 'desktop' }), () => 'SeaDive works on this computer after a restart.'));
   once('dv-no', device(() => ({ do: 'forget' }), () => 'The phone is forgotten'));
 
   // ---------- Google ----------
@@ -1429,7 +1450,16 @@ const Sea = (() => {
   });
   $('gg-other').onclick = () => { $('gg-client').hidden = false; $('gg-id').focus(); };
   twice($('gg-off'), 'Press again to disconnect', async () => { try { await post('/v1/google', { do: 'off' }); } finally { await drawGoogle(); } });
-  twice($('quit'), 'Press again to close', async () => { await post('/v1/quit', {}); es?.close(); document.body.classList.add('closed'); nowText('SeaDive is closed. You can close this window.'); toast('SeaDive is closed. You can close this window.'); });
+  const ended = (text) => { es?.close(); running = 0; const m = el('div', 'bye'); m.setAttribute('role', 'status'); m.append(el('h1', null, text)); document.querySelectorAll('header, main, .scrim, .drawer, #live, .teachbar').forEach(e => { e.inert = true; e.style.display = 'none'; }); document.body.appendChild(m); };
+  twice($('quit'), 'Press again to close', async () => { await post('/v1/quit', {}); ended('SeaDive is closed. You can close this window.'); });
+  const restart = async () => {
+    await post('/v1/restart', {}); ended('SeaDive starts again…');
+    for (let i = 0; i < 80; i++) { await new Promise(r => setTimeout(r, 500)); if (i > 2 && await fetch('/v1/health').then(r => r.ok, () => false)) { location.reload(); return; } }
+    document.querySelector('.bye h1').textContent = 'SeaDive is closed. You can close this window.';
+  };
+  twice($('again'), 'Press again to restart', restart);
+  // Something that counts only after a new start, with the button for it.
+  const offerRestart = (text) => { const t = $('toast'); t.innerHTML = ''; t.appendChild(el('span', null, text)); const b = el('button', 'btn small primary', 'Restart now'); b.style.marginInlineStart = '10px'; b.onclick = () => restart().catch(e => toast(e.message)); t.appendChild(b); t.classList.add('show'); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('show'), 30000); };
 
   // ---------- phone, updates, sign-in, undo ----------
   // Only this part is drawn again: the other fields may hold changes you have not saved.
@@ -1442,7 +1472,7 @@ const Sea = (() => {
   function offerUpdate(v) {
     if (offered === v) return; offered = v;
     const t = $('toast'); t.innerHTML = ''; t.appendChild(el('span', null, `SeaDive ${v} is out. `));
-    const go = el('button', 'btn small primary', 'Update'); go.onclick = async () => { go.disabled = true; t.classList.remove('show'); nowText('Downloading the update…'); try { const r = await post('/v1/update', { do: 'install' }); toast(`SeaDive ${r.installed} is installed. Close and reopen SeaDive to use it`); nowText('Update installed; reopen SeaDive'); } catch (e) { toast(e.message); nowText('Ready'); } };
+    const go = el('button', 'btn small primary', 'Update'); go.onclick = async () => { go.disabled = true; t.classList.remove('show'); nowText('Downloading the update…'); try { const r = await post('/v1/update', { do: 'install' }); offerRestart(`SeaDive ${r.installed} is installed.`); nowText('Ready'); } catch (e) { toast(e.message); nowText('Ready'); } };
     const no = el('button', 'btn small', 'Later'); no.style.marginInlineStart = '6px'; no.onclick = () => t.classList.remove('show'); t.append(go, no); t.classList.add('show'); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('show'), 20000);
   }
   once('up-check', async () => { try { const r = await post('/v1/update', { do: 'check' }); offered = ''; r.new_version ? offerUpdate(r.new_version) : toast('You have the newest version'); } catch (e) { toast(e.message); } });
@@ -1460,7 +1490,7 @@ const Sea = (() => {
       try { this.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } }); }
       catch (e) { toast('Allow the microphone: ' + e.message); return; }
       finally { this.starting = false; }
-      this.on = true; pauseWake(); hush(); this.history = []; this.waiting = []; $('live').hidden = false; $('live-you').textContent = ''; $('live-tasks').textContent = ''; $('live-it').textContent = 'I am listening.'; Sea.redraw();
+      this.on = true; pauseWake(); hush(); this.history = []; this.waiting = []; $('live').hidden = false; $('live-you').textContent = ''; $('live-tasks').textContent = ''; sys('I am listening.'); Sea.redraw();
       const c = audio(); this.an = c.createAnalyser(); this.an.fftSize = 512; this.node = c.createMediaStreamSource(this.stream); this.node.connect(this.an);
       this.loop(++this.run);
     },
@@ -1500,7 +1530,7 @@ const Sea = (() => {
         r.onresult = (e) => { said = Array.from(e.results).map(x => x[0].transcript).join(' '); $('live-you').textContent = said; };
         r.onerror = (e) => {
           if (e.error === 'not-allowed') { toast('Allow the microphone in the browser first'); this.end(); }
-          else if (!/no-speech|aborted/.test(e.error)) { this.show('I cannot hear you'); $('live-it').textContent = 'Check the internet, or add a free key under ✨. I will try again.'; wait = 5000; }
+          else if (!/no-speech|aborted/.test(e.error)) { this.show('I cannot hear you'); sys('Check the internet, or add a free key under ✨. I will try again.'); wait = 5000; }
         };
         r.onend = () => { clearInterval(w); Sea.listen(false); setTimeout(() => done(said.trim()), wait); };
         try { r.start(); } catch { clearInterval(w); setTimeout(() => done(''), 1000); }
@@ -1541,7 +1571,8 @@ const Sea = (() => {
   const RT = {
     ws: null, on: false, starting: false, live: [], at: 0, you: '', it: '',
     async start() {
-      if (this.on || this.starting) return; this.starting = true;
+      if (this.on || this.starting) return; this.starting = true; let gone = false;
+      $('live').hidden = false; $('live-you').textContent = $('live-tasks').textContent = $('live-it').textContent = ''; Live.show('Connecting…'); this.cancel = () => { gone = true; };
       let c, ready;
       try {
         this.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
@@ -1549,11 +1580,13 @@ const Sea = (() => {
         const code = 'registerProcessor("pcm", class extends AudioWorkletProcessor { constructor() { super(); this.b = []; } process(i) { const x = i[0][0]; if (x) { for (const v of x) this.b.push(Math.max(-1, Math.min(1, v)) * 32767); if (this.b.length >= 640) this.port.postMessage(Int16Array.from(this.b.splice(0))); } return true; } })';
         const url = URL.createObjectURL(new Blob([code], { type: 'text/javascript' })); await c.audioWorklet.addModule(url); URL.revokeObjectURL(url);
         this.ws = new WebSocket(location.origin.replace(/^http/, 'ws') + '/v1/live?token=' + encodeURIComponent(token)); this.ws.binaryType = 'arraybuffer';
-        ready = await new Promise((ok) => { this.ws.onmessage = (m) => ok(JSON.parse(m.data)); this.ws.onerror = this.ws.onclose = () => ok({ what: 'error', text: 'no connection' }); setTimeout(() => ok({ what: 'error', text: 'no answer' }), 35000); });
+        ready = await new Promise((ok) => { this.ws.onmessage = (m) => ok(JSON.parse(m.data)); this.ws.onerror = this.ws.onclose = () => ok({ what: 'error', text: 'no connection' }); setTimeout(() => ok({ what: 'error', text: 'no answer' }), 12000); this.cancel = () => { gone = true; ok({}); }; });
       } catch (e) { ready = { what: 'error', text: e.message }; }
-      this.starting = false;
+      this.starting = false; this.cancel = null;
+      if (gone) { this.stop(); $('live').hidden = true; return; }
+      if (ready.what !== 'ready') $('live').hidden = true;
       if (ready.what !== 'ready') { this.stop(); toast('Real-time voice is not available (' + plain(ready.text) + '); using the normal one'); Live.start(); return; }
-      this.on = Live.on = true; pauseWake(); hush(); this.you = this.it = ''; $('live').hidden = false; $('live-you').textContent = $('live-tasks').textContent = ''; $('live-it').textContent = 'I am listening.'; Live.show('Listening'); Sea.listen(true); Sea.redraw();
+      this.on = Live.on = true; pauseWake(); hush(); this.you = this.it = ''; $('live').hidden = false; $('live-you').textContent = $('live-tasks').textContent = ''; sys('I am listening.'); Live.show('Listening'); Sea.listen(true); Sea.redraw();
       this.out = audio(); const mic = c.createMediaStreamSource(this.stream), node = new AudioWorkletNode(c, 'pcm'); mic.connect(node);
       node.port.onmessage = (m) => { if (this.ws?.readyState === 1) this.ws.send(m.data.buffer); };
       this.ws.onclose = this.ws.onerror = () => { if (this.on) { toast('The talk ended'); this.end(); } };
@@ -1575,17 +1608,17 @@ const Sea = (() => {
     stop() { this.stream?.getTracks().forEach(t => t.stop()); try { this.ctx?.close(); } catch {} const w = this.ws; this.ws = null; if (w) { w.onclose = w.onerror = null; try { w.close(); } catch {} } for (const n of this.live) try { n.stop(); } catch {} this.live = []; this.at = 0; },
     end() { this.on = Live.on = false; this.stop(); Sea.listen(false); Sea.levels(false, []); $('live').hidden = true; resumeWake(); },
   };
-  const endLive = Live.end.bind(Live); Live.end = () => (RT.on ? RT.end() : endLive());
+  const endLive = Live.end.bind(Live); Live.end = () => (RT.cancel ? RT.cancel() : RT.on ? RT.end() : endLive());
   $('btn-live').onclick = () => (conf.live ? RT.start() : Live.start()); $('live-end').onclick = () => Live.end();
 
   // ---------- stop ----------
-  const stop = async () => { hush(); try { await api('/v1/stop', { method: 'POST' }); toast('Stopping'); } catch (err) { toast(err.message); } };
+  const stop = async () => { hush(); try { await api('/v1/stop', { method: 'POST', body: '{}' }); toast('Stopping'); } catch (err) { toast(err.message); } };
   $('btn-stop').onclick = stop;
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') return;
     if ($('prompt').classList.contains('show')) { answer(false); return; }
     if ($('feedback').classList.contains('show')) { closeFeedback(); return; }
-    if (Live.on) { Live.end(); return; }
+    if (Live.on || RT.cancel) { Live.end(); return; }
     for (const id of ['reportbox', 'voicebox', 'brains', 'skillbox']) if ($(id).classList.contains('show')) { $(id).classList.remove('show'); return; }
     if ($('drawer').classList.contains('show')) { closeDrawer(); return; }
     const now = Date.now(); if (now - lastEsc < 1000 && running) stop(); lastEsc = now;
@@ -1633,9 +1666,11 @@ const Sea = (() => {
   for (const id of PANELS) new MutationObserver(panels).observe($(id), { attributes: true, attributeFilter: ['class', 'hidden'] });
 
   $('f-ui').onchange = () => { store.set('seadive.ui', $('f-ui').value); location.reload(); };
-  connect(); loadSettings(); refreshShot(false);
+  (async () => {
+  await entered; connect(); loadSettings(); refreshShot(false);
   // First start: nothing to think with yet, so ask.
   if (token) loadAi().then(a => { if (!a.ready && !store.get('seadive.asked', '')) { store.set('seadive.asked', '1'); openAi(); $('ai-find').click(); } }).catch(() => {});
+  })();
 })();
 </script>
 <script src="/urdu.js"></script>

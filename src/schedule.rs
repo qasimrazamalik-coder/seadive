@@ -278,26 +278,35 @@ fn mail_time() -> bool {
 /// Runs due schedules forever, one task at a time. A schedule missed while the
 /// computer was off runs once when SeaDive starts, then keeps its rhythm.
 pub async fn run_forever(engine: Arc<Engine>) {
-    loop {
-        if let Err(e) = tick(&engine).await {
-            tracing::warn!("schedules: {e}");
+    let jobs = async {
+        loop {
+            if let Err(e) = tick(&engine).await {
+                tracing::warn!("schedules: {e}");
+            }
+            tokio::time::sleep(Duration::from_secs(10)).await;
         }
-        crate::report::at_its_hour(&engine).await;
-        tokio::time::sleep(Duration::from_secs(10)).await;
-    }
+    };
+    // On its own, so a long job does not make the report late.
+    let report = async {
+        loop {
+            crate::report::at_its_hour(&engine).await;
+            tokio::time::sleep(Duration::from_secs(10)).await;
+        }
+    };
+    tokio::join!(jobs, report);
 }
 
 pub async fn tick(engine: &Arc<Engine>) -> Result<usize> {
     let now = Local::now();
     let mut list = load();
-    let busy = engine.busy();
-    if busy {
+    // Jobs meant for the phone do not run on the computer instead.
+    if engine.busy() || crate::phone::AWAY.load(std::sync::atomic::Ordering::SeqCst) {
         return Ok(0);
     }
-    let mut why = String::new();
-    let mut hit = list.iter().position(|s| due(s, now));
+    let mut news = None;
+    let mut hit = list.iter().find(|s| due(s, now)).map(|s| s.id.clone());
     if hit.is_none() {
-        for (i, s) in list.iter_mut().enumerate().filter(|(_, s)| s.enabled) {
+        for s in list.iter().filter(|s| s.enabled) {
             let w = match s.when.parse::<When>() {
                 Ok(w) => w,
                 // The folder was deleted or its drive is not there.
@@ -314,10 +323,13 @@ pub async fn tick(engine: &Arc<Engine>) -> Result<usize> {
                 continue;
             }
             match crate::triggers::look(&s.id, &w).await {
-                Ok(Some(news)) => {
-                    why = news;
-                    hit = Some(i);
+                Ok(Some(n)) => {
+                    news = Some(n);
+                    hit = Some(s.id.clone());
                     break;
+                }
+                Ok(None) if s.last_result.as_ref().is_some_and(|r| r.starts_with("not watching:")) => {
+                    set_result(&s.id, "watching again")?
                 }
                 Ok(None) => {}
                 Err(e) => {
@@ -330,11 +342,10 @@ pub async fn tick(engine: &Arc<Engine>) -> Result<usize> {
             }
         }
     }
-    let Some(i) = hit else { return Ok(0) };
+    let Some(hit) = hit else { return Ok(0) };
+    // The list may have changed while the mail was asked for.
     list = load();
-    if i >= list.len() {
-        return Ok(0);
-    }
+    let Some(i) = list.iter().position(|s| s.id == hit && s.enabled) else { return Ok(0) };
     let s = list[i].clone();
     let when: When = s.when.parse()?;
     list[i].last_run = Some(now.to_rfc3339_opts(chrono::SecondsFormat::Secs, false));
@@ -357,7 +368,7 @@ pub async fn tick(engine: &Arc<Engine>) -> Result<usize> {
         engine.clone(),
         planners,
         decider,
-        format!("{}{why}", s.task),
+        format!("{}{}", s.task, news.as_ref().map_or("", |n| &n.text)),
         crate::agent::RunOpts { speak: s.speak, max_steps: None, alongside: false, ..Default::default() },
     );
     // Wait for it, then keep the result next to the schedule.
@@ -369,8 +380,11 @@ pub async fn tick(engine: &Arc<Engine>) -> Result<usize> {
             .unwrap()
             .get(&id)
             .filter(|r| !matches!(r.state.as_str(), "running" | "queued"))
-            .map(|r| r.result.clone());
-        if let Some(result) = done {
+            .map(|r| (r.result.clone(), r.steps > 1 || !r.result.contains("no AI answered")));
+        if let Some((result, begun)) = done {
+            if let Some(n) = &news {
+                crate::triggers::ended(&s.id, n, begun);
+            }
             set_result(&s.id, &result)?;
             return Ok(1);
         }

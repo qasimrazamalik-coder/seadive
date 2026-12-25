@@ -109,7 +109,7 @@ enum Command {
         #[arg(long)]
         bind: Option<String>,
     },
-    /// Try the AIs that are ready on this computer and choose the best one that can see.
+    /// Try the AIs that are ready on this computer and choose the first one that works and can see.
     Setup,
     /// What was done on a day, how long it took and where the time goes: `seadive report 2026-12-25`.
     Report { day: Option<String> },
@@ -221,6 +221,7 @@ enum VoiceCmd {
 #[derive(Subcommand)]
 enum ScheduleCmd {
     /// When: every 30m | every 2h | daily 09:00 | weekdays 08:30 | mon,fri 18:00 | once 2026-12-21 10:00
+    /// or when something new comes: file ~/Downloads *.pdf | email from:boss@example.com
     Add {
         when: String,
         task: Vec<String>,
@@ -478,7 +479,10 @@ fn schedule_cmd(action: ScheduleCmd) -> Result<()> {
         ScheduleCmd::Add { when, task, speak } => {
             let s = schedule::add(&when, &task.join(" "), speak)?;
             println!("Scheduled {} ({}): {}", s.id, s.when, s.task);
-            println!("Next run: {}", s.next.unwrap_or_default());
+            match s.next {
+                Some(n) => println!("Next run: {n}"),
+                None => println!("It starts when something new comes."),
+            }
             println!("It runs while `seadive daemon`, `seadive ui` or `seadive serve` is running; `seadive schedule startup` starts the daemon with your computer.");
         }
         ScheduleCmd::List => {
@@ -694,13 +698,27 @@ fn keep_handles_private() {
     }
 }
 
+/// Whether the app started this one in its own place; then it waits for the old one to end.
+async fn after_restart(bind: &str, token: &str) -> bool {
+    if std::env::var_os("SEADIVE_RESTART").is_none() {
+        return false;
+    }
+    std::env::remove_var("SEADIVE_RESTART");
+    let t = std::time::Instant::now();
+    while t.elapsed().as_secs() < 20 && seadive::api::already_open(bind, token).await.is_some() {
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+    true
+}
+
 /// The app opens also when the phone it should work on is away: the way back to
 /// this computer is in its settings.
 fn app_engine(mut cfg: Config) -> Result<std::sync::Arc<Engine>> {
     let phone = cfg.device == "phone";
     match engine(cfg.clone(), Confirmer::Dialog, true) {
         Err(e) if phone => {
-            eprintln!("{e:#}\nSeaDive works on this computer until the phone is back.");
+            seadive::phone::AWAY.store(true, std::sync::atomic::Ordering::SeqCst);
+            eprintln!("{e:#}\nSeaDive works on this computer until you start it again with the phone there. Jobs on a timetable wait until then.");
             cfg.device = "desktop".into();
             engine(cfg, Confirmer::Dialog, true)
         }
@@ -960,20 +978,22 @@ async fn main() -> Result<()> {
         Command::Ui { bind, phone } => {
             let bind = bind.unwrap_or_else(|| if phone { "0.0.0.0:8770".into() } else { cfg.api_bind.clone() });
             let token = saved_token()?;
+            let again = after_restart(&bind, &token).await;
             if let Some(url) = seadive::api::already_open(&bind, &token).await {
-                eprintln!("SeaDive is already running. Open the app:\n  {url}");
+                eprintln!("SeaDive is already running.");
                 let _ = seadive::desk::open_with_os(&url);
                 return Ok(());
             }
             let e = app_engine(cfg)?;
             helpers(&e);
             tokio::spawn(seadive::suggest::run_forever(e.clone()));
-            seadive::api::serve(e, &bind, token, phone, true).await?;
+            seadive::api::serve(e, &bind, token, phone, !again).await?;
         }
         Command::App { bind } => {
             let bind = bind.unwrap_or_else(|| cfg.api_bind.clone());
             let token = saved_token()?;
             let browser = cfg.browser_path.clone();
+            let again = after_restart(&bind, &token).await;
             if let Some(url) = seadive::api::already_open(&bind, &token).await {
                 seadive::app::open_window(&url, browser.as_deref());
                 return Ok(());
@@ -982,10 +1002,10 @@ async fn main() -> Result<()> {
             helpers(&e);
             tokio::spawn(seadive::suggest::run_forever(e.clone()));
             let port = bind.parse::<std::net::SocketAddr>()?.port();
-            let url = format!("http://127.0.0.1:{port}/#token={token}");
+            let url = move || format!("http://127.0.0.1:{port}/#code={}", seadive::api::one_time());
             let (e2, rt) = (e.clone(), tokio::runtime::Handle::current());
             seadive::app::tray(move |d| match d {
-                seadive::app::Do::Open => seadive::app::open_window(&url, browser.as_deref()),
+                seadive::app::Do::Open => seadive::app::open_window(&url(), browser.as_deref()),
                 seadive::app::Do::Stop => {
                     e2.guard.request_stop();
                     e2.speaker.stop();
@@ -995,7 +1015,7 @@ async fn main() -> Result<()> {
                     rt.spawn(async move { seadive::api::quit(&e).await });
                 }
             });
-            seadive::api::serve(e, &bind, token, false, true).await?;
+            seadive::api::serve(e, &bind, token, false, !again).await?;
         }
         Command::Setup => {
             let v = seadive::brains::setup(&cfg, |t| eprintln!("{t}")).await;
@@ -1016,14 +1036,17 @@ async fn main() -> Result<()> {
                         v["next"]["model"].as_str().unwrap_or("")
                     )
                 }
-                _ => println!(
-                    "Get a free key at {} and paste it in the app: seadive app",
+                _ => bail!(
+                    "no AI works yet. Get a free key at {} and paste it in the app: seadive app",
                     v["next"]["url"].as_str().unwrap_or("")
                 ),
             }
         }
         Command::Report { day } => {
             let day = day.unwrap_or_else(|| chrono::Local::now().format("%Y-%m-%d").to_string());
+            if chrono::NaiveDate::parse_from_str(&day, "%Y-%m-%d").is_err() {
+                bail!("write the day like 2026-12-25");
+            }
             let r = seadive::report::day(&cfg, &day);
             println!("{}", r["text"].as_str().unwrap_or(""));
             if let Some(slow) = r["speed"]["slowest"].as_str() {
@@ -1041,14 +1064,14 @@ async fn main() -> Result<()> {
                 Some(t) => t,
                 None => saved_token()?,
             };
-            let e = engine(cfg, Confirmer::Dialog, true)?;
+            let e = app_engine(cfg)?;
             helpers(&e);
             seadive::api::serve(e, &bind, token, allow_remote, false).await?;
         }
         Command::Daemon { bind } => {
             let bind = bind.unwrap_or_else(|| cfg.api_bind.clone());
             let token = saved_token()?;
-            let e = engine(cfg, Confirmer::Dialog, true)?;
+            let e = app_engine(cfg)?;
             eprintln!("SeaDive daemon: {} scheduled task(s).", seadive::schedule::load().len());
             helpers(&e);
             tokio::spawn(seadive::suggest::run_forever(e.clone()));
@@ -1151,6 +1174,13 @@ async fn doctor(cfg: Config) -> Result<()> {
     let lock = if cfg.locked_space { seadive::locked::how().await } else { seadive::locked::How::None };
     let said = if cfg.locked_space { lock.describe() } else { "off in the settings" };
     println!("{} locked space for commands: {said}", ok(lock != seadive::locked::How::None));
+    if cfg.browser_port != 0 {
+        println!(
+            "{} browser line: port {} is open, so other programs on this computer can use SeaDive's browser; set browser_port = 0 to close it",
+            ok(false),
+            cfg.browser_port
+        );
+    }
     let t = Instant::now();
     match e.observe(ObserveOpts { elements: true, marks: false }).await {
         Ok(o) => {

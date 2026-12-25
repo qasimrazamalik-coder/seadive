@@ -203,6 +203,22 @@ async fn exchange(code: &str, back: &str, verifier: &str) -> Result<()> {
     s.access = v["access_token"].as_str().unwrap_or("").into();
     s.until = crate::now_ms() + v["expires_in"].as_u64().unwrap_or(0).saturating_sub(60) * 1000;
     *NOW.write().unwrap() = s;
+    // Google lets people leave boxes empty on its page.
+    let given = v["scope"].as_str().unwrap_or(SCOPES);
+    let left: Vec<&str> = [
+        ("gmail.readonly", "reading mail"),
+        ("gmail.compose", "drafts"),
+        ("calendar.events", "the calendar"),
+        ("drive.readonly", "Drive"),
+    ]
+    .iter()
+    .filter(|(k, _)| !given.contains(k))
+    .map(|x| x.1)
+    .collect();
+    if !left.is_empty() {
+        *TROUBLE.write().unwrap() =
+            format!("connected, but without {}: connect again and tick every box to add it", left.join(", "));
+    }
     let me = get("https://gmail.googleapis.com", "/gmail/v1/users/me/profile", &[]).await.unwrap_or(Value::Null);
     let mut now = NOW.write().unwrap();
     now.account = me["emailAddress"].as_str().unwrap_or("").into();

@@ -298,6 +298,10 @@ impl Config {
         } else {
             Config::default()
         };
+        // Up to 0.9 every settings file had this port written in it, without anybody choosing it.
+        if cfg.browser_port == 9333 {
+            cfg.browser_port = 0;
+        }
         cfg.path = Some(path);
         cfg.apply_env();
         Ok(cfg)

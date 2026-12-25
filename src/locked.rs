@@ -174,14 +174,64 @@ async fn start(how: How, command: &str, cwd: &Path, hide: &[PathBuf], limit: Dur
     for k in private_vars() {
         cmd.env_remove(k);
     }
-    cmd.current_dir(cwd).stdin(std::process::Stdio::null()).kill_on_drop(true);
-    match tokio::time::timeout(limit, cmd.output()).await {
-        Ok(r) => {
-            let o = r.with_context(|| format!("could not start the shell for {command:?}"))?;
-            Ok(Output { stdout: o.stdout, stderr: o.stderr, code: o.status.code() })
-        }
-        Err(_) => bail!("timed out after {} s (the command was stopped)", limit.as_secs()),
+    if !cwd.is_dir() {
+        bail!("there is no folder {}", cwd.display());
     }
+    use std::process::Stdio;
+    cmd.current_dir(cwd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+    #[cfg(unix)]
+    cmd.process_group(0);
+    let mut child = cmd.spawn().with_context(|| format!("could not start the shell for {command:?}"))?;
+    let mut family = Family(child.id());
+    let (out, err) = (gather(child.stdout.take()), gather(child.stderr.take()));
+    let Ok(code) = tokio::time::timeout(limit, child.wait()).await else {
+        bail!("timed out after {} s (the command was stopped)", limit.as_secs());
+    };
+    // Something it left running in the background may hold on to the output.
+    let end = tokio::time::Instant::now() + Duration::from_secs(2);
+    for r in [&out, &err] {
+        while !r.1.is_finished() && tokio::time::Instant::now() < end {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+    family.0 = None;
+    let take = |r: Gathered| std::mem::take(&mut *r.0.lock().unwrap());
+    Ok(Output { stdout: take(out), stderr: take(err), code: code?.code() })
+}
+
+/// A command and all it started: they end together when it takes too long or you press stop.
+struct Family(Option<u32>);
+
+impl Drop for Family {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        if let Some(id) = self.0 {
+            unsafe { libc::kill(-(id as i32), libc::SIGKILL) };
+        }
+    }
+}
+
+type Gathered = (std::sync::Arc<std::sync::Mutex<Vec<u8>>>, tokio::task::JoinHandle<()>);
+
+/// Reads all a command says and keeps the first part of it, so endless output does not fill the memory.
+fn gather(from: Option<impl tokio::io::AsyncRead + Unpin + Send + 'static>) -> Gathered {
+    use tokio::io::AsyncReadExt;
+    const MOST: usize = 4 << 20;
+    let kept = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let k = kept.clone();
+    let t = tokio::spawn(async move {
+        let Some(mut from) = from else { return };
+        let mut b = vec![0; 64 * 1024];
+        while let Ok(n) = from.read(&mut b).await {
+            if n == 0 {
+                break;
+            }
+            let mut k = k.lock().unwrap();
+            let room = MOST.saturating_sub(k.len()).min(n);
+            k.extend_from_slice(&b[..room]);
+        }
+    });
+    (kept, t)
 }
 
 /// The model's commands do not need to know where SeaDive keeps its own data.

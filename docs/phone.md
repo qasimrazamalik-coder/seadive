@@ -10,7 +10,9 @@ description: "Install the small SeaDive Helper app, type its code once, and SeaD
 1. On the phone, download `SeaDive-Helper.apk` from [Releases](https://github.com/qasimrazamalik-coder/seadive/releases) and open it. Android asks whether you allow your browser to install apps: allow it for this once.
 2. Open **SeaDive Helper** and press **Open Accessibility**. Choose SeaDive Helper and turn it on. If Android says *restricted setting*: long-press the app's icon, **App info**, the three dots, **Allow restricted settings**, then try again.
 3. On the computer, open SeaDive: **Settings → My phone**. Type the address and the code the phone shows. Press **Connect the phone**.
-4. Press **Use the phone**, then close and reopen SeaDive. The chip at the top says *my phone*. **Use this computer** goes back.
+4. Press **Use the phone**, then **Restart now**. The chip at the top says *my phone*. **Use this computer** goes back.
+
+If the phone gets another address later (routers do that), press **Use this computer** and restart, then **Forget the phone** and connect it again. Guest Wi-Fi often keeps devices apart: use your normal one.
 
 One-time codes that arrive on the phone can then be filled in on the computer too (`type_otp "sms"`).
 

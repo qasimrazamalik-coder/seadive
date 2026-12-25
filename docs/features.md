@@ -12,7 +12,7 @@ SeaDive is an open-source computer-use agent: you give it a task in plain words 
 | **Use any app** | Clicks, double and right clicks, drags, typing, shortcuts and scrolling. On Windows (UI Automation), Linux (AT-SPI: GTK, Qt, Firefox, Chrome, LibreOffice…), macOS (Accessibility) and Android every button and field gets a number drawn on the screenshot, so the model writes `click #7` instead of guessing pixels. |
 | **Drive the browser exactly** | Chrome, Edge, Brave or Chromium are driven through the DevTools protocol. `browser_read` lists every link, button and field as `[N]` under its heading and returns the page text; long pages come in parts and `browser_find` searches them. Clicks are real mouse events, so React and other framework sites respond as they would to a person. It also handles drop-downs, file uploads, tabs, pop-ups, pages that load late, shadow DOM and same-site frames. |
 | **Control windows** | Lists, focuses, maximizes, minimizes, restores and closes windows by title. |
-| **Code and work with files** | It can run commands (PowerShell on Windows, sh elsewhere) and read their output. It can create, read, move and list files and folders, and build, test, `git commit` and `gh repo create` a project. Deleting always goes to the Recycle Bin or Trash. |
+| **Code and work with files** | It can run commands (PowerShell on Windows, sh elsewhere) and read their output. It can create, read, move and list files and folders, and build, test, `git commit` and `gh repo create` a project. Its own delete command uses the Recycle Bin or Trash; shell commands like `rm` do not. |
 | **Keep going** | There is no step limit. Each model gets retries, then the next fallback model takes over. If every model is down in the middle of a task, it waits up to 30 minutes for one to come back. If you touch the mouse it waits for you to finish, then carries on. When it needs a fact only you know, it asks, takes your answer by voice or in the app, and carries on. New tasks wait in a queue instead of fighting over the mouse. |
 | **Do several things at once** | Say "… in the background" or tick **Run in background**, and a task runs in its own hidden browser next to the others, up to four at a time. It can use the web, files and the shell, not your screen. Each one has its own picture and stop button. **Settings → Sign in for background tasks** opens their browser once so you can sign in; they stay signed in after that. |
 | **Split a big job** | Tick **Split between workers**. The model cuts the job into two to four parts that do not need each other, each runs in the background, and you get one result. Good for "compare these three shops", not for one long form. |
@@ -34,11 +34,11 @@ SeaDive is an open-source computer-use agent: you give it a task in plain words 
 | **Work beside you** | With `background = true`, SeaDive works only in its own hidden browser, files and the shell, and never moves your mouse. You keep using the computer while it works. |
 | **Every screen** | `monitor = "all"` sees and uses every monitor as one desktop; a number picks one. |
 | **Remember and learn** | Notes about you (typed, or imported from ChatGPT, Claude and GitHub) and the steps of finished tasks make the next similar task faster. |
-| **Start by itself** | **Settings → Do it by itself:** at a time, when a new file comes into a folder (`~/Downloads *.pdf`), or when a new email fits a Gmail search. |
+| **Start by itself** | **Settings → Do it by itself:** at a time, when a new file comes into a folder (`~/Downloads *.pdf`), or when a new email fits a Gmail search. When no AI answers, it tries the same file again a little later. |
 | **Report** | **Settings → Daily report** shows what was done, what failed and how long it took. Choose a time and it comes to the app and your phone. |
 | **Gmail, Calendar, Drive** | Direct and exact, after a [five-minute setup](google.md). |
-| **Run on a timetable** | "Every morning at 9, check my email and summarise it". Runs in the background, starts with your computer. |
-| **Run anywhere** | Windows, macOS, Linux, and Android phones over ADB. The app works in your phone's browser over Wi-Fi and can be added to your home screen. |
+| **Run on a timetable** | "Every morning at 9, check my email and summarise it". Runs while SeaDive is open. After `seadive schedule startup` it also starts with your computer. |
+| **Run anywhere** | Windows, macOS, Linux, and Android phones, over Wi-Fi with the helper app or with ADB. The app works in your phone's browser over Wi-Fi and can be added to your home screen. |
 | **Plug into your AI** | Works with Claude Code, Codex, Claude Desktop, Cursor, Windsurf, Gemini CLI and VS Code over MCP, or as a skill. |
 
 ## On your phone

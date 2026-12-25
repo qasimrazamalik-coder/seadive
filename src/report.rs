@@ -25,12 +25,15 @@ pub fn day(cfg: &Config, day: &str) -> Value {
     let tasks: Vec<Value> = of("task")
         .iter()
         .map(|t| {
-            json!({"time": t["time"].as_str().unwrap_or("").get(11..16), "task": t["task"], "state": t["state"],
+            // A taught job by its name, not by the words it is given to the AI with.
+            let task = t["task"].as_str().unwrap_or("");
+            let name = task.strip_prefix("Do the job \"").and_then(|r| r.split_once("\" the way the user showed it"));
+            json!({"time": t["time"].as_str().unwrap_or("").get(11..16), "task": name.map_or(task, |n| n.0), "state": t["state"],
                    "result": crate::tools::clip(t["summary"].as_str().unwrap_or(""), 240), "steps": t["steps"], "ms": t["ms"]})
         })
         .collect();
     let done = tasks.iter().filter(|t| t["state"] == "done").count();
-    let failed = tasks.iter().filter(|t| matches!(t["state"].as_str(), Some("failed" | "outofsteps"))).count();
+    let failed = tasks.len() - done;
     let ms: u64 = tasks.iter().filter_map(|t| t["ms"].as_u64()).sum();
     let actions = of("action");
     let refused = actions.iter().filter(|a| a["status"].as_str().is_some_and(|s| s.eq_ignore_ascii_case("denied")));
@@ -56,7 +59,7 @@ pub fn day(cfg: &Config, day: &str) -> Value {
         }
     }
     json!({"day": day, "tasks": tasks, "done": done, "failed": failed, "ms": ms, "actions": actions.len(),
-           "refused": refused.count(), "text": text, "speed": speed(&cfg.log_dir(), 300)})
+           "refused": refused.count(), "text": text, "speed": if tasks.is_empty() { Value::Null } else { speed(&cfg.log_dir(), 300) }})
 }
 
 /// Where the time of a step goes: the middle value of each part over the last steps.
@@ -104,26 +107,45 @@ pub fn speed(dir: &Path, last: usize) -> Value {
            "settle_ms": settle, "slowest": slow.0, "tip": slow.2})
 }
 
+/// The day to report on, and a mark for having done it. Within the hour after the
+/// chosen time, so a computer that was asleep still gets it, also past midnight.
+/// Early in the morning it is about the day before.
+fn due(now: chrono::NaiveDateTime, at: chrono::NaiveTime) -> Option<(String, String)> {
+    use chrono::{Days, Timelike};
+    let today = now.date();
+    let when = [today, today - Days::new(1)]
+        .into_iter()
+        .map(|d| d.and_time(at))
+        .find(|w| (0..3600).contains(&(now - *w).num_seconds()) && now >= *w)?;
+    let about = if at.hour() < 4 { when.date() - Days::new(1) } else { when.date() };
+    Some((about.to_string(), when.to_string()))
+}
+
+#[test]
+fn the_report_comes_on_time() {
+    let n = |s: &str| chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S").unwrap();
+    let d = |now: &str, h, m| due(n(now), chrono::NaiveTime::from_hms_opt(h, m, 0).unwrap()).map(|x| x.0);
+    assert_eq!(d("2026-12-25 18:24:01", 18, 25), None);
+    assert_eq!(d("2026-12-25 18:25:00", 18, 25).as_deref(), Some("2026-12-25"));
+    assert_eq!(d("2026-12-26 00:02:00", 23, 59).as_deref(), Some("2026-12-25"));
+    assert_eq!(d("2026-12-26 00:01:00", 0, 1).as_deref(), Some("2026-12-25"));
+    assert_eq!(d("2026-12-25 19:30:00", 18, 25), None);
+}
+
 /// Today's report at the hour you chose, in the app and on the phone.
 pub async fn at_its_hour(engine: &std::sync::Arc<crate::engine::Engine>) {
     static LAST: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
     let cfg = engine.cfg();
     let Some(at) = cfg.report_at.clone() else { return };
-    let now = chrono::Local::now();
-    let today = now.format("%Y-%m-%d").to_string();
-    // Within the hour after it, so a computer that was asleep still gets it but not at midnight.
     let Ok(t) = chrono::NaiveTime::parse_from_str(at.trim(), "%H:%M") else { return };
-    let late = now.time().signed_duration_since(t).num_minutes();
+    let Some((day_of, mark_of)) = due(chrono::Local::now().naive_local(), t) else { return };
     let mark = Config::data_dir().join("last-report");
-    if !(0..60).contains(&late)
-        || *LAST.lock().unwrap() == today
-        || std::fs::read_to_string(&mark).is_ok_and(|d| d == today)
-    {
+    if *LAST.lock().unwrap() == mark_of || std::fs::read_to_string(&mark).is_ok_and(|d| d == mark_of) {
         return;
     }
-    *LAST.lock().unwrap() = today.clone();
-    let _ = std::fs::write(&mark, &today);
-    let r = day(&cfg, &today);
+    *LAST.lock().unwrap() = mark_of.clone();
+    let _ = std::fs::write(&mark, &mark_of);
+    let r = day(&cfg, &day_of);
     let text = r["text"].as_str().unwrap_or("").to_string();
     engine.prompts.emit(crate::prompt::UiEvent::Report { text: text.clone() });
     if let Some(to) = &cfg.phone_alerts {

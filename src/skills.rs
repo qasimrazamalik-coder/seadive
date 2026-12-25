@@ -179,23 +179,129 @@ pub fn read(text: &str) -> Result<(Skill, Vec<String>)> {
     (s.id, s.own) = (String::new(), true);
     s.icon = s.icon.chars().filter(|c| !c.is_ascii()).take(4).collect();
     s.about = crate::tools::clip(&s.about, 200);
+    for f in &mut s.fields {
+        f.label = crate::tools::clip(&f.label, 80).replace('\n', " ");
+        f.default = crate::tools::clip(&f.default, 500);
+    }
     let steps: String = s.steps.iter().map(|x| x.in_words() + "\n").collect();
-    let all = format!("{}\n{}\n{steps}", s.name, s.task).to_lowercase();
-    let has = |w: &[&str]| w.iter().any(|w| all.contains(w));
+    let fields: String = s.fields.iter().map(|f| format!("{}: {}\n", f.label, f.default)).collect();
+    let all = format!("{}\n{}\n{}\n{steps}\n{fields}", s.name, s.about, s.task).to_lowercase();
+    // Whole words, so "information" is no format and "display" no payment.
+    let flat: String =
+        all.chars().map(|c| if c.is_alphanumeric() || c == '_' || c == '-' || c == '+' { c } else { ' ' }).collect();
+    let flat = format!(" {} ", flat.split_whitespace().collect::<Vec<_>>().join(" "));
+    let has = |w: &[&str]| w.iter().any(|w| flat.contains(&format!(" {w} ")));
     let mut look = Vec::new();
-    if has(&["password", "passcode", " pin ", "otp", "one-time", "vault", "type_secret"]) {
+    if has(&[
+        "password",
+        "passwords",
+        "passcode",
+        "pin",
+        "otp",
+        "one-time",
+        "vault",
+        "type_secret",
+        "پاس ورڈ",
+        "پاسورڈ",
+        "پن",
+        "کوڈ",
+        "او ٹی پی",
+    ]) {
         look.push("it uses a password or code".into());
     }
-    if has(&["pay", "buy", "order", "transfer", "bank", "wallet", "crypto"]) {
+    if has(&[
+        "pay",
+        "pays",
+        "payment",
+        "buy",
+        "purchase",
+        "checkout",
+        "place order",
+        "place the order",
+        "transfer",
+        "bank",
+        "wallet",
+        "crypto",
+        "money",
+        "easypaisa",
+        "jazzcash",
+        "paisa",
+        "paise",
+        "paisay",
+        "kharido",
+        "پیسے",
+        "رقم",
+        "ادا",
+        "ادائیگی",
+        "خریدو",
+        "خریدیں",
+        "بینک",
+        "منتقل",
+        "آرڈر",
+    ]) {
         look.push("it is about money".into());
     }
-    if has(&["send", "post ", "publish", "message", "email", "whatsapp", "upload"]) {
+    if has(&[
+        "send",
+        "sends",
+        "post",
+        "publish",
+        "message",
+        "messages",
+        "email",
+        "whatsapp",
+        "upload",
+        "share",
+        "bhejo",
+        "bhej",
+        "بھیجو",
+        "بھیجیں",
+        "بھیج",
+        "پیغام",
+        "شائع",
+        "ای میل",
+    ]) {
         look.push("it sends or publishes something".into());
     }
-    if has(&["delete", "remove", "erase", "format", "uninstall"]) {
+    if has(&[
+        "delete",
+        "deletes",
+        "remove",
+        "erase",
+        "format",
+        "uninstall",
+        "wipe",
+        "rm",
+        "rmdir",
+        "mitao",
+        "mita",
+        "hatao",
+        "مٹاؤ",
+        "مٹا",
+        "مٹائیں",
+        "حذف",
+        "ڈیلیٹ",
+        "ہٹاؤ",
+        "ہٹا",
+    ]) {
         look.push("it deletes something".into());
     }
-    if has(&["powershell", "terminal", "cmd", "curl", "wget", "win+r", "meta+r", "install", "sudo", "`"]) {
+    if all.contains('`')
+        || has(&[
+            "powershell",
+            "terminal",
+            "cmd",
+            "curl",
+            "wget",
+            "win+r",
+            "meta+r",
+            "install",
+            "sudo",
+            "run",
+            "انسٹال",
+            "کمانڈ",
+        ])
+    {
         look.push("it runs commands or installs something".into());
     }
     let mut links: Vec<&str> = all.split(|c: char| c.is_whitespace() || "\"'()<>".contains(c)).collect();
@@ -204,7 +310,17 @@ pub fn read(text: &str) -> Result<(Skill, Vec<String>)> {
     if !links.is_empty() {
         look.push(format!("it goes to {}", links.iter().take(5).copied().collect::<Vec<_>>().join(", ")));
     }
-    if has(&["ignore", "do not tell", "don't tell", "without asking", "do not ask", "secretly"]) {
+    if has(&[
+        "ignore",
+        "do not tell",
+        "don t tell",
+        "without asking",
+        "do not ask",
+        "don t ask",
+        "secretly",
+        "چپکے",
+        "بغیر پوچھے",
+    ]) {
         look.push("it asks SeaDive to keep quiet about something: do not install it unless you know why".into());
     }
     Ok((s, look))
@@ -212,7 +328,8 @@ pub fn read(text: &str) -> Result<(Skill, Vec<String>)> {
 
 /// A skill file from a link. Only the open web, only over https.
 pub async fn fetch(url: &str) -> Result<String> {
-    let u = reqwest::Url::parse(url.trim()).context("that is not a link")?;
+    let u =
+        reqwest::Url::parse(url.trim()).map_err(|_| anyhow::anyhow!("that is not a link: it starts with https://"))?;
     let host = u.host_str().unwrap_or("");
     if u.scheme() != "https" || host.parse::<std::net::IpAddr>().is_ok() || !host.contains('.') || host.starts_with('[')
     {

@@ -21,6 +21,9 @@ use crate::desk::{Capture, Desktop, Element};
 
 const PORT: u16 = 8771;
 
+/// The phone was chosen but did not answer at the start, so this computer is used.
+pub static AWAY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 struct Line {
     out: TcpStream,
     inn: BufReader<TcpStream>,
