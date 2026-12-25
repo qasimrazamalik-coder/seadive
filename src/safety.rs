@@ -89,11 +89,16 @@ fn re(p: &'static str) -> &'static Regex {
 fn acts_outside(command: &str) -> bool {
     static RE: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
-            r"(?i)(^|[\s;&|(`$/\\])(systemd-run|busctl|crontab|batch|machinectl|pkexec|launchctl|schtasks|wmic|psexec\w*|at\s+(now\b|\d\d?:|midnight|noon|-))(\.exe)?\b|(register|start|new)-scheduledtask|win32_process|invoke-wmimethod|invoke-cimmethod|schedule\.service|new-service\b|\bsc(\.exe)?\s+create\b|authorized_keys",
+            r"(?i)(^|[\s;&|(`$/\\])(systemd-run|busctl|dbus-send|gdbus|qdbus6?|nsenter|crontab|batch|machinectl|pkexec|launchctl|schtasks|wmic|psexec\w*|at\s+(now\b|\d\d?:|midnight|noon|-))(\.exe)?\b|(register|start|new)-scheduledtask|win32_process|invoke-wmimethod|invoke-cimmethod|schedule\.service|new-service\b|\bsc(\.exe)?\s+create\b|authorized_keys",
         )
         .unwrap()
     });
-    RE.is_match(command)
+    // Containers can be given any folder of the computer. Looking at them is harmless.
+    static BOX: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)(^|[\s;&|(`$/\\])(docker|podman|nerdctl)(\.exe)?\s+(-\S+\s+\S*\s*)*(run|create|exec|cp|compose|build|buildx|container|stack|service|swarm|volume|plugin|start|machine)\b|docker-compose|docker\.sock|podman\.sock|\blxc\b")
+            .unwrap()
+    });
+    RE.is_match(command) || BOX.is_match(command)
 }
 
 pub fn assess(cmd: &Cmd, label: Option<&str>) -> Risk {
@@ -474,10 +479,20 @@ mod tests {
             "echo 'x' | at now",
             "(crontab -l) | crontab -",
             "Invoke-CimMethod Win32_Process Create",
+            "docker run -v /:/h alpine cat /h/x",
+            "docker -H tcp://x run a",
+            "dbus-send --session --dest=a b",
         ] {
             assert!(matches!(sh(c), Risk::Critical(_)), "{c}");
         }
-        for c in ["cat notes.txt", "echo look at 5 files", "git log --batch", "echo sc created"] {
+        for c in [
+            "cat notes.txt",
+            "echo look at 5 files",
+            "git log --batch",
+            "echo sc created",
+            "docker ps",
+            "docker images",
+        ] {
             assert!(!matches!(sh(c), Risk::Critical(_)), "{c}");
         }
         assert!(matches!(sh("format D:"), Risk::Critical(_)));

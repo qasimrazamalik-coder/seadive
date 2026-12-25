@@ -68,6 +68,14 @@ pub fn hidden_paths(cfg: &Config) -> Vec<PathBuf> {
 /// that contains such a path counts too (moving or deleting it takes them along).
 pub fn is_own(path: &Path, cfg: &Config, whole: bool) -> bool {
     let p = key(path);
+    // Everything in the data folder is SeaDive's: programs it starts, sign-ins, memory,
+    // schedules. Only a work folder the person put in there is the model's.
+    let data = key(&Config::data_dir());
+    let work = key(&cfg.workdir());
+    let within = |p: &str, of: &str| p == of || p.starts_with(&format!("{of}/"));
+    if within(&p, &data) && !(within(&work, &data) && work != data && within(&p, &work)) {
+        return true;
+    }
     own_paths(cfg).iter().any(|o| {
         let o = key(o);
         p == o || p.starts_with(&format!("{o}/")) || (whole && o.starts_with(&format!("{p}/")))
