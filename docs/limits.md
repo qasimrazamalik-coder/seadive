@@ -12,7 +12,7 @@ SeaDive 0.9 is a **beta**. It has been tested with a scripted stand-in model, no
 - **Undo** covers SeaDive's own file commands, not shell commands, apps or websites, and not files over 200 MB.
 - **A model that is tricked by a web page is still dangerous.** SeaDive makes it hard to reach the vault files, its own settings, its web key and its browser's control port, but it checks shell commands as text, and a clever command can get around that. A vault made with `seadive vault init --passphrase-only` stays locked even then. Do not leave it alone with pages you do not trust, and use `careful` or `balanced` there. Sign in for background tasks only to accounts you would let it use.
 - **Updates are checked against the checksums on the same GitHub page**, over a secure connection. They are not signed with a separate key yet.
-- **The Windows installer** is tested under Wine and is not signed.
+- **The Windows installer** is installed, started and removed on a real Windows machine (GitHub's) before each release. It is not signed yet.
 - **Tested only with stand-ins since 0.8:** the Gemini, OpenRouter and Groq connections, Gemini voices and hearing, and the ChatGPT plan through Codex. The code follows their documentation, but no real key or plan has been used yet.
 - **The offline Urdu voice was checked on a real Windows laptop** (about half a second per sentence). The Windows program also started, saw the screen and numbered the controls there.
 - **Moods and accents are requests to the voice.** How natural Urdu or an accent sounds has not been judged by a listener.
