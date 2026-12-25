@@ -698,6 +698,84 @@ pub mod native {
         /// of them stitched into one picture of the whole desktop.
         pub struct Backend {
             monitors: Vec<xcap::Monitor>,
+            #[cfg(target_os = "windows")]
+            quick: quick::Quick,
+        }
+
+        /// The same picture faster: the memory for it is made once and used again,
+        /// which matters because the screen is looked at many times for every step.
+        #[cfg(target_os = "windows")]
+        mod quick {
+            use super::super::super::Capture;
+            use windows_sys::Win32::Graphics::Gdi::*;
+
+            #[derive(Default)]
+            pub struct Quick {
+                dc: usize,
+                bits: usize,
+                bmp: usize,
+                size: (i32, i32),
+            }
+
+            impl Quick {
+                pub fn grab(&mut self, x: i32, y: i32, w: i32, h: i32) -> Option<Capture> {
+                    if w <= 0 || h <= 0 || std::env::var_os("SEADIVE_SLOW_CAPTURE").is_some() {
+                        return None;
+                    }
+                    unsafe {
+                        if self.size != (w, h) {
+                            self.free();
+                            let dc = CreateCompatibleDC(std::ptr::null_mut());
+                            let mut info: BITMAPINFO = std::mem::zeroed();
+                            info.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+                            (info.bmiHeader.biWidth, info.bmiHeader.biHeight) = (w, -h);
+                            (info.bmiHeader.biPlanes, info.bmiHeader.biBitCount) = (1, 32);
+                            let mut bits = std::ptr::null_mut();
+                            let bmp = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
+                            if bmp.is_null() || bits.is_null() {
+                                DeleteDC(dc);
+                                return None;
+                            }
+                            SelectObject(dc, bmp as _);
+                            (self.dc, self.bmp, self.bits, self.size) =
+                                (dc as usize, bmp as usize, bits as usize, (w, h));
+                        }
+                        let screen = GetDC(std::ptr::null_mut());
+                        let ok = BitBlt(self.dc as HDC, 0, 0, w, h, screen, x, y, SRCCOPY);
+                        ReleaseDC(std::ptr::null_mut(), screen);
+                        GdiFlush();
+                        if ok == 0 {
+                            return None;
+                        }
+                        let n = (w * h) as usize;
+                        let from = std::slice::from_raw_parts(self.bits as *const u32, n);
+                        let mut bytes = vec![0u8; n * 4];
+                        // Blue, green, red, nothing becomes red, green, blue, solid.
+                        for (d, p) in bytes.chunks_exact_mut(4).zip(from) {
+                            let q = 0xff00_0000 | (p & 0xff00) | (p & 0xff) << 16 | (p >> 16 & 0xff);
+                            d.copy_from_slice(&q.to_le_bytes());
+                        }
+                        let img = image::RgbaImage::from_raw(w as u32, h as u32, bytes)?;
+                        Some(Capture { img, origin: (x, y) })
+                    }
+                }
+
+                fn free(&mut self) {
+                    unsafe {
+                        if self.dc != 0 {
+                            DeleteDC(self.dc as HDC);
+                            DeleteObject(self.bmp as HBITMAP as _);
+                        }
+                    }
+                    *self = Quick::default();
+                }
+            }
+
+            impl Drop for Quick {
+                fn drop(&mut self) {
+                    self.free();
+                }
+            }
         }
 
         impl Backend {
@@ -726,11 +804,25 @@ pub mod native {
                         vec![m.ok_or_else(|| anyhow!("there is no monitor {i}; this computer has {}", mons.len()))?]
                     }
                 };
-                Ok(Self { monitors })
+                Ok(Self {
+                    monitors,
+                    #[cfg(target_os = "windows")]
+                    quick: Default::default(),
+                })
             }
             pub fn grab(&mut self) -> Result<Capture> {
                 if self.monitors.len() == 1 {
                     let m = &self.monitors[0];
+                    #[cfg(target_os = "windows")]
+                    if let Some(c) = m
+                        .x()
+                        .ok()
+                        .zip(m.y().ok())
+                        .zip(m.width().ok().zip(m.height().ok()))
+                        .and_then(|((x, y), (w, h))| self.quick.grab(x, y, w as i32, h as i32))
+                    {
+                        return Ok(c);
+                    }
                     let img = m.capture_image().map_err(|e| anyhow!("capture: {e}"))?;
                     return Ok(Capture { img, origin: crate::desk::pixels((m.x().unwrap_or(0), m.y().unwrap_or(0))) });
                 }

@@ -42,6 +42,10 @@ pub enum Step {
     Press {
         keys: String,
     },
+    /// A command that finds its own target, such as opening an app or a page.
+    Do {
+        line: String,
+    },
     /// Something was typed into a password field. It was not recorded.
     Secret {
         name: String,
@@ -54,6 +58,9 @@ pub struct Skill {
     pub id: String,
     pub name: String,
     pub icon: String,
+    /// What it belongs to: Excel, WhatsApp, Jobs...
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub pack: String,
     pub about: String,
     pub task: String,
     /// Runs in a hidden browser, next to other tasks.
@@ -433,6 +440,7 @@ impl Step {
             }
             Step::Type { text } => format!("type \"{text}\""),
             Step::Press { keys } => format!("press {keys}"),
+            Step::Do { line } => line.clone(),
             Step::Secret { name } => format!("type_secret \"{name}\" (a password, not recorded)"),
         }
     }

@@ -1,6 +1,7 @@
 # Ready-made jobs. {name} is filled in from a field.
 [[skill]]
 id = "email-summary"
+pack = "Email"
 name = "Summarise my email"
 icon = "📧"
 about = "Reads your newest emails and tells you what matters. Sends nothing."
@@ -9,6 +10,7 @@ fields = [{ key = "site", label = "Email website", default = "https://mail.googl
 
 [[skill]]
 id = "email-draft"
+pack = "Email"
 name = "Draft a reply"
 icon = "✍️"
 about = "Writes a reply and leaves it as a draft for you to check."
@@ -17,6 +19,7 @@ fields = [{ key = "site", label = "Email website", default = "https://mail.googl
 
 [[skill]]
 id = "invoice"
+pack = "Office"
 name = "Make an invoice"
 icon = "🧾"
 about = "Creates a clean invoice you can print or save as PDF."
@@ -26,6 +29,7 @@ fields = [{ key = "number", label = "Invoice number", default = "001" }, { key =
 
 [[skill]]
 id = "jobs"
+pack = "Jobs"
 name = "Find jobs for me"
 icon = "💼"
 about = "Collects matching jobs into a table. Applies to nothing."
@@ -35,6 +39,7 @@ fields = [{ key = "role", label = "Job", default = "AI engineer" }, { key = "pla
 
 [[skill]]
 id = "job-apply"
+pack = "Jobs"
 name = "Fill in a job application"
 icon = "📝"
 about = "Fills in the form from your CV and stops before sending."
@@ -85,3 +90,71 @@ icon = "🖥️"
 about = "Says what is on the screen and what to do next. Clicks nothing."
 task = "Look at my screen and explain in simple words what it shows. If there is an error or a question, say what it means and what I should click. Do not click or type anything."
 fields = []
+
+[[skill]]
+id = "excel-summary"
+pack = "Excel"
+name = "Explain a sheet"
+icon = "📊"
+about = "Reads a spreadsheet and tells you the totals, the trend and what looks wrong. Changes nothing."
+background = true
+task = "Read the spreadsheet {file} with a short script (Python with openpyxl, or PowerShell; install nothing without asking). Work out: how many rows, the totals of the number columns, the biggest and smallest values, and anything that looks wrong such as empty cells, doubles or numbers stored as text. {question} Do not change the file. Answer in a few short lines with the numbers."
+fields = [{ key = "file", label = "The Excel or CSV file", default = "~/Documents/sales.xlsx" }, { key = "question", label = "What do you want to know?", default = "Also say what stands out." }]
+
+[[skill]]
+id = "excel-clean"
+pack = "Excel"
+name = "Clean up a sheet"
+icon = "🧼"
+about = "Removes doubles and empty rows and fixes dates and numbers, in a new copy."
+background = true
+task = "Make a cleaned copy of the spreadsheet {file}, saved next to it with -clean in its name. Remove rows that are empty or exact doubles, trim spaces, turn numbers stored as text into numbers and write all dates as {dates}. Never touch the original file. Then answer with how many rows there were before and after and what you changed."
+fields = [{ key = "file", label = "The Excel or CSV file", default = "~/Documents/list.xlsx" }, { key = "dates", label = "How dates should look", default = "2026-12-25" }]
+
+[[skill]]
+id = "excel-report"
+pack = "Excel"
+name = "Monthly report from a sheet"
+icon = "📈"
+about = "Turns a sheet into a clean one-page report with totals and a chart."
+background = true
+task = "Read the spreadsheet {file} and make a one-page report as {folder}/report.html: a title, the totals for each {group}, a simple bar chart drawn with plain SVG, and three short sentences about what changed. Check that the totals add up to the total of the sheet. Do not change the spreadsheet. Then open the report and answer with the grand total."
+fields = [{ key = "file", label = "The Excel or CSV file", default = "~/Documents/sales.xlsx" }, { key = "group", label = "Totals for each", default = "month" }, { key = "folder", label = "Folder for the report", default = "~/Documents" }]
+
+[[skill]]
+id = "whatsapp-unread"
+pack = "WhatsApp"
+name = "Unread WhatsApp messages"
+icon = "💬"
+about = "Tells you who wrote and what about. Opens no chat, so nothing is marked as read."
+task = "Open WhatsApp. In the list of chats, look only at the chats with an unread mark and read what the list itself shows of each last message. Do not open any chat and do not answer anybody. Then answer with one line for each: the name and what it seems to be about, the ones that sound urgent first."
+fields = []
+
+[[skill]]
+id = "whatsapp-send"
+pack = "WhatsApp"
+name = "Write a WhatsApp message"
+icon = "🟢"
+about = "Writes the message in the right chat and asks you before it is sent."
+task = "Open WhatsApp and find the chat with {who}. When more than one chat fits, ask me which one. Write this message in the box: {message}. Then ask me whether to send it, showing the name of the chat and the text. Send it only when I say yes."
+fields = [{ key = "who", label = "To", default = "" }, { key = "message", label = "Message", default = "" }]
+
+[[skill]]
+id = "job-letter"
+pack = "Jobs"
+name = "Cover letter for a job"
+icon = "🖋️"
+about = "Writes a short letter that uses only facts from your CV."
+background = true
+task = "Open {link} and read what the job asks for. Read my CV at {cv}. Write a cover letter of at most 220 words to {folder}/cover-letter.txt that connects three real facts from my CV to what they ask for. Use nothing that is not in the CV. Simple, warm words, no empty phrases. Then answer with the letter."
+fields = [{ key = "link", label = "Link to the job", default = "" }, { key = "cv", label = "Your CV file", default = "~/Documents/cv.pdf" }, { key = "folder", label = "Folder", default = "~/Documents" }]
+
+[[skill]]
+id = "job-match"
+pack = "Jobs"
+name = "Does this job fit me?"
+icon = "🎯"
+about = "Compares a job with your CV: what fits, what is missing, is it worth applying."
+background = true
+task = "Open {link} and list what the job asks for. Read my CV at {cv}. Answer with: what I clearly have, what is missing, what I should ask or show, and an honest sentence on whether applying is worth it. Do not apply."
+fields = [{ key = "link", label = "Link to the job", default = "" }, { key = "cv", label = "Your CV file", default = "~/Documents/cv.pdf" }]

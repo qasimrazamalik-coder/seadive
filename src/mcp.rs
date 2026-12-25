@@ -361,7 +361,7 @@ pub fn spawn_task(
                 e2.prompts.emit(UiEvent::Agent { task_id: tid2.clone(), event: ev.clone() });
                 let line = match ev {
                     agent::Event::Status { text } => text,
-                    agent::Event::Line { text } => format!("> {text}"),
+                    agent::Event::Line { text, .. } => format!("> {text}"),
                     agent::Event::Action { outcome } => format!("  {:?}: {}", outcome.status, outcome.message),
                     agent::Event::Answer { text, .. } => format!("answer: {text}"),
                 };

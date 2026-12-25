@@ -1654,12 +1654,40 @@ impl Engine {
         self.with_memory(|m| m.context_for(task, k)).await.unwrap_or_default()
     }
 
+    pub async fn known(&self, task: &str) -> Option<Vec<crate::skills::Step>> {
+        self.with_memory(|m| m.known(task)).await.flatten()
+    }
+
+    pub async fn distrust(&self, task: &str) {
+        self.with_memory(|m| m.distrust(task)).await;
+    }
+
+    pub async fn about_app(&self, window: &str) -> String {
+        let app = crate::teach::stable(window).to_string();
+        self.with_memory(|m| m.about_app(&app)).await.unwrap_or_default()
+    }
+
+    /// Learns what a press in an app did, from the window before and after it.
+    pub async fn saw(&self, before: &str, control: &str, worked: bool) {
+        let control = crate::privacy::redact(control);
+        if before.is_empty() || control.trim().is_empty() || control.contains("[") {
+            return;
+        }
+        let after = self.desk.run(|d| Ok(d.window_title())).await.ok().flatten().unwrap_or_default();
+        let opens = if after != before && !after.starts_with("SeaDive") { after } else { String::new() };
+        let app = crate::teach::stable(before).to_string();
+        self.with_memory(|m| m.saw(&app, &control, &opens, worked)).await;
+    }
+
     /// Remembers the commands that finished a task, and syncs when set up.
-    pub async fn learn(&self, task: &str, steps: Vec<String>) {
-        let steps: Vec<String> = steps.iter().map(|s| crate::privacy::redact(s)).collect();
+    pub async fn learn(&self, task: &str, steps: Vec<String>, again: Vec<crate::skills::Step>) {
+        let clean: Vec<String> = steps.iter().map(|s| crate::privacy::redact(s)).collect();
+        // Something private is not kept, and then it cannot be repeated either.
+        let again = if clean == steps { again } else { vec![] };
+        let steps = clean;
         let saved = self
             .with_memory(|m| {
-                m.learn(task, steps);
+                m.learn(task, steps, again);
                 m.save().map(|_| m.dir().to_path_buf())
             })
             .await;

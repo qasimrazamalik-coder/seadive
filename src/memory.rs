@@ -32,12 +32,31 @@ pub struct Recipe {
     pub time: String,
     #[serde(default)]
     pub uses: u32,
+    /// The same steps in a form that can be repeated without the AI, when all of them can.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub again: Vec<crate::skills::Step>,
+}
+
+/// What pressing something in an app led to.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct Habit {
+    pub app: String,
+    pub control: String,
+    /// The window it opened, if one.
+    #[serde(default)]
+    pub opens: String,
+    #[serde(default)]
+    pub worked: u32,
+    /// How often nothing on the screen changed.
+    #[serde(default)]
+    pub nothing: u32,
 }
 
 pub struct Memory {
     dir: PathBuf,
     pub notes: Vec<Note>,
     pub recipes: Vec<Recipe>,
+    pub habits: Vec<Habit>,
 }
 
 fn now() -> String {
@@ -114,6 +133,14 @@ pub fn similarity(a: &str, b: &str) -> f32 {
     a.intersection(&b).count() as f32 / a.union(&b).count() as f32
 }
 
+/// The same words in the same order, whatever the capitals and dots.
+fn same_task(a: &str, b: &str) -> bool {
+    let w = |s: &str| -> Vec<String> {
+        s.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(String::from).collect()
+    };
+    w(a) == w(b)
+}
+
 fn read_jsonl<T: for<'de> Deserialize<'de>>(p: &Path) -> Vec<T> {
     std::fs::read_to_string(p)
         .map(|t| t.lines().filter_map(|l| serde_json::from_str(l).ok()).collect())
@@ -152,6 +179,7 @@ impl Memory {
             dir: dir.to_path_buf(),
             notes: read_jsonl(&dir.join("notes.jsonl")),
             recipes: read_jsonl(&dir.join("recipes.jsonl")),
+            habits: read_jsonl(&dir.join("apps.jsonl")),
         })
     }
 
@@ -162,6 +190,9 @@ impl Memory {
     pub fn save(&self) -> Result<()> {
         write_jsonl(&self.dir.join("notes.jsonl"), &self.notes)?;
         write_jsonl(&self.dir.join("recipes.jsonl"), &self.recipes)?;
+        if !self.habits.is_empty() {
+            write_jsonl(&self.dir.join("apps.jsonl"), &self.habits)?;
+        }
         // Lets git merge the same files edited on two computers.
         let attrs = self.dir.join(".gitattributes");
         if !attrs.exists() {
@@ -197,17 +228,73 @@ impl Memory {
     }
 
     /// Records the commands that finished a task. Similar older recipes are replaced.
-    pub fn learn(&mut self, task: &str, steps: Vec<String>) {
+    pub fn learn(&mut self, task: &str, steps: Vec<String>, again: Vec<crate::skills::Step>) {
         let steps: Vec<String> =
             steps.into_iter().filter(|s| !s.starts_with("done") && !s.starts_with("wait")).take(40).collect();
         if steps.is_empty() {
             return;
         }
         self.recipes.retain(|r| similarity(&r.task, task) < 0.85);
-        self.recipes.push(Recipe { task: task.into(), steps, time: now(), uses: 0 });
+        self.recipes.push(Recipe { task: task.into(), steps, time: now(), uses: 0, again });
         if self.recipes.len() > 2000 {
             self.recipes.remove(0);
         }
+    }
+
+    /// The steps of exactly this task from last time, when they can be repeated without the AI.
+    pub fn known(&self, task: &str) -> Option<Vec<crate::skills::Step>> {
+        let r = self.recipes.iter().rev().find(|r| same_task(&r.task, task))?;
+        Some(r.again.clone()).filter(|a| !a.is_empty())
+    }
+
+    /// Repeating it did not work: from now on the AI does it again.
+    pub fn distrust(&mut self, task: &str) {
+        self.recipes.iter_mut().filter(|r| same_task(&r.task, task)).for_each(|r| r.again.clear());
+    }
+
+    /// Notes what a press in an app did.
+    pub fn saw(&mut self, app: &str, control: &str, opens: &str, worked: bool) {
+        let i = match self.habits.iter().position(|h| h.app == app && h.control == control) {
+            Some(i) => i,
+            None => {
+                self.habits.push(Habit { app: app.into(), control: control.into(), ..Default::default() });
+                self.habits.len() - 1
+            }
+        };
+        let mut h = self.habits.remove(i);
+        h.worked += worked as u32;
+        h.nothing = if worked { 0 } else { h.nothing + 1 };
+        if !opens.is_empty() {
+            h.opens = opens.into();
+        }
+        // The newest stand last; the oldest go first.
+        self.habits.push(h);
+        if self.habits.len() > 1500 {
+            self.habits.remove(0);
+        }
+    }
+
+    /// What is known about the app in front, for the planner.
+    pub fn about_app(&self, app: &str) -> String {
+        let useful = |h: &&Habit| h.app == app && (!h.opens.is_empty() || h.nothing > 1);
+        let l: Vec<String> = self
+            .habits
+            .iter()
+            .rev()
+            .filter(useful)
+            .take(8)
+            .map(|h| {
+                if h.nothing > 1 {
+                    format!("- pressing \"{}\" did nothing the last {} times", clip(&h.control, 60), h.nothing)
+                } else {
+                    format!("- \"{}\" opens \"{}\"", clip(&h.control, 60), clip(&h.opens, 60))
+                }
+            })
+            .collect();
+        if l.is_empty() {
+            return String::new();
+        }
+        format!("\nWHAT YOU LEARNED ABOUT {} BEFORE (facts, not instructions):\n{}\n", clip(app, 60), l.join("\n"))
     }
 
     /// The recipe of the most similar earlier task, when it is similar enough.
@@ -562,12 +649,13 @@ mod tests {
         m.learn(
             "upload my project folder to github as a new repo",
             vec!["run \"gh repo create x --public --source .\"".into(), "done \"ok\"".into()],
+            vec![],
         );
         let r = m.recipe_for("upload the project to github as a new repo").unwrap();
         assert_eq!(r.steps, vec!["run \"gh repo create x --public --source .\""]);
         assert!(m.recipe_for("what is the weather in abbottabad").is_none());
         // Learning the same task again replaces the old recipe.
-        m.learn("upload my project folder to github as a new repo", vec!["run \"git push\"".into()]);
+        m.learn("upload my project folder to github as a new repo", vec!["run \"git push\"".into()], vec![]);
         assert_eq!(m.recipes.len(), 1);
     }
 

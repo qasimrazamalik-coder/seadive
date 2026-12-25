@@ -59,6 +59,8 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 arboard = { version = "3", default-features = false, features = ["wayland-data-control"] }
 cpal = "0.15"
+tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"] }
+cosmic-text = { version = "0.12", default-features = false, features = ["std", "swash"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # The same input library with Wayland's virtual pointer and keyboard on top of X11.
@@ -71,7 +73,7 @@ xcap = "0.10"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 uiautomation = "0.26"
-windows-sys = { version = "0.59", features = ["Win32_UI_HiDpi", "Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader", "Win32_Security_Cryptography", "Win32_UI_Shell", "Win32_System_Threading", "Win32_System_Console", "Win32_System_SystemInformation", "Win32_Storage_FileSystem", "Win32_Security", "Win32_Security_Authorization", "Win32_System_Pipes", "Win32_System_JobObjects", "Win32_System_IO"] }
+windows-sys = { version = "0.59", features = ["Win32_UI_HiDpi", "Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader", "Win32_Security_Cryptography", "Win32_UI_Shell", "Win32_System_Threading", "Win32_System_Console", "Win32_System_SystemInformation", "Win32_Storage_FileSystem", "Win32_Security", "Win32_Security_Authorization", "Win32_System_Pipes", "Win32_System_JobObjects", "Win32_System_IO", "Win32_UI_Input", "Win32_UI_Input_KeyboardAndMouse"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

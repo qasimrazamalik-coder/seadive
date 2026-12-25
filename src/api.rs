@@ -307,7 +307,7 @@ fn settings_json(e: &Engine) -> Value {
         v.sort_by_key(|r| std::cmp::Reverse(r.started_ms));
         v.into_iter()
             .take(20)
-            .map(|r| json!({"id": r.id, "task": r.task, "state": r.state, "result": r.result, "steps": r.steps, "alongside": r.alongside, "job": r.job, "parent": r.parent, "undo": crate::undo::count(&r.id), "started_ms": r.started_ms}))
+            .map(|r| json!({"id": r.id, "task": r.task, "state": r.state, "result": r.result, "steps": r.steps, "alongside": r.alongside, "job": r.job, "parent": r.parent, "undo": crate::undo::count(&r.id), "film": crate::film::len(&r.id), "started_ms": r.started_ms}))
             .collect()
     };
     json!({
@@ -338,6 +338,11 @@ fn settings_json(e: &Engine) -> Value {
         "check_updates": c.check_updates,
         "plan_first": c.plan_first,
         "report_at": c.report_at,
+        "bar": c.bar,
+        "bar_hide_s": c.bar_hide_s,
+        "bar_shortcut": c.bar_shortcut,
+        "wake_word": c.wake_word,
+        "repeat_known": c.repeat_known,
         "new_version": *e.new_version.lock().unwrap(),
         "teaching": e.teacher.is_on(),
         "saved": c.path.is_some(),
@@ -374,6 +379,11 @@ struct SettingsBody {
     plan_first: Option<bool>,
     /// Empty text turns it off.
     report_at: Option<String>,
+    bar: Option<bool>,
+    bar_hide_s: Option<u64>,
+    wake_word: Option<bool>,
+    repeat_known: Option<bool>,
+    ui_language: Option<String>,
     parallel: Option<usize>,
 }
 
@@ -424,6 +434,11 @@ async fn set_settings(
         ("check_updates", b.check_updates.is_some()),
         ("plan_first", b.plan_first.is_some()),
         ("report_at", b.report_at.is_some()),
+        ("bar", b.bar.is_some()),
+        ("bar_hide_s", b.bar_hide_s.is_some()),
+        ("wake_word", b.wake_word.is_some()),
+        ("repeat_known", b.repeat_known.is_some()),
+        ("ui_language", b.ui_language.is_some()),
     ];
     let changed: Vec<&str> = sent.iter().filter(|(_, on)| *on).map(|(k, _)| *k).collect();
     s.engine().update_cfg(|c| {
@@ -460,6 +475,13 @@ async fn set_settings(
         }
         if let Some(v) = b.voice_speed {
             c.voice_speed = v.clamp(0.5, 2.0);
+        }
+        c.bar = b.bar.unwrap_or(c.bar);
+        c.bar_hide_s = b.bar_hide_s.map_or(c.bar_hide_s, |v| v.min(3600));
+        c.wake_word = b.wake_word.unwrap_or(c.wake_word);
+        c.repeat_known = b.repeat_known.unwrap_or(c.repeat_known);
+        if let Some(v) = b.ui_language.filter(|v| matches!(v.as_str(), "auto" | "en" | "ur")) {
+            c.ui_language = v;
         }
         if let Some(v) = b.plan_first {
             c.plan_first = v;
@@ -799,6 +821,8 @@ async fn teach(State(s): State<AppState>, h: HeaderMap, Query(q): Query<TokenQue
 #[derive(Deserialize, Default)]
 struct UndoBody {
     task_id: Option<String>,
+    /// Only this one change of the task.
+    n: Option<usize>,
 }
 
 async fn undo(
@@ -817,7 +841,11 @@ async fn undo(
             bail!("stop the task first");
         }
         let id2 = id.clone();
-        let said = tokio::task::spawn_blocking(move || crate::undo::undo(&id2)).await??;
+        let said = tokio::task::spawn_blocking(move || match b.n {
+            Some(n) => crate::undo::undo_one(&id2, n),
+            None => crate::undo::undo(&id2),
+        })
+        .await??;
         e.audit.record("undo", json!({"task": id, "result": said}));
         Ok(json!({"said": said}))
     };
@@ -829,6 +857,74 @@ struct TalkBody {
     text: String,
     #[serde(default)]
     history: Vec<crate::talk::Turn>,
+}
+
+async fn timeline(State(s): State<AppState>, h: HeaderMap, Query(q): Query<TokenQuery>) -> Response {
+    auth!(s, h, q);
+    let mut l = crate::undo::timeline();
+    let tasks = s.engine().tasks.lock().unwrap();
+    for t in &mut l {
+        let name = t["id"].as_str().and_then(|id| tasks.get(id)).map(|r| r.task.clone());
+        t["task"] = json!(name);
+    }
+    Json(json!({"tasks": l})).into_response()
+}
+
+async fn film(
+    State(s): State<AppState>,
+    h: HeaderMap,
+    Query(q): Query<TokenQuery>,
+    Path(id): Path<String>,
+) -> Response {
+    auth!(s, h, q);
+    match crate::film::index(&id) {
+        Some(v) => Json(v).into_response(),
+        None => (StatusCode::NOT_FOUND, Json(json!({"error": "this film is gone; only the last jobs are kept"})))
+            .into_response(),
+    }
+}
+
+async fn film_picture(
+    State(s): State<AppState>,
+    h: HeaderMap,
+    Query(q): Query<TokenQuery>,
+    Path((id, n)): Path<(String, usize)>,
+) -> Response {
+    auth!(s, h, q);
+    match crate::film::picture(&id, n) {
+        Some(j) => ([(header::CONTENT_TYPE, "image/jpeg"), (header::CACHE_CONTROL, "no-store")], j).into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+async fn connections(State(s): State<AppState>, h: HeaderMap, Query(q): Query<TokenQuery>) -> Response {
+    auth!(s, h, q);
+    Json(json!({"clients": crate::connect::clients()})).into_response()
+}
+
+#[derive(Deserialize)]
+struct ConnectBody {
+    id: String,
+    on: bool,
+}
+
+async fn connect(
+    State(s): State<AppState>,
+    h: HeaderMap,
+    Query(q): Query<TokenQuery>,
+    Json(b): Json<ConnectBody>,
+) -> Response {
+    auth!(s, h, q);
+    let r = tokio::task::spawn_blocking(move || match b.on {
+        true => crate::connect::on(&b.id),
+        false => crate::connect::off(&b.id),
+    });
+    answer_json(
+        r.await
+            .map_err(anyhow::Error::from)
+            .and_then(|r| r)
+            .map(|said| json!({"said": said, "clients": crate::connect::clients()})),
+    )
 }
 
 /// One turn of the live conversation. Starts the work the person asked for.
@@ -1077,7 +1173,10 @@ pub fn router(engine: Arc<Engine>, token: String) -> Router {
         .route("/v1/setup", post(setup))
         .route("/v1/google", get(google_state).post(google_do))
         .route("/v1/teach", post(teach))
-        .route("/v1/undo", post(undo))
+        .route("/v1/undo", get(timeline).post(undo))
+        .route("/v1/film/{id}", get(film))
+        .route("/v1/film/{id}/{n}", get(film_picture))
+        .route("/v1/connect", get(connections).post(connect))
         .route("/v1/talk", post(talk))
         .route("/v1/live", get(live))
         .route("/v1/phone", post(phone))

@@ -398,7 +398,7 @@ fn secret_field(l: &Look, last: Option<&Element>) -> Option<String> {
 }
 
 /// The part of a title that stays: "Report 3 - Word" is Word whatever is open.
-fn stable(title: &str) -> &str {
+pub fn stable(title: &str) -> &str {
     title
         .rsplit([" - ", " — ", " – "].iter().find(|s| title.contains(**s)).unwrap_or(&" - "))
         .next()
@@ -562,6 +562,40 @@ async fn elsewhere(
     Some((c, now))
 }
 
+/// Commands that mean the same the next time: they name what they go to and read nothing.
+pub fn repeatable(c: &Cmd) -> bool {
+    // "e12" and "#name" belong to one page at one moment.
+    let words = |t: &str| t.chars().filter(|c| c.is_alphabetic()).count() > 2 && !t.contains(['#', '[', '=', '>']);
+    match c {
+        Cmd::Open { .. } | Cmd::BrowserOpen { .. } | Cmd::BrowserBack | Cmd::Press { .. } | Cmd::Type { .. } => true,
+        Cmd::BrowserClick { target } | Cmd::BrowserType { target, .. } | Cmd::BrowserSelect { target, .. } => {
+            words(target)
+        }
+        _ => false,
+    }
+}
+
+/// What the AI just did, as a step that can be repeated without it. `None` when it cannot.
+pub fn as_step(c: &Cmd, e: Option<&Element>, window: &str, size: (i32, i32, u32, u32)) -> Option<Step> {
+    match c {
+        Cmd::Click { target: Target::Element { .. }, button, count, .. } => {
+            let e = e.filter(|e| e.name.chars().filter(|c| c.is_alphanumeric()).count() > 1)?;
+            let (x, y) = e.center();
+            Some(Step::Click {
+                name: e.name.clone(),
+                role: e.role.clone(),
+                window: if ours(window) { String::new() } else { window.into() },
+                x: (x - size.0) as f32 / size.2.max(1) as f32,
+                y: (y - size.1) as f32 / size.3.max(1) as f32,
+                double: *count > 1,
+                right: *button == Btn::Right,
+            })
+        }
+        c if repeatable(c) => Some(Step::Do { line: c.to_string() }),
+        _ => None,
+    }
+}
+
 /// Repeats shown steps without any AI. Returns how many worked and, when it got
 /// stuck, why, so the AI can carry on from there. `fixed` gets the steps that
 /// were found under a new name.
@@ -580,6 +614,11 @@ pub async fn replay(
             Step::Type { text } => Cmd::Type { text: text.clone(), enter: false },
             Step::Press { keys } => Cmd::Press { chord: keys.clone() },
             Step::Secret { name } => Cmd::TypeSecret { label: name.clone(), enter: false },
+            // Shared skills come from others: only commands that can be repeated blindly.
+            Step::Do { line } => match crate::command::parse_line(line).ok().flatten().filter(repeatable) {
+                Some(c) => c,
+                None => return (i, Some(format!("`{line}` cannot be repeated"))),
+            },
             Step::Click { .. } => match find(engine, s, tx).await {
                 Ok(c) => c,
                 Err(e) if e.to_string().starts_with("could not find") => {
@@ -594,7 +633,7 @@ pub async fn replay(
                 Err(e) => return (i, Some(e.to_string())),
             },
         };
-        let _ = tx.send(Event::Line { text: cmd.to_string() });
+        let _ = tx.send(Event::Line { text: cmd.to_string(), plain: crate::plain::step(&cmd, None) });
         let o = engine.execute(&cmd, None, false).await;
         let _ = tx.send(Event::Action { outcome: o.clone() });
         if o.status != Status::Done {

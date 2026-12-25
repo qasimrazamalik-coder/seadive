@@ -30,6 +30,9 @@ pub enum Event {
     },
     Line {
         text: String,
+        /// The same for people.
+        #[serde(flatten)]
+        plain: crate::plain::Plain,
     },
     Action {
         outcome: ActOutcome,
@@ -144,12 +147,15 @@ pub async fn run(
     tx: &mpsc::UnboundedSender<Event>,
 ) -> Outcome {
     let mut done_lines = Vec::new();
+    // The same as steps for next time; none any more once one of them cannot be repeated.
+    let mut taught = Some(Vec::new());
     if engine.cfg().record_tasks {
         *engine.filming.lock().unwrap() = Some(Vec::new());
     }
+    crate::film::start(task_id, task);
     // The parts of a split job are undone together.
     let job = opts.parent.clone().unwrap_or_else(|| task_id.to_string());
-    let inner = run_inner(engine, planners, decider, task, opts, task_id, tx, &mut done_lines);
+    let inner = run_inner(engine, planners, decider, task, opts, task_id, tx, &mut done_lines, &mut taught);
     let inner = crate::undo::TASK.scope(job, Box::pin(inner));
     let out = crate::guard::CURRENT.scope(engine.guard.clone(), inner).await;
     engine.audit.record(
@@ -167,7 +173,7 @@ pub async fn run(
     }
     // A task the model finished teaches the next similar one.
     if out.state == State::Done && out.steps > 0 && !done_lines.is_empty() {
-        engine.learn(task, done_lines).await;
+        engine.learn(task, done_lines, taught.unwrap_or_default()).await;
     }
     out
 }
@@ -182,6 +188,7 @@ async fn run_inner(
     task_id: &str,
     tx: &mpsc::UnboundedSender<Event>,
     done_lines: &mut Vec<String>,
+    taught: &mut Option<Vec<crate::skills::Step>>,
 ) -> Outcome {
     let t_task = Instant::now();
     let cfg = engine.cfg();
@@ -203,7 +210,7 @@ async fn run_inner(
     if let Some(cmds) = command::instant(task) {
         emit(tx, Event::Status { text: "instant command, no model needed".into() });
         for c in &cmds {
-            emit(tx, Event::Line { text: c.to_string() });
+            emit(tx, Event::Line { text: c.to_string(), plain: crate::plain::step(c, None) });
             let o = engine.execute(c, None, speak).await;
             let st = o.status;
             emit(tx, Event::Action { outcome: o.clone() });
@@ -244,6 +251,36 @@ async fn run_inner(
         }
         emit(tx, Event::Status { text: format!("step {} did not work ({why}); the AI takes over", n + 1) });
         history.push(format!("steps 1 to {n} of the list are done; step {} failed: {why}. Go on from there", n + 1));
+    }
+    // It did exactly this before: the same steps again, and the AI only looks at the result.
+    let same = opts.replay.is_none()
+        && !opts.plan
+        && cfg.repeat_known
+        && !cfg.background
+        && !opts.alongside
+        && cfg.mode == crate::safety::Mode::Drive;
+    let known = if same { engine.known(task).await } else { None };
+    if let Some(steps) = known {
+        emit(tx, Event::Status { text: format!("I did this before: repeating {} steps", steps.len()) });
+        // A changed button is the AI's job here, so none is asked to look for it.
+        let (n, why) = crate::teach::replay(engine, &steps, &[], &mut Vec::new(), tx).await;
+        if engine.guard.is_stopped() {
+            return finish(State::Stopped, "stopped by you".into(), 0, answers);
+        }
+        let did = steps[..n].iter().map(|s| s.in_words()).collect::<Vec<_>>().join("; ");
+        match why {
+            None => {
+                history.push(format!("all steps that finished this task last time were just repeated: {did}. Look at the screen: when the task is finished, write done; otherwise go on"));
+                done_lines.extend(steps.iter().map(|s| s.in_words()));
+                *taught = Some(steps);
+            }
+            Some(why) => {
+                engine.distrust(task).await;
+                emit(tx, Event::Status { text: format!("step {} is different today ({why}); the AI goes on", n + 1) });
+                history.push(format!("already done: {did}. The next step failed: {why}. Go on from there"));
+                *taught = None;
+            }
+        }
     }
     // A local model that cannot fit would only slow the computer down.
     let mut fitting = Vec::new();
@@ -336,6 +373,9 @@ async fn run_inner(
             Ok(o) => o,
             Err(e) => return finish(State::Failed, format!("could not see the screen: {e}"), step, answers),
         };
+        if looked == 1 {
+            crate::film::look(task_id, &obs.jpeg);
+        }
         let mut clocks = StepClocks {
             task_id: task_id.to_string(),
             step,
@@ -344,7 +384,11 @@ async fn run_inner(
             encode_ms: obs.encode_ms * looked,
             ..Default::default()
         };
-        let extra = engine.vault_hint().await + &memory_ctx;
+        let window = match obs.elements.is_empty() || cfg.background {
+            true => String::new(),
+            false => engine.desk.run(|d| Ok(d.window_title())).await.ok().flatten().unwrap_or_default(),
+        };
+        let extra = engine.vault_hint().await + &memory_ctx + &engine.about_app(&window).await;
         if stuck >= 3 && strong_left == 0 {
             if let Some(s) = &strong {
                 strong_left = 4;
@@ -407,6 +451,9 @@ async fn run_inner(
                 clocks: &mut clocks,
                 tx,
                 done_lines: &mut *done_lines,
+                taught: &mut *taught,
+                window: &window,
+                id: task_id,
                 stuck: &mut stuck,
                 text_only: &mut text_only,
                 screen_used: &mut screen_used,
@@ -581,6 +628,56 @@ fn acts_on_screen(line: &str) -> bool {
     !matches!(w, "say" | "answer" | "note" | "wait" | "run" | "read_file" | "list" | "windows" | "move")
 }
 
+/// A click with no effect at all: the control moved in the meantime, or the spot was
+/// just beside it. Never for something that sends, pays or deletes: that could happen twice.
+async fn second_try(engine: &Engine, obs: &crate::engine::Observation, cmd: &Cmd) -> Option<(Cmd, String)> {
+    let Cmd::Click { target, button: crate::command::Btn::Left, count: 1, label } = cmd else { return None };
+    let cfg = engine.cfg();
+    if cfg.background || obs.elements.is_empty() {
+        return None;
+    }
+    let was = match target {
+        Target::Element { id } => obs.elements.iter().find(|e| e.id == *id).cloned(),
+        _ => None,
+    };
+    let name = was.as_ref().map(|e| e.name.clone()).or(label.clone()).unwrap_or_default();
+    if name.is_empty() || !matches!(crate::safety::assess(cmd, Some(&name)), crate::safety::Risk::Safe) {
+        return None;
+    }
+    let at = engine.resolve(obs, target, (0, 0)).ok()?;
+    let new = engine.observe(ObserveOpts { elements: true, marks: true }).await.ok()?;
+    let e = match &was {
+        // The same control in another place now.
+        Some(w) => {
+            let mut l = new.elements.iter().filter(|e| e.enabled && e.name == w.name && e.role == w.role);
+            let e = l.next().filter(|_| l.next().is_none())?;
+            let (a, b) = (e.center(), w.center());
+            ((a.0 - b.0).abs() + (a.1 - b.1).abs() > 6).then_some(e)?
+        }
+        // The nearest control within a finger's width, when the spot is on none.
+        None => {
+            let gap = |e: &crate::desk::Element| {
+                let d = |p: i32, a: i32, n: i32| (a - p).max(p - (a + n)).max(0);
+                d(at.0, e.x, e.w).max(d(at.1, e.y, e.h))
+            };
+            let mut l: Vec<_> = new.elements.iter().filter(|e| e.enabled && gap(e) <= 14 && e.w < 900).collect();
+            l.sort_by_key(|e| gap(e));
+            let first = *l.first()?;
+            (gap(first) > 0 && l.get(1).is_none_or(|n| gap(n) > gap(first) + 3)).then_some(first)?
+        }
+    };
+    if !matches!(crate::safety::assess(cmd, Some(&e.name)), crate::safety::Risk::Safe) {
+        return None;
+    }
+    let c = Cmd::Click {
+        target: Target::Element { id: e.id },
+        button: crate::command::Btn::Left,
+        count: 1,
+        label: Some(e.name.clone()),
+    };
+    Some((c, format!("nothing happened; trying \"{}\" again where it is now", crate::tools::clip(&e.name, 60))))
+}
+
 /// Screens are shown to the model smaller than they are, so a small target found
 /// by position can be off by a few pixels. This asks again on a sharp close-up.
 async fn refine(engine: &Engine, p: &Provider, obs: &crate::engine::Observation, cmd: &Cmd) -> Option<(Cmd, String)> {
@@ -636,6 +733,10 @@ struct TurnState<'a> {
     clocks: &'a mut StepClocks,
     tx: &'a mpsc::UnboundedSender<Event>,
     done_lines: &'a mut Vec<String>,
+    taught: &'a mut Option<Vec<crate::skills::Step>>,
+    /// The title of the window in front.
+    window: &'a str,
+    id: &'a str,
     /// Actions in a row that failed or changed nothing.
     stuck: &'a mut u32,
     /// The last command only read text.
@@ -744,7 +845,13 @@ async fn one_turn(
                 break 'turn;
             }
             let line_ready_ms = t_model.elapsed().as_millis() as u64;
-            emit(tx, Event::Line { text: cmd.to_string() });
+            emit(
+                tx,
+                Event::Line {
+                    text: cmd.to_string(),
+                    plain: crate::plain::step(&cmd, crate::plain::name_of(&cmd, &obs.elements)),
+                },
+            );
             if matches!(engine.guard.check(), Some(Interrupt::Stop)) {
                 end = Some(finish(State::Stopped, "stopped by you".into(), st.answers));
                 break 'turn;
@@ -846,7 +953,19 @@ async fn one_turn(
                 emit(tx, Event::Status { text: how });
                 cmd = better;
             }
-            let o = engine.execute(&cmd, st.focused_label.as_deref(), speak).await;
+            let mut o = engine.execute(&cmd, st.focused_label.as_deref(), speak).await;
+            // A click that changed nothing on the screen most likely missed.
+            let mut seen = None;
+            if o.status == Status::Done && o.change == 0.0 {
+                if let Some((c, how)) = second_try(engine, obs, &cmd).await {
+                    emit(tx, Event::Status { text: how });
+                    let again = engine.execute(&c, st.focused_label.as_deref(), speak).await;
+                    if again.status == Status::Done {
+                        (cmd, o) = (c, again);
+                        seen = engine.last_observation();
+                    }
+                }
+            }
             if let Cmd::Click { .. } = &cmd {
                 *st.focused_label = engine.label_of(Some(obs), &cmd);
             }
@@ -859,6 +978,8 @@ async fn one_turn(
                 outcome: format!("{:?}", o.status),
             });
             emit(tx, Event::Action { outcome: o.clone() });
+            let words = crate::plain::step(&cmd, crate::plain::name_of(&cmd, &obs.elements));
+            crate::film::did(st.id, words, o.at, o.status == Status::Done);
             // Ticking a box changes nothing the rest of the form was written for.
             let ticked = matches!(cmd, Cmd::BrowserClick { .. })
                 && o.status == Status::Done
@@ -868,6 +989,22 @@ async fn one_turn(
             *st.screen_used |= cmd.is_input();
             if o.status == Status::Done {
                 st.done_lines.push(o.line.clone());
+                let e = match &cmd {
+                    Cmd::Click { target: Target::Element { id }, .. } => {
+                        seen.as_deref().unwrap_or(obs).elements.iter().find(|e| e.id == *id)
+                    }
+                    _ => None,
+                };
+                if let Some(e) = e.filter(|_| !cfg.background) {
+                    engine.saw(st.window, &e.name, o.change > 0.0).await;
+                }
+                if !matches!(cmd, Cmd::Wait { .. } | Cmd::Move { .. } | Cmd::Say { .. }) {
+                    let place = (obs.origin.0, obs.origin.1, obs.phys_w, obs.phys_h);
+                    match (crate::teach::as_step(&cmd, e, st.window, place), st.taught.as_mut()) {
+                        (Some(s), Some(l)) if l.len() < 40 => l.push(s),
+                        _ => *st.taught = None,
+                    }
+                }
             }
             st.history.push(history_line(&o));
             match o.status {
@@ -886,8 +1023,9 @@ async fn one_turn(
                 }
                 _ => {}
             }
-            // Results the model has to read before it can write the next line.
-            if must_read {
+            // Results the model has to read before it can write the next line. After a
+            // second try the numbers in its other lines belong to an older picture.
+            if must_read || seen.is_some() {
                 stop_reading = true;
                 break 'turn;
             }

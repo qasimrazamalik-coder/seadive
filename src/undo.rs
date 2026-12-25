@@ -236,6 +236,60 @@ pub fn latest() -> Option<String> {
     tasks().into_iter().map(|t| t.1).find(|t| count(t) > 0)
 }
 
+/// What the last tasks changed, newest first, in words: for the timeline.
+pub fn timeline() -> Vec<serde_json::Value> {
+    use serde_json::json;
+    tasks()
+        .into_iter()
+        .take(30)
+        .map(|(t, id)| {
+            let when: chrono::DateTime<chrono::Local> = t.into();
+            let l: Vec<_> = load(&id)
+                .iter()
+                .enumerate()
+                .rev()
+                .map(|(n, c)| {
+                    let (what, path) = match c {
+                        Change::Write { path, backup: Some(_), .. } => ("changed", path.display().to_string()),
+                        Change::Write { path, .. } => ("made", path.display().to_string()),
+                        Change::Move { to, .. } => ("moved", to.display().to_string()),
+                        Change::Mkdir { path } => ("folder", path.display().to_string()),
+                        Change::Delete { path, .. } => ("deleted", path.display().to_string()),
+                        Change::Lost { what } => ("lost", what.clone()),
+                    };
+                    json!({"n": n, "what": what, "path": path})
+                })
+                .collect();
+            json!({"id": id, "when": when.format("%Y-%m-%d %H:%M").to_string(), "changes": l})
+        })
+        .collect()
+}
+
+/// Puts back one change of a task. A newer change to the same file has to go first.
+pub fn undo_one(task: &str, n: usize) -> Result<String> {
+    let _one = LOCK.lock().unwrap();
+    let mut list = load(task);
+    let c = list.get(n).cloned().context("that change is not there any more")?;
+    let paths = |c: &Change| match c {
+        Change::Write { path, .. } | Change::Mkdir { path } | Change::Delete { path, .. } => vec![path.clone()],
+        Change::Move { from, to } => vec![from.clone(), to.clone()],
+        Change::Lost { .. } => vec![],
+    };
+    let mine = paths(&c);
+    if list[n + 1..].iter().any(|l| paths(l).iter().any(|p| mine.iter().any(|m| p.starts_with(m) || m.starts_with(p))))
+    {
+        bail!("something newer happened to this one; put that back first");
+    }
+    let said = put_back(&c)?.map_err(|why| anyhow::anyhow!("{why}"))?;
+    list.remove(n);
+    if list.is_empty() {
+        let _ = std::fs::remove_dir_all(dir().join(safe(task)));
+    } else {
+        store(task, &list)?;
+    }
+    Ok(said)
+}
+
 /// Puts back what a task changed, newest change first. Files that you changed
 /// afterwards are left alone.
 pub fn undo(task: &str) -> Result<String> {

@@ -106,6 +106,9 @@ enum Command {
     },
     /// The SeaDive app in its own window, with an icon next to the clock on Windows.
     App {
+        /// Only the floating bar; the window opens when you ask for it.
+        #[arg(long)]
+        bar: bool,
         #[arg(long)]
         bind: Option<String>,
     },
@@ -140,6 +143,9 @@ enum Command {
         /// Make the change instead of printing it.
         #[arg(long)]
         apply: bool,
+        /// Take it out again.
+        #[arg(long)]
+        remove: bool,
     },
     /// Install the SeaDive skill for Claude Code or Codex, or print it to paste into any AI.
     Skill {
@@ -627,7 +633,7 @@ async fn print_events(mut rx: mpsc::UnboundedReceiver<Event>) {
     while let Some(ev) = rx.recv().await {
         match ev {
             Event::Status { text } => eprintln!("{}", paint("2", &format!("· {text}"))),
-            Event::Line { text } => eprintln!("{} {}", paint("36", "›"), text),
+            Event::Line { text, .. } => eprintln!("{} {}", paint("36", "›"), text),
             Event::Action { outcome } => {
                 let c = match outcome.status {
                     Status::Done | Status::Pointed => "32",
@@ -989,7 +995,7 @@ async fn main() -> Result<()> {
             tokio::spawn(seadive::suggest::run_forever(e.clone()));
             seadive::api::serve(e, &bind, token, phone, !again).await?;
         }
-        Command::App { bind } => {
+        Command::App { bind, bar } => {
             let bind = bind.unwrap_or_else(|| cfg.api_bind.clone());
             let token = saved_token()?;
             let browser = cfg.browser_path.clone();
@@ -1002,10 +1008,13 @@ async fn main() -> Result<()> {
             helpers(&e);
             tokio::spawn(seadive::suggest::run_forever(e.clone()));
             let port = bind.parse::<std::net::SocketAddr>()?.port();
-            let url = move || format!("http://127.0.0.1:{port}/#code={}", seadive::api::one_time());
-            let (e2, rt) = (e.clone(), tokio::runtime::Handle::current());
+            let show = std::sync::Arc::new(move || {
+                let url = format!("http://127.0.0.1:{port}/#code={}", seadive::api::one_time());
+                seadive::app::open_window(&url, browser.as_deref());
+            });
+            let (e2, rt, s2) = (e.clone(), tokio::runtime::Handle::current(), show.clone());
             seadive::app::tray(move |d| match d {
-                seadive::app::Do::Open => seadive::app::open_window(&url(), browser.as_deref()),
+                seadive::app::Do::Open => s2(),
                 seadive::app::Do::Stop => {
                     e2.guard.request_stop();
                     e2.speaker.stop();
@@ -1015,7 +1024,11 @@ async fn main() -> Result<()> {
                     rt.spawn(async move { seadive::api::quit(&e).await });
                 }
             });
-            seadive::api::serve(e, &bind, token, false, !again).await?;
+            seadive::bar::start(e.clone(), move || show());
+            // The sound stream has to stay on one thread.
+            let (e2, rt) = (e.clone(), tokio::runtime::Handle::current());
+            std::thread::spawn(move || rt.block_on(seadive::listen::while_wanted(e2)));
+            seadive::api::serve(e, &bind, token, false, !again && !bar).await?;
         }
         Command::Setup => {
             let v = seadive::brains::setup(&cfg, |t| eprintln!("{t}")).await;
@@ -1113,7 +1126,7 @@ async fn main() -> Result<()> {
         }
         Command::Doctor => doctor(cfg).await?,
         Command::Bench { n, model } => bench(cfg, n, model).await?,
-        Command::Connect { client, apply } => connect(&client, apply)?,
+        Command::Connect { client, apply, remove } => connect(&client, apply, remove)?,
         Command::Skill { install, dir } => skill(install.as_deref(), dir.as_deref())?,
         Command::Vault { action } => vault_cmd(cfg, action).await?,
         Command::Demo => demo(cfg).await?,
@@ -1375,92 +1388,17 @@ async fn bench(cfg: Config, n: usize, model: bool) -> Result<()> {
     Ok(())
 }
 
-const SKILL_MD: &str = include_str!("../skills/seadive/SKILL.md");
+use seadive::connect::SKILL_MD;
 
 /// Merges `"seadive": {...}` into a JSON config under `key`, keeping a backup.
-fn merge_json(path: &std::path::Path, key: &str, entry: serde_json::Value) -> Result<()> {
-    let mut root: serde_json::Value = match std::fs::read_to_string(path) {
-        Ok(t) if !t.trim().is_empty() => serde_json::from_str(&t)
-            .with_context(|| format!("{} is not valid JSON; not touching it", path.display()))?,
-        _ => serde_json::json!({}),
-    };
-    if path.exists() {
-        std::fs::copy(path, path.with_extension("json.bak"))?;
-    }
-    let obj = root.as_object_mut().context("the config is not a JSON object")?;
-    let servers = obj.entry(key).or_insert_with(|| serde_json::json!({}));
-    servers.as_object_mut().context("servers entry is not an object")?.insert("seadive".into(), entry);
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    std::fs::write(path, serde_json::to_string_pretty(&root)? + "\n")?;
-    eprintln!("added seadive to {} (backup: .json.bak)", path.display());
-    Ok(())
-}
-
-fn connect(client: &str, apply: bool) -> Result<()> {
-    let exe = std::env::current_exe()?.display().to_string();
-    let home = dirs::home_dir().context("no home folder")?;
-    let entry = serde_json::json!({"command": exe, "args": ["mcp"]});
-    let json_client = |path: std::path::PathBuf, key: &str| -> Result<()> {
-        if apply {
-            merge_json(&path, key, entry.clone())
-        } else {
-            println!(
-                "// add to {}\n{}",
-                path.display(),
-                serde_json::to_string_pretty(&serde_json::json!({ key: {"seadive": entry} }))?
-            );
-            eprintln!("(run again with --apply to do it for you)");
-            Ok(())
-        }
-    };
-    match client {
-        "claude-code" | "claude" => {
-            println!("claude mcp add --scope user seadive -- \"{exe}\" mcp");
-            if apply {
-                let claude = seadive::brains::program("claude").context("Claude Code is not installed")?;
-                let st = std::process::Command::new(claude)
-                    .args(["mcp", "add", "--scope", "user", "seadive", "--", &exe, "mcp"])
-                    .status()
-                    .context("running the claude CLI (is Claude Code installed?)")?;
-                if !st.success() {
-                    bail!("claude mcp add failed");
-                }
-                eprintln!("added; restart Claude Code and run /mcp to check");
-            }
-        }
-        "codex" => {
-            let snippet = format!("\n[mcp_servers.seadive]\ncommand = {exe:?}\nargs = [\"mcp\"]\nstartup_timeout_sec = 20\n");
-            let path = home.join(".codex").join("config.toml");
-            if apply {
-                let cur = std::fs::read_to_string(&path).unwrap_or_default();
-                if cur.contains("[mcp_servers.seadive]") {
-                    eprintln!("{} already has seadive", path.display());
-                } else {
-                    std::fs::create_dir_all(path.parent().unwrap())?;
-                    std::fs::write(&path, cur + &snippet)?;
-                    eprintln!("added to {}", path.display());
-                }
-            } else {
-                println!("# add to {}{snippet}", path.display());
-            }
-        }
-        "claude-desktop" => {
-            #[cfg(target_os = "windows")]
-            let dir = dirs::config_dir().context("no config folder")?.join("Claude");
-            #[cfg(target_os = "macos")]
-            let dir = home.join("Library/Application Support/Claude");
-            #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-            let dir = dirs::config_dir().context("no config folder")?.join("Claude");
-            json_client(dir.join("claude_desktop_config.json"), "mcpServers")?;
-        }
-        "cursor" => json_client(home.join(".cursor").join("mcp.json"), "mcpServers")?,
-        "windsurf" => json_client(home.join(".codeium").join("windsurf").join("mcp_config.json"), "mcpServers")?,
-        "gemini" | "gemini-cli" => json_client(home.join(".gemini").join("settings.json"), "mcpServers")?,
-        "vscode" | "copilot" => json_client(std::env::current_dir()?.join(".vscode").join("mcp.json"), "servers")?,
-        "lmstudio" => json_client(home.join(".lmstudio").join("mcp.json"), "mcpServers")?,
-        other => bail!("unknown client {other:?}: use claude-code, codex, claude-desktop, cursor, windsurf, gemini, vscode or lmstudio"),
+fn connect(client: &str, apply: bool, remove: bool) -> Result<()> {
+    if remove {
+        println!("{}", seadive::connect::off(client)?);
+    } else if apply {
+        println!("{}", seadive::connect::on(client)?);
+    } else {
+        println!("{}", seadive::connect::show(client)?);
+        eprintln!("(run again with --apply to do it for you)");
     }
     Ok(())
 }

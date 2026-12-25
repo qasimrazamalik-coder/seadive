@@ -311,6 +311,46 @@ fn microphone(tx: std_mpsc::Sender<Vec<f32>>) -> Result<cpal::Stream> {
     Ok(stream)
 }
 
+/// Hears one sentence and gives it as text. `level` gets the loudness, 0 to 1, for the picture.
+pub async fn once(cfg: &crate::config::Config, level: impl Fn(f32) + Send + 'static) -> Result<String> {
+    let stt = crate::voice::stt_spec(cfg)
+        .ok_or_else(|| anyhow!("I cannot hear yet. Open the app, press ✨ and add a free Gemini or Groq key."))?;
+    let (done, heard) = tokio::sync::oneshot::channel::<Result<Vec<f32>>>();
+    // The sound stream has to stay on the thread that opened it.
+    std::thread::spawn(move || {
+        let listen = || -> Result<Vec<f32>> {
+            let (tx, rx) = std_mpsc::channel::<Vec<f32>>();
+            let _mic = microphone(tx)?;
+            let (mut vad, t, mut talks) = (Vad::default(), Instant::now(), false);
+            loop {
+                let c =
+                    rx.recv_timeout(Duration::from_secs(3)).map_err(|_| anyhow!("the microphone gives no sound"))?;
+                level((c.iter().map(|s| s * s).sum::<f32>() / c.len().max(1) as f32).sqrt().mul_add(9.0, 0.0).min(1.0));
+                for e in vad.push(&c) {
+                    match e {
+                        VadEvent::Started => talks = true,
+                        VadEvent::Utterance(u) => return Ok(u),
+                    }
+                }
+                if !talks && t.elapsed() > Duration::from_secs(8) || done.is_closed() {
+                    return Ok(vec![]);
+                }
+            }
+        };
+        let r = listen();
+        let _ = done.send(r);
+    });
+    let sound = heard.await.map_err(|_| anyhow!("the microphone stopped"))??;
+    if sound.is_empty() {
+        return Ok(String::new());
+    }
+    let path = std::env::temp_dir().join(format!("seadive-heard-{}.wav", uuid::Uuid::new_v4().simple()));
+    std::fs::write(&path, wav(&sound))?;
+    let r = crate::voice::transcribe(&stt, &path, None).await;
+    let _ = std::fs::remove_file(&path);
+    r
+}
+
 /// Listens until stopped. With `file`, listens to that WAV instead of the
 /// microphone (for testing), then waits for the tasks it started.
 pub async fn run(engine: Arc<Engine>, file: Option<std::path::PathBuf>, on_text: impl Fn(&str)) -> Result<()> {
@@ -470,6 +510,33 @@ pub async fn run(engine: Arc<Engine>, file: Option<std::path::PathBuf>, on_text:
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
     Ok(())
+}
+
+/// Listens for "Hey SeaDive" for as long as the setting is on.
+pub async fn while_wanted(engine: Arc<Engine>) {
+    loop {
+        if engine.cfg().wake_word {
+            // It hears with the same service as the microphone button.
+            if engine.cfg().stt.is_none() {
+                if let Some(s) = crate::voice::stt_spec(&engine.cfg()) {
+                    engine.update_cfg(|c| c.stt = Some(s));
+                }
+            }
+            let off = async {
+                while engine.cfg().wake_word {
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                }
+            };
+            tokio::select! {
+                r = run(engine.clone(), None, |_| {}) => if let Err(e) = r {
+                    tracing::warn!("hey SeaDive: {e:#}");
+                    tokio::time::sleep(Duration::from_secs(20)).await;
+                },
+                _ = off => {}
+            }
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
 }
 
 #[cfg(test)]

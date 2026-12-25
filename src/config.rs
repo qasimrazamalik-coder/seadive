@@ -62,6 +62,20 @@ pub struct Config {
     pub suggest_every_min: u64,
     /// Show where SeaDive is about to click on the screen.
     pub overlay: bool,
+    /// The small bar that floats under the camera (Windows and Linux with X11).
+    pub bar: bool,
+    /// It hides after this many seconds of quiet. 0 = always stay, 1 = right away.
+    pub bar_hide_s: u64,
+    /// The keys that bring it out from anywhere. Once to write, twice to speak.
+    pub bar_shortcut: String,
+    /// Where it is, as shares of the screen. Dragging it changes this.
+    pub bar_at: Option<[f32; 2]>,
+    /// Listen for "Hey SeaDive" while the app is open. The microphone stays on.
+    pub wake_word: bool,
+    /// Language of the bar: `auto`, `en` or `ur`. The app sets it.
+    pub ui_language: String,
+    /// Do a job it has done before again without asking the AI for every step.
+    pub repeat_known: bool,
     /// How long the ring stays before each click. Lower is faster.
     pub overlay_ms: u64,
     /// When every model stops answering in the middle of a task (internet or
@@ -186,6 +200,13 @@ impl Default for Config {
             record_tasks: false,
             suggest_every_min: 0,
             overlay: true,
+            bar: true,
+            bar_hide_s: 30,
+            bar_shortcut: "Ctrl+Alt+Space".into(),
+            bar_at: None,
+            wake_word: false,
+            ui_language: "auto".into(),
+            repeat_known: true,
             overlay_ms: 90,
             wait_for_model_min: 30,
             background: false,
